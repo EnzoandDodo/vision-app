@@ -1,0 +1,25 @@
+name: Fetch face models (manual)
+
+# 手動執行：從 OpenCV Model Zoo 下載原始人臉模型（ONNX），放到 "face-models-src" release，
+# 方便在本機驗證模型轉換。正式編譯（build.yml）會自己下載，不依賴這個 release。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download ONNX models
+        run: python scripts/download_face_models.py --out face_src
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete face-models-src --yes --cleanup-tag || true
+          gh release create face-models-src face_src/*.onnx \
+            --title "人臉原始模型（開發用）" \
+            --notes "OpenCV Model Zoo：YuNet (MIT)、SFace (Apache-2.0)" --prerelease
