@@ -52,8 +52,8 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         super.onDraw(canvas)
         for (d in objects) {
             drawBox(canvas, d.left, d.top, d.right, d.bottom, Labels.color(d.cls),
-                petNames[d.id]?.let { "${Labels.NAMES[d.cls]}：$it" }
-                    ?: "${Labels.NAMES[d.cls]} ${(d.score * 100).toInt()}%")
+                petNames[d.id]?.let { "${Labels.name(d.cls)}：$it" }
+                    ?: "${Labels.name(d.cls)} ${(d.score * 100).toInt()}%")
         }
         for (f in faces) {
             val (color, text) = when (f.state) {

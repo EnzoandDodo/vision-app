@@ -41,6 +41,20 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- 手勢 -->
+    <TextView
+        android:id="@+id/gestureStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="12dp"
+        android:background="#CC30B0C7"
+        android:maxWidth="260dp"
+        android:padding="10dp"
+        android:textColor="#FFFFFF"
+        android:textSize="16sp"
+        android:visibility="gone" />
+
     <!-- 找東西中 -->
     <TextView
         android:id="@+id/searchStatus"

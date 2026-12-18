@@ -37,6 +37,10 @@ class AlertManager(private val context: Context, private val settings: Settings)
     /** 要顯示在畫面上的警報文字（UI 執行緒處理） */
     var onAlert: ((String) -> Unit)? = null
 
+    /** 手勢「手掌」可以暫停警報（陌生人、危險物品）到這個時間（elapsedRealtime） */
+    @Volatile var pausedUntil = 0L
+    val paused: Boolean get() = SystemClock.elapsedRealtime() < pausedUntil
+
     private val lastAlert = HashMap<String, Long>()
     private val alertedFaces = HashSet<Int>()
     private var tone: ToneGenerator? = null
@@ -50,6 +54,10 @@ class AlertManager(private val context: Context, private val settings: Settings)
         frame: Bitmap, rotationDegrees: Int,
     ) {
         val now = SystemClock.elapsedRealtime()
+        if (now < pausedUntil) {
+            alertedFaces.retainAll(faces.map { it.trackId }.toSet())
+            return
+        }
 
         if (settings.dangerAlert) {
             val danger = objects.filter { it.isNew && it.cls in DANGER }
@@ -112,14 +120,14 @@ class AlertManager(private val context: Context, private val settings: Settings)
     }
 
     /**
-     * 存證照片：轉正後存成 JPEG。
+     * 存照片（陌生人存證、手勢拍照），轉正後存成 JPEG。
      * Android 10 以上存到相簿「Pictures/VisionApp」；舊版存在 App 專屬資料夾（不需要額外權限）。
      */
-    private fun savePhoto(frame: Bitmap, rotationDegrees: Int) {
+    fun savePhoto(frame: Bitmap, rotationDegrees: Int, prefix: String = "stranger"): Boolean {
         try {
             val m = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
             val upright = Bitmap.createBitmap(frame, 0, 0, frame.width, frame.height, m, true)
-            val name = "stranger_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
+            val name = prefix + "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, name)
@@ -127,18 +135,20 @@ class AlertManager(private val context: Context, private val settings: Settings)
                     put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/VisionApp")
                 }
                 val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: return
+                    ?: return false
                 context.contentResolver.openOutputStream(uri)?.use {
                     upright.compress(Bitmap.CompressFormat.JPEG, 90, it)
                 }
             } else {
-                val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: return
+                val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: return false
                 File(dir, name).outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 90, it) }
             }
             upright.recycle()
-            Log.i(TAG, "已存證 $name")
+            Log.i(TAG, "已存照片 $name")
+            return true
         } catch (e: Exception) {
-            Log.e(TAG, "存證照片失敗", e)
+            Log.e(TAG, "存照片失敗", e)
+            return false
         }
     }
 

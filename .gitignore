@@ -11,3 +11,9 @@ scripts/face_work/
 scripts/face_src/
 scripts/*.npy
 __pycache__/
+app/src/main/assets/*.task
+app/src/main/assets/custom_vocab.*
+scripts/*.ts
+scripts/*.onnx
+scripts/custom_yoloe_tf/
+.kotlin/

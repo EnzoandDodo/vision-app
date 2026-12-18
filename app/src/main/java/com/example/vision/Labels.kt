@@ -23,8 +23,16 @@ object Labels {
     const val SPOON = 44
     const val SCISSORS = 76
 
+    /** 類別名稱（含自訂物品） */
+    fun name(cls: Int): String = if (CustomVocab.isCustom(cls)) CustomVocab.nameOf(cls) else NAMES[cls]
+
     /** 重點類別用醒目顏色，其他用灰色。 */
-    fun color(cls: Int): Int = when (cls) {
+    fun color(cls: Int): Int = when {
+        CustomVocab.isCustom(cls) -> Color.rgb(191, 90, 242)  // 紫：自訂物品
+        else -> builtinColor(cls)
+    }
+
+    private fun builtinColor(cls: Int): Int = when (cls) {
         KNIFE, SCISSORS -> Color.rgb(255, 59, 48)      // 紅：危險物品
         FORK, SPOON -> Color.rgb(255, 149, 0)          // 橘：餐具
         CAT -> Color.rgb(52, 199, 89)                  // 綠：貓

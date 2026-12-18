@@ -28,7 +28,16 @@ data class DetectResult(
     val frameWidth: Int,   // 轉正後的畫面寬
     val frameHeight: Int,  // 轉正後的畫面高
     val preMs: Float, val inferMs: Float, val postMs: Float,
+    /** 320 輸入圖的縮放與補邊（自訂物品模型共用同一張輸入圖） */
+    val letterbox: Letterbox,
 )
+
+/** 320x320 輸入圖 → 轉正畫面 0..1 的換算 */
+data class Letterbox(val scale: Float, val padX: Float, val padY: Float, val upW: Int, val upH: Int) {
+    /** 輸入圖上的像素座標 → 轉正畫面 0..1 */
+    fun x(px: Float) = ((px - padX) / scale / upW).coerceIn(0f, 1f)
+    fun y(py: Float) = ((py - padY) / scale / upH).coerceIn(0f, 1f)
+}
 
 /**
  * YOLO11n 物件偵測，用指定的硬體設定（Backend）執行。
@@ -62,6 +71,9 @@ class Detector(context: Context, val backend: Backend) : Closeable {
     private val outputBuf: ByteBuffer =
         ByteBuffer.allocateDirect(4 * CH * BOXES).order(ByteOrder.nativeOrder())
     private val outputArr = FloatArray(CH * BOXES)
+
+    /** 最近一次 detect() 的 320 輸入圖（RGB 0..1，NHWC）。只能在同一條執行緒上、下一次 detect() 前使用。 */
+    val input: ByteBuffer get() = inputBuf.also { it.rewind() }
 
     init {
         val model = loadModelAsset(context, backend.model)
@@ -178,7 +190,8 @@ class Detector(context: Context, val backend: Backend) : Closeable {
         val result = nms(candidates)
         val t3 = System.nanoTime()
 
-        return DetectResult(result, upW, upH, (t1 - t0) / 1e6f, (t2 - t1) / 1e6f, (t3 - t2) / 1e6f)
+        return DetectResult(result, upW, upH, (t1 - t0) / 1e6f, (t2 - t1) / 1e6f, (t3 - t2) / 1e6f,
+            Letterbox(scale, padX, padY, upW, upH))
     }
 
     /** 同類別的框，重疊太多只留分數最高的。 */

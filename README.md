@@ -110,6 +110,39 @@ Android 手機上即時辨識物體和人臉，全部在手機離線執行。
   同一隻認得出 99.8%、不同隻誤認 0.07%。**實際姿勢變化更大，認得出的比例會比較低；
   長得很像的寵物（例如兩隻黑貓）可能分不出來。**
 
+## P7 語音播報、自訂物品、手勢控制
+
+**語音播報**（手機內建文字轉語音，不用網路）
+- 家人出現：「爸爸，你好」；登記的寵物出現：「看到咪咪」（同一個 10 分鐘一次）
+- 警報、找到東西、手勢的回應也會唸出來；每一項都可在設定裡關閉
+- 手機沒有中文語音時，設定裡會提示到「文字轉語音」下載
+
+**自訂物品**（YOLOE-11s，「打字就能找」的開放詞彙模型）
+- 「名單 → 自訂物品」從 102 種東西裡挑最多 16 種（預設：鑰匙、眼鏡、錢包、手錶、藥罐）
+- 換物品不用重新編譯：模型把「物品的文字特徵」當成第二個輸入，換清單就是換輸入
+- 要加詞彙表沒有的東西：在 GitHub 網頁編輯 `scripts/custom_vocab.txt` 加一行，雲端會重新編譯
+- 和主模型共用同一張 320 輸入圖；比 YOLO11n 慢約 3 倍（電腦 CPU 23 ms vs 8 ms），所以每 4 幀跑一次
+- 自訂物品也能用「找東西」（記住位置、開始找）
+- 準確度（Open Images 測試照片，App 用的 TFLite，門檻 0.25）：
+
+  | 物品 | 找到 | 正確率 | | 物品 | 找到 | 正確率 |
+  |---|---|---|---|---|---|---|
+  | 眼鏡 | 61% | 68% | | 毛巾 | 25% | 82% |
+  | 帽子 | 76% | 57% | | 手錶 | 7% | 64% |
+  | 枕頭 | 54% | 55% | | 筆 | 8% | 36% |
+  | 平板 | 65% | 40% | | 耳機 | 14% | 29% |
+  | | | | | 襪子 | 4% | 62% |
+
+  大東西還可以，小東西常常認不出來。英文描述的寫法影響很大（eyeglasses 找到 20%，glasses 找到 61%）。
+  鑰匙、錢包、藥罐沒有公開的測試照片，未量測。
+
+**手勢控制**（Google MediaPipe Gesture Recognizer）
+- 手勢要比住約半秒才算數；預設只接受登記家人的手勢（避免陌生人用手掌暫停警報）
+- 👍 唸出畫面上看到什麼 · ✋ 暫停警報 10 分鐘 / 恢復 · ✌️ 拍照 · ✊ 停止語音、取消找東西 · ☝️ 唸出最近看到的 3 樣東西
+- 給機器人：設定裡打開後，每個手勢會送廣播 `com.example.vision.GESTURE`（`gesture`、`person`）
+
+APK 從 35 MB 變成約 83 MB（自訂物品模型 19 MB、手勢模型 8 MB、MediaPipe 函式庫 19 MB）。
+
 ## 安裝到手機
 
 1. 用手機瀏覽器打開這個 GitHub 專案頁面 → 右邊（或下方）的 **Releases** → **最新版 APK**
@@ -121,7 +154,7 @@ Android 手機上即時辨識物體和人臉，全部在手機離線執行。
 
 每次推送到 `main` 分支，GitHub Actions 會自動：
 
-1. 用 Python 3.11 下載 YOLO11n、YuNet、SFace、寵物特徵模型並轉成 TFLite（有快取，`scripts/` 沒改就跳過）
+1. 用 Python 3.11 下載 YOLO11n、YuNet、SFace、寵物特徵、YOLOE、手勢模型並轉成 TFLite（有快取，`scripts/` 沒改就跳過）
 2. 用 Gradle 編譯 APK
 3. 發佈到 Releases 的「最新版 APK」
 
@@ -133,6 +166,9 @@ Android 手機上即時辨識物體和人臉，全部在手機離線執行。
 .github/workflows/build.yml   雲端編譯流程
 scripts/export_model.py       模型轉換（YOLO11n → TFLite）
 scripts/export_face_models.py 人臉模型轉換（YuNet、SFace → TFLite）
+scripts/export_custom_model.py 自訂物品模型（YOLOE-11s → 兩個輸入的 TFLite）＋詞彙特徵
+scripts/custom_vocab.txt      自訂物品詞彙表（中文|英文）
+scripts/download_gesture_model.py 手勢模型
 app/src/main/java/com/example/vision/
   MainActivity.kt             相機、統計、按鈕
   Detector.kt                 前處理、推論、後處理（NMS）
@@ -154,12 +190,17 @@ app/src/main/java/com/example/vision/
   PetPipeline.kt              寵物個體辨識
   OverlayView.kt              畫框和標籤
   Labels.kt                   80 類中文名稱和顏色
+  CustomVocab.kt              自訂物品詞彙表、使用者的選擇
+  CustomDetector.kt           自訂物品偵測（YOLOE）
+  GestureControl.kt           手勢辨識
+  Speaker.kt                  語音播報
 ```
 
 ## 授權注意
 
 - YuNet：MIT；SFace：Apache-2.0（OpenCV Model Zoo），可商用
-- MediaPipe Image Embedder（寵物）：Apache-2.0，可商用
+- MediaPipe Image Embedder（寵物）、Gesture Recognizer（手勢）：Apache-2.0，可商用
+- YOLOE（自訂物品）：AGPL-3.0，同 YOLO11
 
 YOLO11 模型（Ultralytics）採 AGPL-3.0 授權：個人使用沒問題；
 若要商業發佈且不公開原始碼，需要購買 Ultralytics 商業授權，或換成其他授權的模型。

@@ -20,7 +20,10 @@ jobs:
         id: model-cache
         uses: actions/cache@v4
         with:
-          path: app/src/main/assets/*.tflite
+          path: |
+            app/src/main/assets/*.tflite
+            app/src/main/assets/*.task
+            app/src/main/assets/custom_vocab.*
           key: model-${{ hashFiles('scripts/**') }}
 
       - name: Set up Python 3.11
@@ -29,7 +32,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Export models to TFLite (YOLO11n, YuNet, SFace)
+      - name: Export models (YOLO11n, YuNet, SFace, pet, YOLOE, gesture)
         if: steps.model-cache.outputs.cache-hit != 'true'
         working-directory: scripts
         run: |
@@ -37,6 +40,8 @@ jobs:
           python export_model.py
           python export_face_models.py
           python download_pet_model.py
+          python export_custom_model.py
+          python download_gesture_model.py
 
       # ---- 2. 編譯 APK ----
       - name: Set up Java 17

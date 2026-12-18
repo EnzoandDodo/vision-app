@@ -1,6 +1,7 @@
 package com.example.vision
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
@@ -8,12 +9,17 @@ import androidx.camera.core.ImageProxy
 import java.io.Closeable
 
 /**
- * 所有辨識工作：物體 → 追蹤 → 人臉 → 寵物 → 找東西 → 警報。
+ * 所有辨識工作：物體 → 自訂物品 → 追蹤 → 人臉 → 寵物 → 手勢 → 找東西 → 警報 → 語音。
  * 由 VisionService 在背景執行緒上呼叫 analyze()；畫面（MainActivity）只負責顯示結果。
  */
 class VisionEngine(private val context: Context) : Closeable {
 
-    companion object { private const val TAG = "VisionEngine" }
+    companion object {
+        private const val TAG = "VisionEngine"
+        /** 給機器人程式的手勢廣播（設定裡打開才會送） */
+        const val ACTION_GESTURE = "com.example.vision.GESTURE"
+        private const val PAUSE_MS = 10 * 60_000L
+    }
 
     /** 一幀的結果（給畫面顯示） */
     class Frame(
@@ -32,6 +38,7 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onToast(text: String)
         fun onEnrollStatus(text: String, done: Boolean)
         fun onAlert(text: String)
+        fun onGesture(text: String)                       // 看到的手勢、手勢的動作
     }
 
     @Volatile var listener: Listener? = null
@@ -43,9 +50,13 @@ class VisionEngine(private val context: Context) : Closeable {
     val memory = ObjectMemory(context)
     val selector = BackendSelector(context)
     val notifier = Notifier(context, more)
+    val voice = VoiceSettings(context)
+    val p7 = P7Settings(context)
+    val speaker = Speaker(context, voice)
     private val powerMonitor = PowerMonitor(context)
     private val governor = PowerGovernor(context, settings)
     private val tracker = ObjectTracker()
+    private val customTracker = ObjectTracker(startId = 1_000_000)
     private val alerts = AlertManager(context, settings)
 
     private var detector: Detector? = null
@@ -53,6 +64,13 @@ class VisionEngine(private val context: Context) : Closeable {
     private var petPipeline: PetPipeline? = null
     private var faceError: String? = null
     private var petError: String? = null
+    private var customDetector: CustomDetector? = null
+    private var customError: String? = null
+    private var customObjects: List<TrackedObject> = emptyList()
+    private var gesture: GestureControl? = null
+    private var gestureError: String? = null
+    private var lastGestureShown: String? = null
+    private var frameNo = 0L
     private var frameBitmap: Bitmap? = null
 
     // ---- 畫面送來的要求（UI 執行緒寫、分析執行緒讀）----
@@ -63,6 +81,8 @@ class VisionEngine(private val context: Context) : Closeable {
     @Volatile var pendingCancel = false
     /** 找東西：正在找的類別（null = 沒在找） */
     @Volatile var searchCls: Int? = null
+    /** 自訂物品清單改了（畫面設定後設為 true） */
+    @Volatile var customItemsChanged = true
 
     val currentBackend: Backend? get() = detector?.backend
 
@@ -71,12 +91,16 @@ class VisionEngine(private val context: Context) : Closeable {
     private var frames = 0
     private var sumPre = 0f; private var sumInfer = 0f; private var sumPost = 0f
     private var sumFace = 0f
+    private var sumCustom = 0f; private var nCustom = 0
+    private var sumGesture = 0f; private var nGesture = 0
     private var statsText = ""
 
     init {
+        CustomVocab.load(context)
         alerts.onAlert = { msg ->
             val l = listener
             if (l != null) l.onAlert(msg)
+            if (voice.alerts) speaker.say(msg, urgent = true)
             // 畫面不在前景（背景執行）才發系統通知；推播到家人手機則不論前景背景
             notifier.alert(msg, localNotification = l == null)
         }
@@ -100,6 +124,11 @@ class VisionEngine(private val context: Context) : Closeable {
             val rotation = image.imageInfo.rotationDegrees
             val r = det.detect(bitmap, rotation)
             val objects = tracker.update(r.detections)
+            frameNo++
+
+            // 自訂物品：共用同一張輸入圖，每隔幾幀跑一次；中間的幀沿用上次結果
+            val custom = runCustom(det, r)
+            val allObjects = if (custom.isEmpty()) objects else objects + custom
 
             if (pendingCancel) {
                 pendingCancel = false
@@ -119,20 +148,24 @@ class VisionEngine(private val context: Context) : Closeable {
                 pp.process(bitmap, rotation, objects, r.frameWidth, r.frameHeight)
             } ?: emptyMap()
 
+            // 手勢：有人在畫面上時每 2 幀辨識一次，沒人時每 6 幀（手很靠近鏡頭時可能認不出人）
+            runGesture(bitmap, rotation, objects, faces.faces, allObjects, petNames)
+
             // 找東西：記住位置；搜尋中的東西出現就通知
-            memory.update(objects, bitmap, rotation, more.location, System.currentTimeMillis())
+            memory.update(allObjects, bitmap, rotation, more.location, System.currentTimeMillis())
             searchCls?.let { c ->
-                if (objects.any { it.cls == c }) {
+                if (allObjects.any { it.cls == c }) {
                     searchCls = null
                     val where = more.location.takeIf { it.isNotEmpty() }?.let { "（$it）" } ?: ""
-                    alerts.found("🔍 找到了：${Labels.NAMES[c]}$where")
+                    alerts.found("🔍 找到了：${Labels.name(c)}$where")
                 }
             }
 
             alerts.check(objects, faces.faces, bitmap, rotation)
+            speaker.greet(faces.faces, petNames.values)
 
             val now = SystemClock.elapsedRealtime()
-            if (objects.isNotEmpty() || faces.faces.isNotEmpty()) governor.reportActivity(now)
+            if (allObjects.isNotEmpty() || faces.faces.isNotEmpty()) governor.reportActivity(now)
             if (windowStart == 0L) windowStart = now
             frames++
             sumPre += r.preMs; sumInfer += r.inferMs; sumPost += r.postMs; sumFace += faces.ms
@@ -143,8 +176,13 @@ class VisionEngine(private val context: Context) : Closeable {
                     det.backend.label, fps, governor.mode,
                     sumPre / frames, sumInfer / frames, sumPost / frames,
                     sumFace / frames, faceDb.count(), petDb.count(),
-                    (faceError?.let { "人臉模型錯誤：$it\n" } ?: "") +
+                    customStats() +
+                        (if (nGesture > 0) "手勢   %.1f ms（%d 次）\n".format(sumGesture / nGesture, nGesture) else "") +
+                        (if (alerts.paused) "警報暫停中\n" else "") +
+                        (faceError?.let { "人臉模型錯誤：$it\n" } ?: "") +
                         (petError?.let { "寵物模型錯誤：$it\n" } ?: "") +
+                        (customError?.let { "自訂物品模型錯誤：$it\n" } ?: "") +
+                        (gestureError?.let { "手勢模型錯誤：$it\n" } ?: "") +
                         (if (more.location.isNotEmpty()) "位置：${more.location}\n" else "") +
                         powerMonitor.read(),
                 )
@@ -152,7 +190,7 @@ class VisionEngine(private val context: Context) : Closeable {
                 windowStart = now
             }
             listener?.onFrame(
-                Frame(objects, faces.faces, petNames, r.frameWidth, r.frameHeight,
+                Frame(allObjects, faces.faces, petNames, r.frameWidth, r.frameHeight,
                     if (statsText.isEmpty()) det.backend.label else statsText)
             )
         }
@@ -236,6 +274,153 @@ class VisionEngine(private val context: Context) : Closeable {
         windowStart = 0L
         frames = 0
         sumPre = 0f; sumInfer = 0f; sumPost = 0f; sumFace = 0f
+        sumCustom = 0f; nCustom = 0; sumGesture = 0f; nGesture = 0
+    }
+
+    private fun customStats(): String {
+        val cd = customDetector ?: return ""
+        if (nCustom == 0) return ""
+        return "自訂   %.1f ms（%s，%d 種，每 %d 幀）\n".format(
+            sumCustom / nCustom, if (cd.usesGpu) "GPU" else "CPU", cd.itemCount, customEvery())
+    }
+
+    // ---- 自訂物品 ----
+
+    private fun customEvery() = p7.customEvery * if (settings.powerSave) 2 else 1
+
+    private fun runCustom(det: Detector, r: DetectResult): List<TrackedObject> {
+        if (!p7.customItems) {
+            if (customObjects.isNotEmpty()) { customObjects = emptyList(); customTracker.clear() }
+            return emptyList()
+        }
+        val cd = ensureCustomDetector(det) ?: return emptyList()
+        if (customItemsChanged) {
+            customItemsChanged = false
+            cd.setItems(CustomVocab.selected(context))
+            customTracker.clear()
+            customObjects = emptyList()
+        }
+        if (cd.itemCount == 0) return emptyList()
+        if (frameNo % customEvery() != 0L) {
+            return customObjects.map { if (it.isNew) it.copy(isNew = false) else it }.also { customObjects = it }
+        }
+        val t = System.nanoTime()
+        val dets = try {
+            cd.detect(det.input, r.letterbox)
+        } catch (e: Throwable) {
+            Log.e(TAG, "自訂物品偵測失敗", e)
+            customError = e.message ?: e.javaClass.simpleName
+            cd.close(); customDetector = null
+            return emptyList()
+        }
+        sumCustom += (System.nanoTime() - t) / 1e6f; nCustom++
+        customObjects = customTracker.update(dets)
+        return customObjects
+    }
+
+    private fun ensureCustomDetector(det: Detector): CustomDetector? {
+        customDetector?.let { return it }
+        if (customError != null || CustomVocab.names.isEmpty()) return null
+        return try {
+            CustomDetector(context, det.backend.gpu).also { customDetector = it; customItemsChanged = true }
+        } catch (e: Throwable) {
+            Log.e(TAG, "自訂物品模型載入失敗", e)
+            customError = e.message ?: e.javaClass.simpleName
+            null
+        }
+    }
+
+    // ---- 手勢 ----
+
+    private fun runGesture(
+        bitmap: Bitmap, rotation: Int, objects: List<TrackedObject>, faces: List<FaceLabel>,
+        allObjects: List<TrackedObject>, petNames: Map<Int, String>,
+    ) {
+        if (!p7.gestures || gestureError != null) return
+        val every = if (objects.any { it.cls == Labels.PERSON }) 2 else 6
+        if (frameNo % every != 0L) return
+        val g = gesture ?: try {
+            GestureControl(context).also { gesture = it }
+        } catch (e: Throwable) {
+            Log.e(TAG, "手勢模型載入失敗", e)
+            gestureError = e.message ?: e.javaClass.simpleName
+            return
+        }
+        val res = try {
+            g.process(bitmap, rotation)
+        } catch (e: Throwable) {
+            Log.e(TAG, "手勢辨識失敗", e)
+            gestureError = e.message ?: e.javaClass.simpleName
+            return
+        }
+        sumGesture += res.ms; nGesture++
+        if (res.current != lastGestureShown) {
+            lastGestureShown = res.current
+            res.current?.let { listener?.onGesture(GestureControl.LABELS[it] ?: it) }
+        }
+        val fired = res.triggered ?: return
+        val family = faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }
+        if (p7.gestureFamilyOnly && family.isEmpty()) {
+            listener?.onGesture("手勢只接受登記的家人（設定可改）")
+            return
+        }
+        if (p7.gestureBroadcast) {
+            context.sendBroadcast(
+                Intent(ACTION_GESTURE).putExtra("gesture", fired).putExtra("person", family.firstOrNull() ?: "")
+            )
+        }
+        val reply = gestureAction(fired, faces, allObjects, petNames, bitmap, rotation) ?: return
+        listener?.onGesture("${GestureControl.LABELS[fired]}：$reply")
+    }
+
+    /** 手勢對應的動作；回傳要顯示的說明（null = 這個手勢只送給機器人，App 不做事） */
+    private fun gestureAction(
+        name: String, faces: List<FaceLabel>, objects: List<TrackedObject>, petNames: Map<Int, String>,
+        bitmap: Bitmap, rotation: Int,
+    ): String? = when (name) {
+        "Thumb_Up" -> describeScene(faces, objects, petNames).also { speaker.say(it) }
+        "Open_Palm" -> if (alerts.paused) {
+            alerts.pausedUntil = 0L
+            "警報恢復".also { speaker.say(it) }
+        } else {
+            alerts.pausedUntil = SystemClock.elapsedRealtime() + PAUSE_MS
+            "警報暫停十分鐘（再比一次手掌恢復）".also { speaker.say("警報暫停十分鐘") }
+        }
+        "Victory" -> (if (alerts.savePhoto(bitmap, rotation, "photo")) "已拍照，存在相簿 Pictures/VisionApp"
+            else "拍照失敗").also { speaker.say(it.substringBefore('，')) }
+        "Closed_Fist" -> {
+            speaker.stop()
+            searchCls = null
+            "停止語音、取消找東西"
+        }
+        "Pointing_Up" -> {
+            val now = System.currentTimeMillis()
+            val list = memory.all().take(3)
+            (if (list.isEmpty()) "還沒有找東西的紀錄"
+            else list.joinToString("；") { s ->
+                val min = (now - s.time) / 60_000
+                val ago = if (min < 1) "剛剛" else if (min < 60) "${min}分鐘前" else "${min / 60}小時前"
+                Labels.name(s.cls) + ago + (if (s.location.isNotEmpty()) "在${s.location}" else "") + "看到"
+            }).also { speaker.say(it) }
+        }
+        else -> null
+    }
+
+    /** 「我看到：爸爸、咪咪、剪刀」 */
+    private fun describeScene(faces: List<FaceLabel>, objects: List<TrackedObject>, petNames: Map<Int, String>): String {
+        val parts = ArrayList<String>()
+        parts += faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }.distinct()
+        val strangers = faces.count { it.state == FaceLabel.State.STRANGER }
+        if (strangers > 0) parts += "${strangers}位陌生人"
+        parts += petNames.values.distinct()
+        val counts = LinkedHashMap<String, Int>()
+        for (o in objects) {
+            if (o.cls == Labels.PERSON || o.id in petNames) continue
+            val n = Labels.name(o.cls)
+            counts[n] = (counts[n] ?: 0) + 1
+        }
+        counts.forEach { (n, c) -> parts += if (c > 1) "${c}個$n" else n }
+        return if (parts.isEmpty()) "畫面上沒有看到東西" else "我看到：" + parts.joinToString("、")
     }
 
     /** RGBA 畫面轉 Bitmap，重複使用同一個 Bitmap。 */
@@ -257,6 +442,9 @@ class VisionEngine(private val context: Context) : Closeable {
         detector?.close(); detector = null
         facePipeline?.close(); facePipeline = null
         petPipeline?.close(); petPipeline = null
+        customDetector?.close(); customDetector = null
+        gesture?.close(); gesture = null
+        speaker.close()
         alerts.close()
         notifier.close()
     }

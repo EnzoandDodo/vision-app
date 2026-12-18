@@ -1,0 +1,107 @@
+# 自訂物品詞彙表：每行「中文名稱|英文描述」。
+# App 裡可以從這張表挑最多 16 種同時偵測。
+# 要加新的東西：在 GitHub 網頁上編輯這個檔案、加一行、存檔，雲端會自動重新編譯 APK。
+# 英文描述的寫法會影響準確度（例如 glasses 比 eyeglasses 好很多），可以多試幾種。
+# 不要放 COCO 80 類已經有的東西（手機、遙控器、杯子、剪刀…），主模型已經會認。
+鑰匙|keys
+眼鏡|glasses
+太陽眼鏡|sunglasses
+錢包|wallet
+手錶|watch
+藥罐|pill bottle
+藥盒|pill box
+耳機|headset
+無線耳機|earbuds
+充電器|phone charger
+行動電源|power bank
+筆|pen
+帽子|hat
+口罩|face mask
+拖鞋|slippers
+鞋子|shoes
+襪子|socks
+外套|jacket
+毛巾|towel
+枕頭|pillow
+毯子|blanket
+平板|tablet computer
+相機|camera
+手電筒|flashlight
+電池|battery
+打火機|lighter
+保溫瓶|thermos
+茶壺|teapot
+鍋子|cooking pot
+平底鍋|frying pan
+砧板|cutting board
+筷子|chopsticks
+盤子|plate
+垃圾桶|trash can
+掃把|broom
+拖把|mop
+吸塵器|vacuum cleaner
+掃地機器人|robot vacuum
+面紙盒|tissue box
+牙膏|toothpaste
+梳子|comb
+口紅|lipstick
+刮鬍刀|razor
+體溫計|thermometer
+血壓計|blood pressure monitor
+拐杖|walking cane
+輪椅|wheelchair
+奶瓶|baby bottle
+尿布|diaper
+玩具|toy
+積木|toy blocks
+貓砂盆|litter box
+寵物碗|pet bowl
+狗繩|dog leash
+寵物外出籠|pet carrier
+雨衣|raincoat
+購物袋|shopping bag
+紙箱|cardboard box
+包裹|package
+信封|envelope
+報紙|newspaper
+筆記本|notebook
+計算機|calculator
+膠帶|tape
+螺絲起子|screwdriver
+鐵鎚|hammer
+扳手|wrench
+延長線|power strip
+插座|power outlet
+電燈開關|light switch
+檯燈|lamp
+電風扇|electric fan
+暖爐|space heater
+除濕機|dehumidifier
+空氣清淨機|air purifier
+滅火器|fire extinguisher
+門|door
+窗戶|window
+窗簾|curtain
+鏡子|mirror
+相框|picture frame
+花|flower
+蠟燭|candle
+火焰|fire
+煙|smoke
+瓦斯爐|gas stove
+電鍋|rice cooker
+熱水壺|electric kettle
+咖啡機|coffee machine
+洗衣機|washing machine
+衣架|clothes hanger
+雨鞋|rain boots
+安全帽|helmet
+信用卡|credit card
+硬幣|coin
+鈔票|banknote
+遊戲手把|game controller
+保鮮盒|food container
+飲料罐|soda can
+麵包|bread
+雞蛋|egg
+牛奶|milk carton

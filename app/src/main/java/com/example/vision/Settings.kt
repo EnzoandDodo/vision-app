@@ -76,3 +76,54 @@ class MoreSettings(context: Context) {
         return "vision-" + (1..16).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
     }
 }
+
+/** P7：語音播報 */
+class VoiceSettings(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    var enabled: Boolean
+        get() = prefs.getBoolean("voice", true)
+        set(v) = prefs.edit().putBoolean("voice", v).apply()
+
+    /** 家人出現時打招呼 */
+    var greetFamily: Boolean
+        get() = prefs.getBoolean("voice_family", true)
+        set(v) = prefs.edit().putBoolean("voice_family", v).apply()
+
+    /** 登記的寵物出現時唸名字 */
+    var greetPets: Boolean
+        get() = prefs.getBoolean("voice_pets", true)
+        set(v) = prefs.edit().putBoolean("voice_pets", v).apply()
+
+    /** 警報、找到東西時唸出來 */
+    var alerts: Boolean
+        get() = prefs.getBoolean("voice_alerts", true)
+        set(v) = prefs.edit().putBoolean("voice_alerts", v).apply()
+}
+
+/** P7：自訂物品、手勢 */
+class P7Settings(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    /** 偵測自訂物品（比較耗電：模型比主模型慢約 3 倍，每隔幾幀跑一次） */
+    var customItems: Boolean
+        get() = prefs.getBoolean("custom_items", true)
+        set(v) = prefs.edit().putBoolean("custom_items", v).apply()
+
+    /** 自訂物品每幾幀跑一次（省電模式自動加倍） */
+    val customEvery: Int get() = 4
+
+    var gestures: Boolean
+        get() = prefs.getBoolean("gestures", true)
+        set(v) = prefs.edit().putBoolean("gestures", v).apply()
+
+    /** 只接受登記家人的手勢（避免陌生人用手勢暫停警報） */
+    var gestureFamilyOnly: Boolean
+        get() = prefs.getBoolean("gesture_family_only", true)
+        set(v) = prefs.edit().putBoolean("gesture_family_only", v).apply()
+
+    /** 把手勢用廣播送給機器人程式（預設關：其他 App 也收得到，內容含家人名字） */
+    var gestureBroadcast: Boolean
+        get() = prefs.getBoolean("gesture_broadcast", false)
+        set(v) = prefs.edit().putBoolean("gesture_broadcast", v).apply()
+}

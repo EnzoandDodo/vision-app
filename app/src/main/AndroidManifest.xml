@@ -11,6 +11,13 @@
     <!-- 只有開啟「推播到家人手機」才會連網 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 語音播報：Android 11 以上要宣告才看得到手機的文字轉語音引擎 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!-- 人臉資料只存在這支手機，不做雲端備份 -->
     <application
         android:allowBackup="false"

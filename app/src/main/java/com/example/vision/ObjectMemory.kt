@@ -12,7 +12,7 @@ import java.io.File
 /**
  * 找東西：記住每種日常用品「最後在哪裡、什麼時候」看到，並存一張小縮圖（框起來）。
  *
- * - 只記日常用品（不記人、車、動物），縮圖只存在這支手機的 App 私有資料夾
+ * - 只記日常用品和自訂物品（不記人、車、動物），縮圖只存在這支手機的 App 私有資料夾
  * - 同一種東西每 20 秒最多更新一次縮圖，避免一直寫檔
  * - 位置：機器人可以用廣播告訴 App 現在在哪個房間（見 VisionService），也可以在設定裡手動填
  */
@@ -21,6 +21,7 @@ class ObjectMemory(context: Context) {
     companion object {
         private const val UPDATE_MS = 20_000L
         private const val MIN_SCORE = 0.5f
+        private const val CUSTOM_MIN_SCORE = 0.35f   // 自訂物品模型的分數普遍比較低
         private const val THUMB_W = 480
 
         /** 可以找的東西（COCO 類別編號） */
@@ -43,23 +44,35 @@ class ObjectMemory(context: Context) {
     /** 分析執行緒每幀呼叫。now 用牆上時鐘（System.currentTimeMillis）。 */
     fun update(objects: List<TrackedObject>, frame: Bitmap, rotationDegrees: Int, location: String, now: Long) {
         for (o in objects) {
-            if (o.cls !in findable || o.score < MIN_SCORE) continue
+            val custom = CustomVocab.isCustom(o.cls)
+            if ((o.cls !in findable && !custom) || o.score < if (custom) CUSTOM_MIN_SCORE else MIN_SCORE) continue
             if (now - (lastSaved[o.cls] ?: 0L) < UPDATE_MS) continue
             lastSaved[o.cls] = now
             saveThumb(o, frame, rotationDegrees)
             prefs.edit().putString(
-                o.cls.toString(),
+                key(o.cls),
                 JSONObject().put("time", now).put("location", location).toString(),
             ).apply()
         }
     }
 
     /** 所有紀錄，最近看到的在前面。 */
-    fun all(): List<Sighting> = FINDABLE.mapNotNull { cls ->
-        val js = prefs.getString(cls.toString(), null) ?: return@mapNotNull null
-        val o = JSONObject(js)
-        Sighting(cls, o.getLong("time"), o.optString("location", ""), File(dir, "$cls.jpg"))
+    fun all(): List<Sighting> = prefs.all.keys.mapNotNull { k ->
+        val cls = clsOf(k) ?: return@mapNotNull null
+        val o = JSONObject(prefs.getString(k, null) ?: return@mapNotNull null)
+        Sighting(cls, o.getLong("time"), o.optString("location", ""), thumbFile(cls))
     }.sortedByDescending { it.time }
+
+    /** 存檔用的名稱：COCO 用編號；自訂物品用中文名稱（詞彙表改順序也不會亂） */
+    private fun key(cls: Int) = if (CustomVocab.isCustom(cls)) "c:" + CustomVocab.nameOf(cls) else cls.toString()
+
+    private fun clsOf(key: String): Int? =
+        if (key.startsWith("c:")) CustomVocab.indexOf(key.substring(2)).takeIf { it >= 0 }?.plus(CustomVocab.BASE)
+        else key.toIntOrNull()?.takeIf { it in findable }
+
+    private fun thumbFile(cls: Int) = File(dir,
+        if (CustomVocab.isCustom(cls)) "c_" + Integer.toHexString(CustomVocab.nameOf(cls).hashCode()) + ".jpg"
+        else "$cls.jpg")
 
     fun clear() {
         prefs.edit().clear().apply()
@@ -77,9 +90,10 @@ class ObjectMemory(context: Context) {
         val m = Matrix().apply { setUpright(frame.width, frame.height, rot); postScale(scale, scale) }
         c.drawBitmap(frame, m, Paint(Paint.FILTER_BITMAP_FLAG))
         c.drawRect(o.left * thumb.width, o.top * thumb.height, o.right * thumb.width, o.bottom * thumb.height, boxPaint)
-        val tmp = File(dir, "${o.cls}.tmp")
+        val dst = thumbFile(o.cls)
+        val tmp = File(dir, dst.name + ".tmp")
         tmp.outputStream().use { thumb.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-        tmp.renameTo(File(dir, "${o.cls}.jpg"))
+        tmp.renameTo(dst)
         thumb.recycle()
     }
 }

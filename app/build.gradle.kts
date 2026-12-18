@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.vision"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.6-P6"
+        versionCode = 6
+        versionName = "0.7-P7"
 
         ndk {
             // 只保留手機用的 ARM 版本，APK 比較小
@@ -37,7 +37,7 @@ android {
     }
     androidResources {
         // 模型不要壓縮，才能直接 memory-map 載入
-        noCompress += "tflite"
+        noCompress += listOf("tflite", "task")
     }
 }
 
@@ -56,4 +56,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
+
+    // 手勢辨識（Google MediaPipe，Apache-2.0）
+    implementation("com.google.mediapipe:tasks-vision:1.0.0")
 }

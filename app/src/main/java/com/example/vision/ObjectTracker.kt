@@ -18,7 +18,7 @@ data class TrackedObject(
  * - 短暫漏偵測（≤3 幀）時保留上一個框，畫面不閃爍
  * - 框的位置做平滑，不會抖動
  */
-class ObjectTracker {
+class ObjectTracker(startId: Int = 1) {
 
     companion object {
         private const val IOU_MATCH = 0.3f
@@ -35,7 +35,7 @@ class ObjectTracker {
     )
 
     private val tracks = ArrayList<Track>()
-    private var nextId = 1
+    private var nextId = startId
 
     fun update(dets: List<Detection>): List<TrackedObject> {
         val matched = HashSet<Track>()

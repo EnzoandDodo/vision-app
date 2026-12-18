@@ -44,15 +44,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var alertBanner: TextView
     private lateinit var enrollStatus: TextView
     private lateinit var searchStatus: TextView
+    private lateinit var gestureStatus: TextView
 
     private var service: VisionService? = null
     private val engine: VisionEngine? get() = service?.engine
     private var bound = false
     private val hideBanner = Runnable { alertBanner.visibility = View.GONE }
+    private val hideGesture = Runnable { gestureStatus.visibility = View.GONE }
 
     // 設定在服務還沒連上時也要能讀
     private lateinit var settings: Settings
     private lateinit var more: MoreSettings
+    private lateinit var voice: VoiceSettings
+    private lateinit var p7: P7Settings
 
     private val permissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -73,6 +77,12 @@ class MainActivity : AppCompatActivity() {
         }
         override fun onEnrollStatus(text: String, done: Boolean) = runOnUiThread { showEnrollStatus(text, done) }
         override fun onAlert(text: String) = runOnUiThread { showAlert(text) }
+        override fun onGesture(text: String) = runOnUiThread {
+            gestureStatus.text = text
+            gestureStatus.visibility = View.VISIBLE
+            gestureStatus.removeCallbacks(hideGesture)
+            gestureStatus.postDelayed(hideGesture, 2500)
+        }
     }
 
     private val connection = object : ServiceConnection {
@@ -100,10 +110,14 @@ class MainActivity : AppCompatActivity() {
         alertBanner = findViewById(R.id.alertBanner)
         enrollStatus = findViewById(R.id.enrollStatus)
         searchStatus = findViewById(R.id.searchStatus)
+        gestureStatus = findViewById(R.id.gestureStatus)
         stats.text = "載入模型中…"
 
         settings = Settings(this)
         more = MoreSettings(this)
+        voice = VoiceSettings(this)
+        p7 = P7Settings(this)
+        CustomVocab.load(this)
         stats.visibility = if (settings.showStats) View.VISIBLE else View.GONE
 
         enrollStatus.setOnClickListener { engine?.pendingCancel = true }       // 點一下取消登記
@@ -173,7 +187,7 @@ class MainActivity : AppCompatActivity() {
         if (c == null) {
             searchStatus.visibility = View.GONE
         } else {
-            searchStatus.text = "🔍 正在找：${Labels.NAMES[c]}（點這裡取消）"
+            searchStatus.text = "🔍 正在找：${Labels.name(c)}（點這裡取消）"
             searchStatus.visibility = View.VISIBLE
         }
     }
@@ -189,8 +203,12 @@ class MainActivity : AppCompatActivity() {
     private fun showLists() {
         AlertDialog.Builder(this)
             .setTitle("名單")
-            .setItems(arrayOf("人臉名單", "寵物名單")) { _, which ->
-                if (which == 0) showFaceList() else showPetList()
+            .setItems(arrayOf("人臉名單", "寵物名單", "自訂物品（要偵測的東西）")) { _, which ->
+                when (which) {
+                    0 -> showFaceList()
+                    1 -> showPetList()
+                    else -> showCustomItems()
+                }
             }
             .show()
     }
@@ -304,6 +322,38 @@ class MainActivity : AppCompatActivity() {
         override fun afterTextChanged(s: Editable?) = f()
     }
 
+    // ---- 自訂物品 ----
+
+    private fun showCustomItems() {
+        val names = CustomVocab.names
+        if (names.isEmpty()) {
+            Toast.makeText(this, "這個版本沒有自訂物品模型", Toast.LENGTH_LONG).show(); return
+        }
+        val checked = BooleanArray(names.size)
+        CustomVocab.selected(this).forEach { checked[it] = true }
+        val labels = names.indices.map { "${names[it]}（${CustomVocab.prompts[it]}）" }.toTypedArray()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("自訂物品：最多選 ${CustomVocab.MAX_SELECTED} 種")
+            .setMultiChoiceItems(labels, checked) { d, which, isChecked ->
+                checked[which] = isChecked
+                if (isChecked && checked.count { it } > CustomVocab.MAX_SELECTED) {
+                    checked[which] = false
+                    (d as AlertDialog).listView.setItemChecked(which, false)
+                    Toast.makeText(this, "最多 ${CustomVocab.MAX_SELECTED} 種", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setPositiveButton("儲存") { _, _ ->
+                CustomVocab.setSelected(this, names.indices.filter { checked[it] })
+                engine?.customItemsChanged = true
+                val n = checked.count { it }
+                Toast.makeText(this, if (p7.customItems) "已儲存，偵測 $n 種" else "已儲存（自訂物品偵測目前關閉，可在設定打開）",
+                    Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.show()
+    }
+
     // ---- 找東西 ----
 
     private fun showFind() {
@@ -314,7 +364,7 @@ class MainActivity : AppCompatActivity() {
         else seen.map {
             val ago = DateUtils.getRelativeTimeSpanString(it.time, now, DateUtils.MINUTE_IN_MILLIS)
             val where = if (it.location.isNotEmpty()) " · ${it.location}" else ""
-            "${Labels.NAMES[it.cls]} · $ago$where"
+            "${Labels.name(it.cls)} · $ago$where"
         }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("找東西：最後看到的位置")
@@ -335,7 +385,7 @@ class MainActivity : AppCompatActivity() {
         }
         val ago = DateUtils.getRelativeTimeSpanString(s.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
         AlertDialog.Builder(this)
-            .setTitle("${Labels.NAMES[s.cls]}：$ago" + if (s.location.isNotEmpty()) "，在${s.location}" else "")
+            .setTitle("${Labels.name(s.cls)}：$ago" + if (s.location.isNotEmpty()) "，在${s.location}" else "")
             .setView(image)
             .setPositiveButton("開始找") { _, _ -> startSearch(s.cls) }
             .setNegativeButton("關閉", null)
@@ -343,10 +393,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun chooseSearch() {
-        val list = ObjectMemory.FINDABLE
+        // 自訂物品（目前有在偵測的）排在前面
+        val custom = if (p7.customItems) CustomVocab.selected(this).map { CustomVocab.BASE + it } else emptyList()
+        val list = custom + ObjectMemory.FINDABLE
         AlertDialog.Builder(this)
             .setTitle("要找什麼？")
-            .setItems(list.map { Labels.NAMES[it] }.toTypedArray()) { _, which -> startSearch(list[which]) }
+            .setItems(list.map { Labels.name(it) }.toTypedArray()) { _, which -> startSearch(list[which]) }
             .setNegativeButton("取消", null)
             .show()
     }
@@ -415,6 +467,45 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+
+        section("語音播報")
+        toggle("語音播報", { voice.enabled }) { voice.enabled = it }
+        toggle("家人出現時打招呼（同一人 10 分鐘一次）", { voice.greetFamily }) { voice.greetFamily = it }
+        toggle("登記的寵物出現時唸名字", { voice.greetPets }) { voice.greetPets = it }
+        toggle("警報、找到東西時唸出來", { voice.alerts }) { voice.alerts = it }
+        note("語音引擎：" + e.speaker.status)
+        box.addView(Button(this).apply {
+            text = "試聽"
+            setOnClickListener {
+                if (!voice.enabled) Toast.makeText(this@MainActivity, "請先打開語音播報", Toast.LENGTH_SHORT).show()
+                else e.speaker.say("你好，我是 VisionApp", urgent = true)
+            }
+        })
+
+        section("自訂物品")
+        toggle("偵測自訂物品（在「名單 → 自訂物品」選要偵測的東西）", { p7.customItems }) {
+            p7.customItems = it
+            e.customItemsChanged = true
+        }
+        note("目前選了 ${CustomVocab.selected(this).size} 種：" +
+            CustomVocab.selected(this).joinToString("、") { CustomVocab.names[it] } +
+            "\n用的是「打字就能找」的模型，比主模型慢約 3 倍，所以每 4 幀才跑一次。" +
+            "準確度看東西而定：眼鏡、帽子、枕頭、平板比較準；手錶、筆、耳機、襪子這類小東西常常認不出來。")
+
+        section("手勢控制")
+        toggle("手勢控制", { p7.gestures }) { p7.gestures = it }
+        toggle("只接受登記家人的手勢（建議打開，避免陌生人用手勢暫停警報）",
+            { p7.gestureFamilyOnly }) { p7.gestureFamilyOnly = it }
+        toggle("把手勢用廣播送給機器人程式", { p7.gestureBroadcast }) { p7.gestureBroadcast = it }
+        note("手勢要比住約半秒：\n" +
+            "👍 讚：唸出畫面上看到什麼\n" +
+            "✋ 手掌：暫停警報 10 分鐘（再比一次恢復）\n" +
+            "✌️ 勝利：拍照存到相簿\n" +
+            "✊ 握拳：停止語音、取消找東西\n" +
+            "☝️ 食指朝上：唸出最近看到的 3 樣東西在哪裡\n" +
+            "👎 倒讚、🤟 我愛你：只送給機器人程式\n" +
+            "廣播：com.example.vision.GESTURE（gesture＝手勢名稱、person＝家人名字）。" +
+            "其他 App 也收得到，所以預設關閉。")
 
         section("位置（找東西用）")
         note("機器人可以用廣播自動設定（見說明文件），也可以手動填，例如「客廳」。")
