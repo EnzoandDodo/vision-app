@@ -12,11 +12,8 @@ import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
 import org.tensorflow.lite.gpu.GpuDelegateFactory
 import java.io.Closeable
-import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.MappedByteBuffer
-import java.nio.channels.FileChannel
 import kotlin.math.max
 import kotlin.math.min
 
@@ -67,7 +64,7 @@ class Detector(context: Context, val backend: Backend) : Closeable {
     private val outputArr = FloatArray(CH * BOXES)
 
     init {
-        val model = loadModel(context, backend.model)
+        val model = loadModelAsset(context, backend.model)
         val gpuBackend = backend.gpu
         if (gpuBackend != null) {
             if (!CompatibilityList().isDelegateSupportedOnThisDevice) {
@@ -114,16 +111,6 @@ class Detector(context: Context, val backend: Backend) : Closeable {
         interpreter.run(inputBuf, outputBuf)
     }
 
-    private fun loadModel(context: Context, asset: String): MappedByteBuffer {
-        context.assets.openFd(asset).use { fd ->
-            FileInputStream(fd.fileDescriptor).use { stream ->
-                return stream.channel.map(
-                    FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength,
-                )
-            }
-        }
-    }
-
     /**
      * @param frame 相機原始畫面（還沒轉正）
      * @param rotationDegrees 要順時針轉幾度才會是正的
@@ -139,9 +126,8 @@ class Detector(context: Context, val backend: Backend) : Closeable {
         val padX = (SIZE - upW * scale) / 2f
         val padY = (SIZE - upH * scale) / 2f
 
-        matrix.reset()
-        matrix.postTranslate(-frame.width / 2f, -frame.height / 2f)
-        matrix.postRotate(rotationDegrees.toFloat())
+        matrix.setUpright(frame.width, frame.height, rotationDegrees)
+        matrix.postTranslate(-upW / 2f, -upH / 2f)
         matrix.postScale(scale, scale)
         matrix.postTranslate(SIZE / 2f, SIZE / 2f)
         canvas.drawColor(Color.BLACK)

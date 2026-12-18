@@ -13,8 +13,12 @@ import kotlin.math.max
 class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
     private var detections: List<Detection> = emptyList()
+    private var faces: List<FaceLabel> = emptyList()
     private var frameW = 1
     private var frameH = 1
+
+    /** 前鏡頭的預覽是鏡像的，框也要左右翻轉。 */
+    var mirror = false
 
     private val density = resources.displayMetrics.density
     private val boxPaint = Paint().apply {
@@ -31,8 +35,11 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
     private val rect = RectF()
 
-    fun setResults(dets: List<Detection>, frameWidth: Int, frameHeight: Int) {
+    fun setResults(
+        dets: List<Detection>, faceLabels: List<FaceLabel>, frameWidth: Int, frameHeight: Int,
+    ) {
         detections = dets
+        faces = faceLabels
         frameW = frameWidth
         frameH = frameHeight
         invalidate()
@@ -40,30 +47,46 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        // PreviewView 預設 FILL_CENTER：等比例放大填滿，超出的部分裁掉
+        for (d in detections) {
+            drawBox(canvas, d.left, d.top, d.right, d.bottom, Labels.color(d.cls),
+                "${Labels.NAMES[d.cls]} ${(d.score * 100).toInt()}%")
+        }
+        for (f in faces) {
+            val (color, text) = when (f.state) {
+                FaceLabel.State.KNOWN ->
+                    Color.rgb(48, 209, 88) to "${f.name} ${(f.similarity * 100).toInt()}%"
+                FaceLabel.State.STRANGER -> Color.rgb(255, 69, 58) to "陌生人"
+                FaceLabel.State.PENDING -> Color.rgb(142, 142, 147) to "辨識中…"
+                FaceLabel.State.ENROLLING -> Color.rgb(10, 132, 255) to "登記中"
+            }
+            drawBox(canvas, f.left, f.top, f.right, f.bottom, color, text)
+        }
+    }
+
+    /** 座標 0..1（轉正後畫面）→ 螢幕。PreviewView 預設 FILL_CENTER：等比例放大填滿、裁掉多的。 */
+    private fun drawBox(
+        canvas: Canvas, l: Float, t: Float, r: Float, b: Float, color: Int, label: String,
+    ) {
         val scale = max(width / frameW.toFloat(), height / frameH.toFloat())
         val offX = (width - frameW * scale) / 2f
         val offY = (height - frameH * scale) / 2f
+        val left = if (mirror) 1f - r else l
+        val right = if (mirror) 1f - l else r
+        rect.set(
+            left * frameW * scale + offX,
+            t * frameH * scale + offY,
+            right * frameW * scale + offX,
+            b * frameH * scale + offY,
+        )
+        boxPaint.color = color
+        canvas.drawRect(rect, boxPaint)
 
-        for (d in detections) {
-            val color = Labels.color(d.cls)
-            rect.set(
-                d.left * frameW * scale + offX,
-                d.top * frameH * scale + offY,
-                d.right * frameW * scale + offX,
-                d.bottom * frameH * scale + offY,
-            )
-            boxPaint.color = color
-            canvas.drawRect(rect, boxPaint)
-
-            val label = "${Labels.NAMES[d.cls]} ${(d.score * 100).toInt()}%"
-            val tw = textPaint.measureText(label)
-            val th = textPaint.textSize
-            val pad = 4f * density
-            val top = if (rect.top - th - 2 * pad >= 0) rect.top - th - 2 * pad else rect.top
-            bgPaint.color = color
-            canvas.drawRect(rect.left, top, rect.left + tw + 2 * pad, top + th + 2 * pad, bgPaint)
-            canvas.drawText(label, rect.left + pad, top + pad + th * 0.85f, textPaint)
-        }
+        val tw = textPaint.measureText(label)
+        val th = textPaint.textSize
+        val pad = 4f * density
+        val top = if (rect.top - th - 2 * pad >= 0) rect.top - th - 2 * pad else rect.top
+        bgPaint.color = color
+        canvas.drawRect(rect.left, top, rect.left + tw + 2 * pad, top + th + 2 * pad, bgPaint)
+        canvas.drawText(label, rect.left + pad, top + pad + th * 0.85f, textPaint)
     }
 }

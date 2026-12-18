@@ -7,3 +7,6 @@ app/src/main/assets/*.tflite
 scripts/*.pt
 scripts/yolo11n_saved_model/
 scripts/datasets/
+scripts/face_work/
+scripts/face_src/
+scripts/*.npy
