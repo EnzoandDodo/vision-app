@@ -23,17 +23,32 @@
         android:fontFamily="monospace"
         android:padding="8dp"
         android:textColor="#FFFFFF"
-        android:textSize="13sp" />
+        android:textSize="12sp" />
 
+    <!-- 警報橫幅 -->
+    <TextView
+        android:id="@+id/alertBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:layout_marginHorizontal="24dp"
+        android:layout_marginTop="160dp"
+        android:background="#E6FF3B30"
+        android:gravity="center"
+        android:padding="14dp"
+        android:textColor="#FFFFFF"
+        android:textSize="20sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- 登記進度 -->
     <TextView
         android:id="@+id/enrollStatus"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:layout_marginTop="200dp"
+        android:layout_gravity="center"
         android:background="#CC0A84FF"
         android:padding="12dp"
-        android:text=""
         android:textColor="#FFFFFF"
         android:textSize="16sp"
         android:visibility="gone" />
@@ -43,55 +58,28 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:background="#99000000"
-        android:orientation="vertical"
+        android:orientation="horizontal"
         android:padding="8dp">
 
-        <TextView
-            android:id="@+id/bench"
-            android:layout_width="match_parent"
+        <Button
+            android:id="@+id/btnFaces"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textColor="#DDDDDD"
-            android:textSize="12sp" />
+            android:layout_weight="1"
+            android:text="人臉名單" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
+        <Button
+            android:id="@+id/btnFlip"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:orientation="horizontal">
+            android:layout_weight="1"
+            android:text="翻轉鏡頭" />
 
-            <Button
-                android:id="@+id/btnSwitch"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="切換硬體" />
-
-            <Button
-                android:id="@+id/btnBench"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="重新測速" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
+        <Button
+            android:id="@+id/btnSettings"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnFaces"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="人臉名單" />
-
-            <Button
-                android:id="@+id/btnFlip"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="翻轉鏡頭" />
-        </LinearLayout>
+            android:layout_weight="1"
+            android:text="設定" />
     </LinearLayout>
 </FrameLayout>

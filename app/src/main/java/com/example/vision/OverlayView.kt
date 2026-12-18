@@ -12,7 +12,7 @@ import kotlin.math.max
 /** 在相機畫面上畫出框和中文標籤。 */
 class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
-    private var detections: List<Detection> = emptyList()
+    private var objects: List<TrackedObject> = emptyList()
     private var faces: List<FaceLabel> = emptyList()
     private var frameW = 1
     private var frameH = 1
@@ -36,9 +36,9 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val rect = RectF()
 
     fun setResults(
-        dets: List<Detection>, faceLabels: List<FaceLabel>, frameWidth: Int, frameHeight: Int,
+        objs: List<TrackedObject>, faceLabels: List<FaceLabel>, frameWidth: Int, frameHeight: Int,
     ) {
-        detections = dets
+        objects = objs
         faces = faceLabels
         frameW = frameWidth
         frameH = frameHeight
@@ -47,7 +47,7 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        for (d in detections) {
+        for (d in objects) {
             drawBox(canvas, d.left, d.top, d.right, d.bottom, Labels.color(d.cls),
                 "${Labels.NAMES[d.cls]} ${(d.score * 100).toInt()}%")
         }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.vision"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3-P3"
+        versionCode = 4
+        versionName = "0.5-P5"
 
         ndk {
             // 只保留手機用的 ARM 版本，APK 比較小

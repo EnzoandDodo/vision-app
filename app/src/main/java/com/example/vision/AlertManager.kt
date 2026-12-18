@@ -1,0 +1,143 @@
+package com.example.vision
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.Environment
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.MediaStore
+import android.util.Log
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 警報：陌生人出現、刀或剪刀出現。
+ *
+ * - 每個物體 / 每張臉只警報一次（看追蹤 ID）
+ * - 同一種警報 10 秒內不重複，避免一直響
+ * - 震動、聲音、拍照存證都可以在設定裡開關
+ */
+class AlertManager(private val context: Context, private val settings: Settings) {
+
+    companion object {
+        private const val TAG = "AlertManager"
+        private const val COOLDOWN_MS = 10_000L
+        private val DANGER = setOf(Labels.KNIFE, Labels.SCISSORS)
+    }
+
+    /** 要顯示在畫面上的警報文字（UI 執行緒處理） */
+    var onAlert: ((String) -> Unit)? = null
+
+    private val lastAlert = HashMap<String, Long>()
+    private val alertedFaces = HashSet<Int>()
+    private var tone: ToneGenerator? = null
+
+    /**
+     * 每幀呼叫（分析執行緒）。
+     * @param frame/rotation 拍照存證用
+     */
+    fun check(
+        objects: List<TrackedObject>, faces: List<FaceLabel>,
+        frame: Bitmap, rotationDegrees: Int,
+    ) {
+        val now = SystemClock.elapsedRealtime()
+
+        if (settings.dangerAlert) {
+            val danger = objects.filter { it.isNew && it.cls in DANGER }
+            if (danger.isNotEmpty()) {
+                val names = danger.map { Labels.NAMES[it.cls] }.distinct().joinToString("、")
+                fire("danger", "⚠️ 偵測到$names", now)
+            }
+        }
+
+        if (settings.strangerAlert) {
+            val strangers = faces.filter {
+                it.state == FaceLabel.State.STRANGER && it.confirmedStranger && it.trackId !in alertedFaces
+            }
+            if (strangers.isNotEmpty()) {
+                strangers.forEach { alertedFaces.add(it.trackId) }
+                if (fire("stranger", "⚠️ 陌生人出現（${strangers.size} 位）", now) && settings.strangerPhoto) {
+                    savePhoto(frame, rotationDegrees)
+                }
+            }
+        }
+        // 只記得畫面上還在的臉
+        val visible = faces.map { it.trackId }.toSet()
+        alertedFaces.retainAll(visible)
+    }
+
+    /** @return 是否真的發出警報（冷卻中就不發） */
+    private fun fire(kind: String, message: String, now: Long): Boolean {
+        val last = lastAlert[kind]
+        if (last != null && now - last < COOLDOWN_MS) return false
+        lastAlert[kind] = now
+        if (settings.vibrate) vibrate()
+        if (settings.sound) beep()
+        onAlert?.invoke(message)
+        return true
+    }
+
+    private fun vibrate() {
+        val v: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        v?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 250, 120, 250), -1))
+    }
+
+    private fun beep() {
+        try {
+            val t = tone ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90).also { tone = it }
+            t.startTone(ToneGenerator.TONE_PROP_BEEP2, 400)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "無法播放提示音", e)
+        }
+    }
+
+    /**
+     * 存證照片：轉正後存成 JPEG。
+     * Android 10 以上存到相簿「Pictures/VisionApp」；舊版存在 App 專屬資料夾（不需要額外權限）。
+     */
+    private fun savePhoto(frame: Bitmap, rotationDegrees: Int) {
+        try {
+            val m = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+            val upright = Bitmap.createBitmap(frame, 0, 0, frame.width, frame.height, m, true)
+            val name = "stranger_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/VisionApp")
+                }
+                val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return
+                context.contentResolver.openOutputStream(uri)?.use {
+                    upright.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                }
+            } else {
+                val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: return
+                File(dir, name).outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            }
+            upright.recycle()
+            Log.i(TAG, "已存證 $name")
+        } catch (e: Exception) {
+            Log.e(TAG, "存證照片失敗", e)
+        }
+    }
+
+    fun close() {
+        tone?.release()
+        tone = null
+    }
+}

@@ -11,6 +11,10 @@ import kotlin.math.min
 data class FaceLabel(
     val left: Float, val top: Float, val right: Float, val bottom: Float,
     val state: State, val name: String?, val similarity: Float,
+    /** 追蹤 ID（同一張臉在不同幀相同；登記中為 0） */
+    val trackId: Int = 0,
+    /** 連續 2 次比對都不是名單上的人（警報用，避免一個角度沒拍好就誤報） */
+    val confirmedStranger: Boolean = false,
 ) {
     enum class State { KNOWN, STRANGER, PENDING, ENROLLING }
 }
@@ -45,14 +49,17 @@ class FacePipeline(context: Context, private val db: FaceDatabase) : Closeable {
     private val embedder = FaceEmbedder(context)
 
     private class Track(
+        val id: Int,
         var face: Face,
         var name: String? = null,
         var similarity: Float = 0f,
         var checked: Boolean = false,
         var lastEmbed: Long = 0L,
         var misses: Int = 0,
+        var strangerStreak: Int = 0,
     )
     private val tracks = ArrayList<Track>()
+    private var nextTrackId = 1
 
     // ---- 登記 ----
     /** 登記進度回報：(訊息, 是否結束) */
@@ -153,7 +160,7 @@ class FacePipeline(context: Context, private val db: FaceDatabase) : Closeable {
                 val v = iou(t.face, f)
                 if (v > bestIou) { bestIou = v; best = t }
             }
-            val t = best?.also { it.face = f; it.misses = 0 } ?: Track(f)
+            val t = best?.also { it.face = f; it.misses = 0 } ?: Track(nextTrackId++, f)
             matched.add(t)
             current.add(t)
         }
@@ -170,6 +177,7 @@ class FacePipeline(context: Context, private val db: FaceDatabase) : Closeable {
             val emb = embedder.embed(frame, rot, t.face)
             val m = db.match(emb)
             t.name = m?.name
+            t.strangerStreak = if (m == null) t.strangerStreak + 1 else 0
             t.similarity = m?.similarity ?: db.bestSimilarity(emb)
             t.checked = true
             t.lastEmbed = now
@@ -182,7 +190,7 @@ class FacePipeline(context: Context, private val db: FaceDatabase) : Closeable {
                 t.name != null -> FaceLabel.State.KNOWN
                 else -> FaceLabel.State.STRANGER
             }
-            label(t.face, upW, upH, state, t.name, t.similarity)
+            label(t.face, upW, upH, state, t.name, t.similarity, t.id, t.strangerStreak >= 2)
         }
     }
 
@@ -194,10 +202,11 @@ class FacePipeline(context: Context, private val db: FaceDatabase) : Closeable {
 
     private fun label(
         f: Face, upW: Float, upH: Float, state: FaceLabel.State, name: String?, sim: Float,
+        trackId: Int = 0, confirmedStranger: Boolean = false,
     ) = FaceLabel(
         (f.x / upW).coerceIn(0f, 1f), (f.y / upH).coerceIn(0f, 1f),
         ((f.x + f.w) / upW).coerceIn(0f, 1f), ((f.y + f.h) / upH).coerceIn(0f, 1f),
-        state, name, sim,
+        state, name, sim, trackId, confirmedStranger,
     )
 
     private fun iou(a: Face, b: Face): Float {

@@ -37,7 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var overlay: OverlayView
     private lateinit var stats: TextView
-    private lateinit var bench: TextView
+    private lateinit var alertBanner: TextView
     private lateinit var enrollStatus: TextView
 
     // 所有 AI 工作都在這條執行緒上，不卡畫面
@@ -46,6 +46,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var powerMonitor: PowerMonitor
     private var detector: Detector? = null
     private var frameBitmap: Bitmap? = null
+
+    // P5：追蹤、警報、省電
+    private lateinit var settings: Settings
+    private lateinit var alerts: AlertManager
+    private lateinit var governor: PowerGovernor
+    private val tracker = ObjectTracker()
+    private val hideBanner = Runnable { alertBanner.visibility = View.GONE }
 
     // 人臉
     private lateinit var faceDb: FaceDatabase
@@ -84,7 +91,7 @@ class MainActivity : AppCompatActivity() {
         previewView = findViewById(R.id.preview)
         overlay = findViewById(R.id.overlay)
         stats = findViewById(R.id.stats)
-        bench = findViewById(R.id.bench)
+        alertBanner = findViewById(R.id.alertBanner)
         enrollStatus = findViewById(R.id.enrollStatus)
         enrollStatus.setOnClickListener { pendingCancel = true }   // 點一下取消登記
         stats.text = "載入模型中…"
@@ -92,17 +99,13 @@ class MainActivity : AppCompatActivity() {
         selector = BackendSelector(this)
         powerMonitor = PowerMonitor(this)
         faceDb = FaceDatabase(this)
-        bench.text = selector.lastResults ?: "第一次開啟會自動測速，選出最快的硬體"
+        settings = Settings(this)
+        governor = PowerGovernor(this, settings)
+        alerts = AlertManager(this, settings)
+        alerts.onAlert = { msg -> runOnUiThread { showAlert(msg) } }
+        stats.visibility = if (settings.showStats) View.VISIBLE else View.GONE
 
-        findViewById<Button>(R.id.btnBench).setOnClickListener { requestBenchmark = true }
-        findViewById<Button>(R.id.btnSwitch).setOnClickListener {
-            val list = selector.usable()
-            if (list.isEmpty()) return@setOnClickListener
-            val cur = requestBackend ?: detector?.backend
-            val next = list[(list.indexOf(cur) + 1) % list.size]
-            requestBackend = next
-            Toast.makeText(this, "切換到 ${next.label}", Toast.LENGTH_SHORT).show()
-        }
+        findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
 
         findViewById<Button>(R.id.btnFaces).setOnClickListener { showFaceList() }
         findViewById<Button>(R.id.btnFlip).setOnClickListener {
@@ -212,7 +215,9 @@ class MainActivity : AppCompatActivity() {
         val d = selector.benchmarkAll { msg -> runOnUiThread { stats.text = msg } }
         detector = d
         resetStats()
-        runOnUiThread { bench.text = selector.lastResults }
+        runOnUiThread {
+            Toast.makeText(this, "測速完成，使用 ${d.backend.label}", Toast.LENGTH_LONG).show()
+        }
         return d
     }
 
@@ -232,27 +237,35 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
+            // 省電：這一幀不處理就直接丟掉（預覽不受影響）
+            val enrolling = pendingEnroll != null || facePipeline?.isEnrolling == true
+            if (!enrolling && !governor.shouldProcess(SystemClock.elapsedRealtime())) return
+
             val bitmap = toBitmap(image)
             val rotation = image.imageInfo.rotationDegrees
             val r = det.detect(bitmap, rotation)
+            val objects = tracker.update(r.detections)
 
             // 人臉：有偵測到人（或正在登記）才跑
             val faces = ensureFacePipeline()?.let { fp ->
                 pendingEnroll?.let { pendingEnroll = null; fp.startEnroll(it) }
                 if (pendingCancel) { pendingCancel = false; fp.cancelEnroll() }
-                val personPresent = r.detections.any { it.cls == Labels.PERSON }
+                val personPresent = objects.any { it.cls == Labels.PERSON }
                 fp.process(bitmap, rotation, personPresent)
             } ?: FaceResult(emptyList(), 0f)
 
+            alerts.check(objects, faces.faces, bitmap, rotation)
+
             val now = SystemClock.elapsedRealtime()
+            if (objects.isNotEmpty() || faces.faces.isNotEmpty()) governor.reportActivity(now)
             if (windowStart == 0L) windowStart = now
             frames++
             sumPre += r.preMs; sumInfer += r.inferMs; sumPost += r.postMs; sumFace += faces.ms
             if (now - windowStart >= 1000) {
                 val fps = frames * 1000f / (now - windowStart)
-                statsText = ("%s\nFPS %.1f\n前處理 %.1f ms\n推論   %.1f ms\n後處理 %.1f ms\n" +
-                    "人臉   %.1f ms（已登記 %d 人）\n%s").format(
-                    det.backend.label, fps,
+                statsText = ("%s\n處理 %.1f fps（%s）\n前處理 %.1f ms\n推論   %.1f ms\n" +
+                    "後處理 %.1f ms\n人臉   %.1f ms（已登記 %d 人）\n%s").format(
+                    det.backend.label, fps, governor.mode,
                     sumPre / frames, sumInfer / frames, sumPost / frames,
                     sumFace / frames, faceDb.count(),
                     (faceError?.let { "人臉模型錯誤：$it\n" } ?: "") + powerMonitor.read(),
@@ -263,7 +276,7 @@ class MainActivity : AppCompatActivity() {
 
             val text = if (statsText.isEmpty()) det.backend.label else statsText
             runOnUiThread {
-                overlay.setResults(r.detections, faces.faces, r.frameWidth, r.frameHeight)
+                overlay.setResults(objects, faces.faces, r.frameWidth, r.frameHeight)
                 stats.text = text
             }
         }
@@ -283,6 +296,90 @@ class MainActivity : AppCompatActivity() {
             faceError = e.message ?: e.javaClass.simpleName
             null
         }
+    }
+
+    // ---- 警報 ----
+
+    private fun showAlert(msg: String) {
+        alertBanner.text = msg
+        alertBanner.visibility = View.VISIBLE
+        alertBanner.removeCallbacks(hideBanner)
+        alertBanner.postDelayed(hideBanner, 3000)
+    }
+
+    // ---- 設定 ----
+
+    private fun showSettings() {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        fun section(title: String) = box.addView(TextView(this).apply {
+            text = title
+            setPadding(0, pad, 0, pad / 4)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        fun toggle(label: String, get: () -> Boolean, set: (Boolean) -> Unit) =
+            box.addView(CheckBox(this).apply {
+                text = label
+                isChecked = get()
+                setOnCheckedChangeListener { _, v -> set(v) }
+            })
+
+        section("警報")
+        toggle("陌生人出現時警報", { settings.strangerAlert }) { settings.strangerAlert = it }
+        toggle("偵測到刀、剪刀時警報", { settings.dangerAlert }) { settings.dangerAlert = it }
+        toggle("震動", { settings.vibrate }) { settings.vibrate = it }
+        toggle("聲音", { settings.sound }) { settings.sound = it }
+        toggle("陌生人出現時拍照存證（存在這支手機的相簿 Pictures/VisionApp）",
+            { settings.strangerPhoto }) { settings.strangerPhoto = it }
+
+        section("省電")
+        toggle("省電模式（每秒最多 15 幀）", { settings.powerSave }) { settings.powerSave = it }
+        toggle("閒置降速（5 秒沒看到東西就降到每秒 5 幀）",
+            { settings.idleSlowdown }) { settings.idleSlowdown = it }
+        box.addView(TextView(this).apply {
+            text = "手機過熱時會自動降速，不需設定。"
+            setPadding(0, 0, 0, pad / 2)
+        })
+
+        section("顯示與硬體")
+        toggle("顯示效能數字", { settings.showStats }) {
+            settings.showStats = it
+            stats.visibility = if (it) View.VISIBLE else View.GONE
+        }
+        box.addView(TextView(this).apply {
+            text = (selector.lastResults ?: "尚未測速") + "\n目前：" + (detector?.backend?.label ?: "載入中")
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(0, pad / 4, 0, pad / 4)
+        })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(Button(this).apply {
+            text = "切換硬體"
+            setOnClickListener {
+                val list = selector.usable()
+                if (list.isEmpty()) return@setOnClickListener
+                val cur = requestBackend ?: detector?.backend
+                val next = list[(list.indexOf(cur) + 1) % list.size]
+                requestBackend = next
+                Toast.makeText(this@MainActivity, "切換到 ${next.label}", Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(Button(this).apply {
+            text = "重新測速"
+            setOnClickListener {
+                requestBenchmark = true
+                Toast.makeText(this@MainActivity, "開始測速…", Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(row)
+
+        AlertDialog.Builder(this)
+            .setTitle("設定")
+            .setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setPositiveButton("完成", null)
+            .show()
     }
 
     // ---- 人臉名單 / 登記 ----
@@ -396,6 +493,7 @@ class MainActivity : AppCompatActivity() {
             detector = null
             facePipeline?.close()
             facePipeline = null
+            alerts.close()
         }
         analysisExecutor.shutdown()
     }
