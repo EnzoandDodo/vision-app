@@ -10,3 +10,4 @@ scripts/datasets/
 scripts/face_work/
 scripts/face_src/
 scripts/*.npy
+__pycache__/
