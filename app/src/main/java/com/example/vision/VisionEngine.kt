@@ -109,7 +109,7 @@ class VisionEngine(private val context: Context) : Closeable {
     fun analyze(image: ImageProxy) {
         image.use {
             val det = try {
-                ensureDetector()
+                ensureDetector(image)
             } catch (e: Throwable) {
                 Log.e(TAG, "模型載入失敗", e)
                 listener?.onMessage("模型載入失敗：${e.message}")
@@ -198,13 +198,13 @@ class VisionEngine(private val context: Context) : Closeable {
 
     // ---- 模型載入 ----
 
-    private fun ensureDetector(): Detector {
+    private fun ensureDetector(image: ImageProxy): Detector {
         if (requestBenchmark) {
             requestBenchmark = false
             requestBackend = null
             detector?.close()
             detector = null
-            return runBenchmark()
+            return runBenchmark(image)
         }
         requestBackend?.let { want ->
             requestBackend = null
@@ -229,11 +229,13 @@ class VisionEngine(private val context: Context) : Closeable {
                 selector.markBad(saved)
             }
         }
-        return runBenchmark()
+        return runBenchmark(image)
     }
 
-    private fun runBenchmark(): Detector {
-        val d = selector.benchmarkAll { msg -> listener?.onMessage(msg) }
+    private fun runBenchmark(image: ImageProxy): Detector {
+        val d = selector.benchmarkAll(toBitmap(image), image.imageInfo.rotationDegrees) { msg ->
+            listener?.onMessage(msg)
+        }
         detector = d
         resetStats()
         listener?.onToast("測速完成，使用 ${d.backend.label}")

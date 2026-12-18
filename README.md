@@ -143,6 +143,23 @@ Android 手機上即時辨識物體和人臉，全部在手機離線執行。
 
 APK 從 35 MB 變成約 83 MB（自訂物品模型 19 MB、手勢模型 8 MB、MediaPipe 函式庫 19 MB）。
 
+## NNAPI 自動偵測（NPU）
+
+啟動時的自動測速多了兩個選項，和 CPU、GPU 一起比：
+
+| 設定 | 模型 | 說明 |
+|---|---|---|
+| NNAPI FP16 | yolo11n_float16 | 驅動可能交給 GPU、DSP 或 NPU |
+| NNAPI INT8 | yolo11n_full_int8（運算全部 INT8） | NPU 最喜歡的格式；精度較低（COCO128 mAP 0.364，FP16 0.391） |
+
+- 測速順序：CPU → GPU → NNAPI。CPU 的結果一定正確，當作比對基準
+- **防算錯**：每個 GPU / NNAPI 設定都用同一張相機畫面跑一次，框的位置要和 CPU 一致
+  （平均差 < 0.04；電腦上實測正常的差 0.004～0.02，算錯的差 0.07 以上），否則不採用並記入黑名單
+- **防閃退**：沿用原本的機制，驅動讓 App 閃退的設定下次跳過
+- **不划算不選**：NNAPI INT8 要比其他設定快 30% 以上、NNAPI FP16 要快 10% 以上才會被選上
+- Android 9 以前不測 NNAPI；App 更新後會重新測速
+- 設定 →「顯示與硬體」可以看到每個設定的速度、是否算錯、目前用哪一個；「切換硬體」也能手動選 NNAPI
+
 ## 安裝到手機
 
 1. 用手機瀏覽器打開這個 GitHub 專案頁面 → 右邊（或下方）的 **Releases** → **最新版 APK**
@@ -172,8 +189,8 @@ scripts/download_gesture_model.py 手勢模型
 app/src/main/java/com/example/vision/
   MainActivity.kt             相機、統計、按鈕
   Detector.kt                 前處理、推論、後處理（NMS）
-  Backend.kt                  4 種硬體設定
-  BackendSelector.kt          自動測速、防閃退、記住選擇
+  Backend.kt                  6 種硬體設定（CPU、GPU、NNAPI）
+  BackendSelector.kt          自動測速、防閃退、防算錯、記住選擇
   PowerMonitor.kt             耗電、溫度
   FaceDetector.kt             YuNet 人臉偵測
   FaceEmbedder.kt             對齊 + SFace 特徵

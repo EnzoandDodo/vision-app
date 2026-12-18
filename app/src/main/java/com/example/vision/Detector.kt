@@ -11,6 +11,7 @@ import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
 import org.tensorflow.lite.gpu.GpuDelegateFactory
+import org.tensorflow.lite.nnapi.NnApiDelegate
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -58,6 +59,7 @@ class Detector(context: Context, val backend: Backend) : Closeable {
 
     private val interpreter: Interpreter
     private var gpuDelegate: GpuDelegate? = null
+    private var nnapiDelegate: NnApiDelegate? = null
 
     // 每幀重複使用，避免配置記憶體造成卡頓
     private val inputBitmap = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
@@ -96,6 +98,23 @@ class Detector(context: Context, val backend: Backend) : Closeable {
                 throw e
             }
             gpuDelegate = delegate
+        } else if (backend.nnapi) {
+            val delegate = NnApiDelegate(
+                NnApiDelegate.Options()
+                    .setExecutionPreference(NnApiDelegate.Options.EXECUTION_PREFERENCE_SUSTAINED_SPEED)
+                    .setAllowFp16(true)
+                    .setUseNnapiCpu(false)   // 不要用 NNAPI 自己的 CPU 版本（通常比 XNNPACK 慢）
+                    .setCacheDir(context.codeCacheDir.absolutePath)
+                    .setModelToken("yolo11n_320_${backend.name}_v1")
+            )
+            try {
+                // NNAPI 不支援的運算由 CPU（XNNPACK）接手
+                interpreter = Interpreter(model, Interpreter.Options().addDelegate(delegate).setNumThreads(backend.threads))
+            } catch (e: Throwable) {
+                delegate.close()
+                throw e
+            }
+            nnapiDelegate = delegate
         } else {
             interpreter = Interpreter(
                 model,
@@ -116,6 +135,9 @@ class Detector(context: Context, val backend: Backend) : Closeable {
         times.sort()
         return times[runs / 2]
     }
+
+    /** 最近一次 detect() 的框座標輸出（4×2100，0..1），用來比對不同硬體算得對不對 */
+    fun boxOutput(): FloatArray = outputArr.copyOfRange(0, 4 * BOXES)
 
     private fun runOnce() {
         inputBuf.rewind()
@@ -218,5 +240,7 @@ class Detector(context: Context, val backend: Backend) : Closeable {
         interpreter.close()
         gpuDelegate?.close()
         gpuDelegate = null
+        nnapiDelegate?.close()
+        nnapiDelegate = null
     }
 }
