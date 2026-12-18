@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.vision"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.5-P5"
+        versionCode = 5
+        versionName = "0.6-P6"
 
         ndk {
             // 只保留手機用的 ARM 版本，APK 比較小
@@ -55,4 +55,5 @@ dependencies {
 
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.lifecycle:lifecycle-service:2.8.7")
 }

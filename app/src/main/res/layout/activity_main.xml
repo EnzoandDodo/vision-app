@@ -41,6 +41,19 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- 找東西中 -->
+    <TextView
+        android:id="@+id/searchStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="80dp"
+        android:background="#CC5E5CE6"
+        android:padding="10dp"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
     <!-- 登記進度 -->
     <TextView
         android:id="@+id/enrollStatus"
@@ -62,18 +75,25 @@
         android:padding="8dp">
 
         <Button
-            android:id="@+id/btnFaces"
+            android:id="@+id/btnLists"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="人臉名單" />
+            android:text="名單" />
+
+        <Button
+            android:id="@+id/btnFind"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="找東西" />
 
         <Button
             android:id="@+id/btnFlip"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="翻轉鏡頭" />
+            android:text="翻轉" />
 
         <Button
             android:id="@+id/btnSettings"
@@ -81,5 +101,6 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="設定" />
+
     </LinearLayout>
 </FrameLayout>

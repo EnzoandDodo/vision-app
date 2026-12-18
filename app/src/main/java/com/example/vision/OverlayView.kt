@@ -14,6 +14,7 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private var objects: List<TrackedObject> = emptyList()
     private var faces: List<FaceLabel> = emptyList()
+    private var petNames: Map<Int, String> = emptyMap()
     private var frameW = 1
     private var frameH = 1
 
@@ -36,10 +37,12 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val rect = RectF()
 
     fun setResults(
-        objs: List<TrackedObject>, faceLabels: List<FaceLabel>, frameWidth: Int, frameHeight: Int,
+        objs: List<TrackedObject>, faceLabels: List<FaceLabel>, pets: Map<Int, String>,
+        frameWidth: Int, frameHeight: Int,
     ) {
         objects = objs
         faces = faceLabels
+        petNames = pets
         frameW = frameWidth
         frameH = frameHeight
         invalidate()
@@ -49,7 +52,8 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         super.onDraw(canvas)
         for (d in objects) {
             drawBox(canvas, d.left, d.top, d.right, d.bottom, Labels.color(d.cls),
-                "${Labels.NAMES[d.cls]} ${(d.score * 100).toInt()}%")
+                petNames[d.id]?.let { "${Labels.NAMES[d.cls]}：$it" }
+                    ?: "${Labels.NAMES[d.cls]} ${(d.score * 100).toInt()}%")
         }
         for (f in faces) {
             val (color, text) = when (f.state) {

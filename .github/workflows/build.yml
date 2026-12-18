@@ -36,6 +36,7 @@ jobs:
           pip install -r requirements.txt
           python export_model.py
           python export_face_models.py
+          python download_pet_model.py
 
       # ---- 2. 編譯 APK ----
       - name: Set up Java 17

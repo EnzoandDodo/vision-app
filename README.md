@@ -80,6 +80,36 @@ Android 手機上即時辨識物體和人臉，全部在手機離線執行。
 - 省電模式：每秒最多 15 幀
 - 手機過熱自動降速：偏熱 → 每秒 10 幀，過熱 → 每秒 4 幀
 
+## P6 背景監看、推播、找東西、寵物個體辨識
+
+**畫面**：底部四個按鈕「名單（人臉／寵物）／找東西／翻轉／設定」。
+
+**背景監看**（設定 →「離開 App 後繼續監看」，預設關閉）
+- 辨識改在前景服務（VisionService）裡執行，畫面只負責顯示
+- 離開 App、關螢幕都會繼續辨識、警報、推播；狀態列有常駐通知，可以直接按「停止」
+
+**通知**
+- 這支手機：背景時發系統通知（前景時用畫面上的紅色橫幅）
+- 推播到家人手機（選用，預設關閉）：用 [ntfy](https://ntfy.sh)（免費、開源、可自架）。
+  家人安裝 ntfy App、訂閱設定裡的頻道名稱即可。**只傳文字，不傳照片**。
+  頻道名稱預設隨機產生，等於密碼，請勿外流；用公開伺服器時訊息會經過 ntfy.sh。
+
+**找東西**
+- 自動記住 37 種日常用品（手機、遙控器、杯子、背包、書、剪刀…）最後一次看到的時間、位置和縮圖
+- 「開始找」：選一樣東西，畫面上出現時就震動通知
+- 位置：機器人到了某個房間，送廣播告訴 App：
+  `am broadcast -a com.example.vision.SET_LOCATION --es location "客廳"`；也可以在設定裡手動填
+- 縮圖只存在 App 私有資料夾；可以清除全部紀錄
+- 限制：只有 COCO 80 類裡的東西；鑰匙、眼鏡、錢包、藥罐要另外訓練
+
+**寵物個體辨識**
+- 名單 → 寵物名單 → 新增：輸入名字、選貓或狗，從不同角度收集 8 張
+- 特徵模型：Google MediaPipe Image Embedder（mobilenet_v3_small，Apache-2.0，4 MB）
+- 只和同物種比較；最像和第二像要差 0.05 以上才認定，否則顯示一般的「貓／狗」
+- 驗證（Open Images 496 隻貓狗，同一隻用不同裁切、亮度、翻轉模擬）：門檻 0.6 時
+  同一隻認得出 99.8%、不同隻誤認 0.07%。**實際姿勢變化更大，認得出的比例會比較低；
+  長得很像的寵物（例如兩隻黑貓）可能分不出來。**
+
 ## 安裝到手機
 
 1. 用手機瀏覽器打開這個 GitHub 專案頁面 → 右邊（或下方）的 **Releases** → **最新版 APK**
@@ -91,7 +121,7 @@ Android 手機上即時辨識物體和人臉，全部在手機離線執行。
 
 每次推送到 `main` 分支，GitHub Actions 會自動：
 
-1. 用 Python 3.11 下載 YOLO11n、YuNet、SFace 並轉成 TFLite（有快取，`scripts/` 沒改就跳過）
+1. 用 Python 3.11 下載 YOLO11n、YuNet、SFace、寵物特徵模型並轉成 TFLite（有快取，`scripts/` 沒改就跳過）
 2. 用 Gradle 編譯 APK
 3. 發佈到 Releases 的「最新版 APK」
 
@@ -117,6 +147,11 @@ app/src/main/java/com/example/vision/
   AlertManager.kt             警報、拍照存證
   PowerGovernor.kt            省電、過熱降速
   Settings.kt                 設定
+  VisionService.kt            背景服務：相機、常駐通知、位置廣播
+  VisionEngine.kt             所有辨識流程（從 MainActivity 移出）
+  Notifier.kt                 系統通知、ntfy 推播
+  ObjectMemory.kt             找東西
+  PetPipeline.kt              寵物個體辨識
   OverlayView.kt              畫框和標籤
   Labels.kt                   80 類中文名稱和顏色
 ```
@@ -124,6 +159,7 @@ app/src/main/java/com/example/vision/
 ## 授權注意
 
 - YuNet：MIT；SFace：Apache-2.0（OpenCV Model Zoo），可商用
+- MediaPipe Image Embedder（寵物）：Apache-2.0，可商用
 
 YOLO11 模型（Ultralytics）採 AGPL-3.0 授權：個人使用沒問題；
 若要商業發佈且不公開原始碼，需要購買 Ultralytics 商業授權，或換成其他授權的模型。

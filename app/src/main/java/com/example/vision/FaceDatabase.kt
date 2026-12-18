@@ -24,7 +24,12 @@ import javax.crypto.spec.GCMParameterSpec
  * - 用 Android Keystore 的 AES-256-GCM 金鑰加密，金鑰無法匯出
  * - 可以刪除單一個人或全部
  */
-class FaceDatabase(context: Context) {
+class FaceDatabase(
+    context: Context,
+    fileName: String = "faces.bin",
+    /** 相似度門檻（人臉用 OpenCV 建議的 0.363；寵物另外驗證） */
+    private val threshold: Float = MATCH_THRESHOLD,
+) {
 
     companion object {
         private const val TAG = "FaceDatabase"
@@ -42,7 +47,7 @@ class FaceDatabase(context: Context) {
 
     data class Match(val name: String, val similarity: Float)
 
-    private val file = File(context.noBackupFilesDir, "faces.bin")
+    private val file = File(context.noBackupFilesDir, fileName)
     private val people = ArrayList<Person>()
 
     init {
@@ -74,26 +79,47 @@ class FaceDatabase(context: Context) {
         file.delete()
     }
 
-    /** 找最像的人；低於門檻回傳 null（陌生人）。 */
-    @Synchronized fun match(embedding: FloatArray): Match? {
+    /**
+     * 找最像的人；低於門檻回傳 null（陌生人）。
+     * @param filter 只比對名字符合條件的（例如只比對同物種的寵物）
+     * @param margin 最像的和第二像的「不同名字」至少要差這麼多，否則當作認不出來
+     */
+    @Synchronized fun match(
+        embedding: FloatArray, filter: (String) -> Boolean = { true }, margin: Float = 0f,
+    ): Match? {
         var best: Match? = null
+        var second = -1f
         for (p in people) {
+            if (!filter(p.name)) continue
+            var mine = -1f
             for (s in p.samples) {
                 var dot = 0f
                 for (i in s.indices) dot += s[i] * embedding[i]
-                if (best == null || dot > best.similarity) best = Match(p.name, dot)
+                if (dot > mine) mine = dot
+            }
+            if (best == null || mine > best.similarity) {
+                if (best != null) second = best.similarity
+                best = Match(p.name, mine)
+            } else if (mine > second) {
+                second = mine
             }
         }
-        return best?.takeIf { it.similarity >= MATCH_THRESHOLD }
+        val b = best ?: return null
+        if (b.similarity < threshold) return null
+        if (second >= 0f && b.similarity - second < margin) return null
+        return b
     }
 
     /** 和最像的人的相似度（顯示用，就算是陌生人也回傳）。 */
-    @Synchronized fun bestSimilarity(embedding: FloatArray): Float {
+    @Synchronized fun bestSimilarity(embedding: FloatArray, filter: (String) -> Boolean = { true }): Float {
         var best = -1f
-        for (p in people) for (s in p.samples) {
-            var dot = 0f
-            for (i in s.indices) dot += s[i] * embedding[i]
-            if (dot > best) best = dot
+        for (p in people) {
+            if (!filter(p.name)) continue
+            for (s in p.samples) {
+                var dot = 0f
+                for (i in s.indices) dot += s[i] * embedding[i]
+                if (dot > best) best = dot
+            }
         }
         return best
     }

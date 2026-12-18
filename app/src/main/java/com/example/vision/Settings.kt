@@ -41,3 +41,38 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("show_stats", true)
         set(v) = prefs.edit().putBoolean("show_stats", v).apply()
 }
+
+/** P6 以後的設定 */
+class MoreSettings(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    /** 離開 App 後繼續在背景監看 */
+    var background: Boolean
+        get() = prefs.getBoolean("background", false)
+        set(v) = prefs.edit().putBoolean("background", v).apply()
+
+    /** 推播到家人手機（ntfy）。預設關閉；只傳文字，不傳照片 */
+    var pushEnabled: Boolean
+        get() = prefs.getBoolean("push_enabled", false)
+        set(v) = prefs.edit().putBoolean("push_enabled", v).apply()
+
+    var pushServer: String
+        get() = prefs.getString("push_server", "https://ntfy.sh") ?: "https://ntfy.sh"
+        set(v) = prefs.edit().putString("push_server", v.trim().trimEnd('/')).apply()
+
+    /** 頻道名稱：等於密碼，知道的人都能收到通知，所以預設產生一個隨機的 */
+    var pushTopic: String
+        get() = prefs.getString("push_topic", null) ?: newTopic().also { pushTopic = it }
+        set(v) = prefs.edit().putString("push_topic", v.trim()).apply()
+
+    /** 目前位置（機器人用廣播設定，或手動填） */
+    var location: String
+        get() = prefs.getString("location", "") ?: ""
+        set(v) = prefs.edit().putString("location", v.trim()).apply()
+
+    private fun newTopic(): String {
+        val rnd = java.security.SecureRandom()
+        val chars = "abcdefghijkmnpqrstuvwxyz23456789"
+        return "vision-" + (1..16).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+    }
+}

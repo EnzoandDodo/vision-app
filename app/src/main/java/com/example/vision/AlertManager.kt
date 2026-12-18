@@ -75,6 +75,12 @@ class AlertManager(private val context: Context, private val settings: Settings)
         alertedFaces.retainAll(visible)
     }
 
+    /** 找東西：找到時通知（不受警報開關影響，但遵守震動、聲音設定） */
+    fun found(message: String) {
+        lastAlert.remove("found")   // 每次搜尋都要通知，不套用冷卻
+        fire("found", message, SystemClock.elapsedRealtime())
+    }
+
     /** @return 是否真的發出警報（冷卻中就不發） */
     private fun fire(kind: String, message: String, now: Long): Boolean {
         val last = lastAlert[kind]
