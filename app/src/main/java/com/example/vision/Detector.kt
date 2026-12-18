@@ -6,11 +6,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.os.SystemClock
 import android.util.Log
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
+import org.tensorflow.lite.gpu.GpuDelegateFactory
 import java.io.Closeable
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -30,15 +30,15 @@ data class DetectResult(
     val detections: List<Detection>,
     val frameWidth: Int,   // 轉正後的畫面寬
     val frameHeight: Int,  // 轉正後的畫面高
-    val preMs: Long, val inferMs: Long, val postMs: Long,
+    val preMs: Float, val inferMs: Float, val postMs: Float,
 )
 
 /**
- * YOLO11n 物件偵測。
- * 優先用 GPU（float16 模型），不行就用 CPU 4 執行緒（int8 模型）。
+ * YOLO11n 物件偵測，用指定的硬體設定（Backend）執行。
+ * 建立失敗（例如 GPU 不支援）會丟出例外。
  * 不是 thread-safe：只能在同一條執行緒上呼叫 detect() 和 close()。
  */
-class Detector(context: Context) : Closeable {
+class Detector(context: Context, val backend: Backend) : Closeable {
 
     companion object {
         private const val TAG = "Detector"
@@ -50,7 +50,6 @@ class Detector(context: Context) : Closeable {
         private const val MAX_DETECTIONS = 50
     }
 
-    val backend: String
     private val interpreter: Interpreter
     private var gpuDelegate: GpuDelegate? = null
 
@@ -68,38 +67,51 @@ class Detector(context: Context) : Closeable {
     private val outputArr = FloatArray(CH * BOXES)
 
     init {
-        var interp: Interpreter? = null
-        var name = ""
-        try {
-            val compat = CompatibilityList()
-            if (compat.isDelegateSupportedOnThisDevice) {
-                val delegate = GpuDelegate(compat.bestOptionsForThisDevice)
-                try {
-                    interp = Interpreter(
-                        loadModel(context, "yolo11n_float16.tflite"),
-                        Interpreter.Options().addDelegate(delegate),
-                    )
-                    gpuDelegate = delegate
-                    name = "GPU (FP16)"
-                } catch (e: Throwable) {
-                    delegate.close()
-                    throw e
-                }
+        val model = loadModel(context, backend.model)
+        val gpuBackend = backend.gpu
+        if (gpuBackend != null) {
+            if (!CompatibilityList().isDelegateSupportedOnThisDevice) {
+                throw UnsupportedOperationException("這支手機的 GPU 不支援")
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "GPU 無法使用，改用 CPU", e)
-            interp = null
-        }
-        if (interp == null) {
-            interp = Interpreter(
-                loadModel(context, "yolo11n_int8.tflite"),
-                Interpreter.Options().setNumThreads(4),   // XNNPACK 預設開啟
+            val options = GpuDelegateFactory.Options()
+                .setForceBackend(gpuBackend)
+                .setPrecisionLossAllowed(true)       // FP16 運算
+                .setInferencePreference(GpuDelegateFactory.Options.INFERENCE_PREFERENCE_SUSTAINED_SPEED)
+                // 把編譯好的 GPU 程式存起來，第二次開啟 App 會快很多
+                .setSerializationParams(context.codeCacheDir.absolutePath, "yolo11n_320_${backend.name}_v1")
+            val delegate = GpuDelegate(options)
+            try {
+                interpreter = Interpreter(model, Interpreter.Options().addDelegate(delegate))
+            } catch (e: Throwable) {
+                delegate.close()
+                throw e
+            }
+            gpuDelegate = delegate
+        } else {
+            interpreter = Interpreter(
+                model,
+                Interpreter.Options().setNumThreads(backend.threads),  // XNNPACK 預設開啟
             )
-            name = "CPU×4 (INT8)"
         }
-        interpreter = interp
-        backend = name
-        Log.i(TAG, "backend = $backend")
+        Log.i(TAG, "backend = ${backend.label}")
+    }
+
+    /** 只量推論本身，回傳中位數（毫秒）。用來比較不同硬體設定。 */
+    fun benchmark(warmup: Int = 5, runs: Int = 20): Float {
+        repeat(warmup) { runOnce() }
+        val times = FloatArray(runs) {
+            val t = System.nanoTime()
+            runOnce()
+            (System.nanoTime() - t) / 1e6f
+        }
+        times.sort()
+        return times[runs / 2]
+    }
+
+    private fun runOnce() {
+        inputBuf.rewind()
+        outputBuf.rewind()
+        interpreter.run(inputBuf, outputBuf)
     }
 
     private fun loadModel(context: Context, asset: String): MappedByteBuffer {
@@ -117,7 +129,7 @@ class Detector(context: Context) : Closeable {
      * @param rotationDegrees 要順時針轉幾度才會是正的
      */
     fun detect(frame: Bitmap, rotationDegrees: Int): DetectResult {
-        val t0 = SystemClock.elapsedRealtime()
+        val t0 = System.nanoTime()
 
         // ---- 1. 前處理：轉正 + 等比例縮放到 320，四周補黑邊（letterbox）----
         val rotated = rotationDegrees % 180 != 0
@@ -144,13 +156,11 @@ class Detector(context: Context) : Closeable {
         }
         inputBuf.rewind()
         inputBuf.asFloatBuffer().put(inputArr)
-        val t1 = SystemClock.elapsedRealtime()
+        val t1 = System.nanoTime()
 
         // ---- 2. 推論 ----
-        inputBuf.rewind()
-        outputBuf.rewind()
-        interpreter.run(inputBuf, outputBuf)
-        val t2 = SystemClock.elapsedRealtime()
+        runOnce()
+        val t2 = System.nanoTime()
 
         // ---- 3. 後處理：輸出 [84, 2100]，每欄是一個候選框 ----
         outputBuf.rewind()
@@ -180,9 +190,9 @@ class Detector(context: Context) : Closeable {
             )
         }
         val result = nms(candidates)
-        val t3 = SystemClock.elapsedRealtime()
+        val t3 = System.nanoTime()
 
-        return DetectResult(result, upW, upH, t1 - t0, t2 - t1, t3 - t2)
+        return DetectResult(result, upW, upH, (t1 - t0) / 1e6f, (t2 - t1) / 1e6f, (t3 - t2) / 1e6f)
     }
 
     /** 同類別的框，重疊太多只留分數最高的。 */

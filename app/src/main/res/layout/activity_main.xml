@@ -20,8 +20,45 @@
         android:layout_height="wrap_content"
         android:layout_margin="12dp"
         android:background="#99000000"
+        android:fontFamily="monospace"
         android:padding="8dp"
         android:textColor="#FFFFFF"
-        android:textSize="14sp"
-        android:fontFamily="monospace" />
+        android:textSize="13sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#99000000"
+        android:orientation="vertical"
+        android:padding="8dp">
+
+        <TextView
+            android:id="@+id/bench"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:textColor="#DDDDDD"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSwitch"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="切換硬體" />
+
+            <Button
+                android:id="@+id/btnBench"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="重新測速" />
+        </LinearLayout>
+    </LinearLayout>
 </FrameLayout>

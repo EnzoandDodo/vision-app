@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,15 +31,26 @@ class MainActivity : AppCompatActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var overlay: OverlayView
     private lateinit var stats: TextView
+    private lateinit var bench: TextView
 
     // 所有 AI 工作都在這條執行緒上，不卡畫面
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private lateinit var selector: BackendSelector
+    private lateinit var powerMonitor: PowerMonitor
     private var detector: Detector? = null
     private var frameBitmap: Bitmap? = null
 
-    private var fpsWindowStart = 0L
-    private var fpsFrames = 0
-    private var fps = 0f
+    // 按鈕要求（UI 執行緒寫、分析執行緒讀）
+    @Volatile private var requestBenchmark = false
+    @Volatile private var requestBackend: Backend? = null
+
+    // 每秒統計一次平均值，數字比較穩定
+    private var windowStart = 0L
+    private var frames = 0
+    private var sumPre = 0f
+    private var sumInfer = 0f
+    private var sumPost = 0f
+    private var statsText = ""
 
     private val requestPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -53,7 +65,22 @@ class MainActivity : AppCompatActivity() {
         previewView = findViewById(R.id.preview)
         overlay = findViewById(R.id.overlay)
         stats = findViewById(R.id.stats)
+        bench = findViewById(R.id.bench)
         stats.text = "載入模型中…"
+
+        selector = BackendSelector(this)
+        powerMonitor = PowerMonitor(this)
+        bench.text = selector.lastResults ?: "第一次開啟會自動測速，選出最快的硬體"
+
+        findViewById<Button>(R.id.btnBench).setOnClickListener { requestBenchmark = true }
+        findViewById<Button>(R.id.btnSwitch).setOnClickListener {
+            val list = selector.usable()
+            if (list.isEmpty()) return@setOnClickListener
+            val cur = requestBackend ?: detector?.backend
+            val next = list[(list.indexOf(cur) + 1) % list.size]
+            requestBackend = next
+            Toast.makeText(this, "切換到 ${next.label}", Toast.LENGTH_SHORT).show()
+        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -103,10 +130,66 @@ class MainActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    /** 依照按鈕要求或記住的設定，準備好 Detector。只在分析執行緒呼叫。 */
+    private fun ensureDetector(): Detector {
+        if (requestBenchmark) {
+            requestBenchmark = false
+            requestBackend = null
+            detector?.close()
+            detector = null
+            return runBenchmark()
+        }
+        requestBackend?.let { want ->
+            requestBackend = null
+            if (want != detector?.backend) {
+                detector?.close()
+                detector = null
+                try {
+                    return selector.open(want).also {
+                        detector = it
+                        selector.choose(want)
+                    }
+                } catch (e: Throwable) {
+                    Log.w("MainActivity", "${want.label} 無法使用", e)
+                    selector.markBad(want)
+                    runOnUiThread {
+                        Toast.makeText(this, "${want.label} 無法使用", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        detector?.let { return it }
+
+        val saved = selector.saved()
+        if (saved != null) {
+            try {
+                return selector.open(saved).also { detector = it }
+            } catch (e: Throwable) {
+                Log.w("MainActivity", "${saved.label} 無法使用，重新測速", e)
+                selector.markBad(saved)
+            }
+        }
+        return runBenchmark()
+    }
+
+    private fun runBenchmark(): Detector {
+        val d = selector.benchmarkAll { msg -> runOnUiThread { stats.text = msg } }
+        detector = d
+        resetStats()
+        runOnUiThread { bench.text = selector.lastResults }
+        return d
+    }
+
+    private fun resetStats() {
+        windowStart = 0L
+        frames = 0
+        sumPre = 0f; sumInfer = 0f; sumPost = 0f
+    }
+
     private fun analyze(image: ImageProxy) {
         image.use {
-            val det = detector ?: try {
-                Detector(this).also { detector = it }
+            val det = try {
+                ensureDetector()
             } catch (e: Throwable) {
                 Log.e("MainActivity", "模型載入失敗", e)
                 runOnUiThread { stats.text = "模型載入失敗：${e.message}" }
@@ -117,17 +200,21 @@ class MainActivity : AppCompatActivity() {
             val r = det.detect(bitmap, image.imageInfo.rotationDegrees)
 
             val now = SystemClock.elapsedRealtime()
-            if (fpsWindowStart == 0L) fpsWindowStart = now
-            fpsFrames++
-            if (now - fpsWindowStart >= 1000) {
-                fps = fpsFrames * 1000f / (now - fpsWindowStart)
-                fpsFrames = 0
-                fpsWindowStart = now
+            if (windowStart == 0L) windowStart = now
+            frames++
+            sumPre += r.preMs; sumInfer += r.inferMs; sumPost += r.postMs
+            if (now - windowStart >= 1000) {
+                val fps = frames * 1000f / (now - windowStart)
+                statsText = "%s\nFPS %.1f\n前處理 %.1f ms\n推論   %.1f ms\n後處理 %.1f ms\n%s".format(
+                    det.backend.label, fps,
+                    sumPre / frames, sumInfer / frames, sumPost / frames,
+                    powerMonitor.read(),
+                )
+                resetStats()
+                windowStart = now
             }
 
-            val text = "%s\nFPS %.1f\n前處理 %d ms\n推論 %d ms\n後處理 %d ms\n物體 %d 個".format(
-                det.backend, fps, r.preMs, r.inferMs, r.postMs, r.detections.size,
-            )
+            val text = if (statsText.isEmpty()) det.backend.label else statsText
             runOnUiThread {
                 overlay.setResults(r.detections, r.frameWidth, r.frameHeight)
                 stats.text = text
