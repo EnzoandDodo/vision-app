@@ -21,6 +21,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
@@ -57,6 +58,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var more: MoreSettings
     private lateinit var voice: VoiceSettings
     private lateinit var p7: P7Settings
+    private lateinit var updater: Updater
+    /** 等使用者允許「安裝 App」權限後要繼續的更新 */
+    private var pendingUpdate: Updater.Release? = null
 
     private val permissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -117,6 +121,7 @@ class MainActivity : AppCompatActivity() {
         more = MoreSettings(this)
         voice = VoiceSettings(this)
         p7 = P7Settings(this)
+        updater = Updater(this)
         CustomVocab.load(this)
         stats.visibility = if (settings.showStats) View.VISIBLE else View.GONE
 
@@ -139,6 +144,17 @@ class MainActivity : AppCompatActivity() {
             PackageManager.PERMISSION_GRANTED
         ) need.add(Manifest.permission.POST_NOTIFICATIONS)
         if (need.isEmpty()) startAndBind() else permissions.launch(need.toTypedArray())
+        if (updater.shouldAutoCheck()) {
+            updater.check { r, _ -> if (r != null && r.versionCode != updater.skipped) showUpdate(r) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 從「允許安裝 App」設定頁回來
+        pendingUpdate?.let { r ->
+            if (updater.canInstall()) { pendingUpdate = null; downloadUpdate(r) }
+        }
     }
 
     override fun onStop() {
@@ -322,6 +338,64 @@ class MainActivity : AppCompatActivity() {
         override fun afterTextChanged(s: Editable?) = f()
     }
 
+    // ---- 更新 ----
+
+    private fun checkUpdateNow() {
+        Toast.makeText(this, "檢查更新中…", Toast.LENGTH_SHORT).show()
+        updater.check { r, err ->
+            when {
+                err != null -> Toast.makeText(this, "檢查更新失敗：$err", Toast.LENGTH_LONG).show()
+                r == null -> Toast.makeText(this, "已經是最新版", Toast.LENGTH_SHORT).show()
+                else -> showUpdate(r)
+            }
+        }
+    }
+
+    private fun showUpdate(r: Updater.Release) {
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("有新版本：${r.title}")
+            .setMessage(r.notes.ifBlank { "（沒有更新說明）" } + "\n\n大小 %.0f MB。設定和名單會保留。".format(r.size / 1e6))
+            .setPositiveButton("更新") { _, _ -> startUpdate(r) }
+            .setNeutralButton("略過這版") { _, _ -> updater.skipped = r.versionCode }
+            .setNegativeButton("稍後", null)
+            .show()
+    }
+
+    private fun startUpdate(r: Updater.Release) {
+        if (updater.canInstall()) { downloadUpdate(r); return }
+        AlertDialog.Builder(this)
+            .setTitle("需要允許安裝")
+            .setMessage("第一次更新時，Android 需要你允許 VisionApp 安裝 App。\n" +
+                "按「前往設定」→ 打開「允許來自這個來源的應用程式」→ 返回，就會開始下載。")
+            .setPositiveButton("前往設定") { _, _ ->
+                pendingUpdate = r
+                startActivity(updater.openInstallPermissionSettings())
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun downloadUpdate(r: Updater.Release) {
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("下載 ${r.title}…")
+            .setView(bar)
+            .setCancelable(false)
+            .show()
+        updater.download(r, progress = { bar.progress = it }) { file, err ->
+            dialog.dismiss()
+            if (file == null) {
+                Toast.makeText(this, "下載失敗：$err", Toast.LENGTH_LONG).show()
+            } else {
+                startActivity(updater.installIntent(file))
+            }
+        }
+    }
+
     // ---- 自訂物品 ----
 
     private fun showCustomItems() {
@@ -436,6 +510,15 @@ class MainActivity : AppCompatActivity() {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
                 addTextChangedListener(afterChange { save(text.toString()) })
             })
+
+        section("版本與更新")
+        note("目前版本：${BuildConfig.VERSION_NAME}（${updater.currentVersion}）")
+        toggle("開 App 時自動檢查更新（最多每 3 小時一次，只連 GitHub）",
+            { updater.autoCheck }) { updater.autoCheck = it }
+        box.addView(Button(this).apply {
+            text = "檢查更新"
+            setOnClickListener { checkUpdateNow() }
+        })
 
         section("背景監看")
         toggle("離開 App 後繼續監看（狀態列會有常駐通知，可從通知停止）",

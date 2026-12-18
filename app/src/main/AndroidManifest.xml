@@ -8,8 +8,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- 只有開啟「推播到家人手機」才會連網 -->
+    <!-- 連網：推播到家人手機（預設關）、檢查更新 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 檢查更新：下載新版後交給系統安裝（使用者要按「安裝」確認） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 語音播報：Android 11 以上要宣告才看得到手機的文字轉語音引擎 -->
     <queries>
@@ -35,6 +37,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
 
         <service
             android:name=".VisionService"

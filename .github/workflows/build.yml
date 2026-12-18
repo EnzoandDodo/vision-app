@@ -55,6 +55,21 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      # 固定簽章金鑰：每一版都用同一把，手機才能直接覆蓋更新（沒設定就用 debug 金鑰）
+      - name: Prepare signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$SIGNING_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SIGNING_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "SIGNING_PASSWORD=$SIGNING_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::沒有設定 SIGNING_KEYSTORE_B64 / SIGNING_PASSWORD，使用 debug 金鑰（不能覆蓋更新）"
+          fi
+
       - name: Build APK
         run: gradle assembleRelease --no-daemon --stacktrace
 
@@ -68,6 +83,24 @@ jobs:
           gh release create latest VisionApp.apk \
             --title "最新版 APK" \
             --notes "版本 ${GITHUB_SHA::7}。在手機上點 VisionApp.apk 下載並安裝。"
+
+      # App 的「檢查更新」看這裡：公開 repo 只放 APK 和更新說明（程式碼仍是私人的）
+      - name: Publish APK to public update repo
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          UPDATE_REPO: EnzoandDodo/vision-app-releases
+        run: |
+          if [ -z "$GH_TOKEN" ] || [ "$SIGNED" != "1" ]; then
+            echo "::warning::沒有 RELEASES_TOKEN 或固定金鑰，不發佈到 $UPDATE_REPO"
+            exit 0
+          fi
+          code=$((100 + GITHUB_RUN_NUMBER))
+          gh release create "v$code" VisionApp.apk -R "$UPDATE_REPO" \
+            --title "版本 0.9.$GITHUB_RUN_NUMBER" --notes-file app/release-notes.txt
+          # 只保留最近 3 版
+          gh api "repos/$UPDATE_REPO/releases?per_page=100" -q '.[3:][] | .tag_name' | while read t; do
+            gh release delete "$t" -R "$UPDATE_REPO" --yes --cleanup-tag || true
+          done
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

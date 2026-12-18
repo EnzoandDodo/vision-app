@@ -160,6 +160,16 @@ APK 從 35 MB 變成約 83 MB（自訂物品模型 19 MB、手勢模型 8 MB、M
 - Android 9 以前不測 NNAPI；App 更新後會重新測速
 - 設定 →「顯示與硬體」可以看到每個設定的速度、是否算錯、目前用哪一個；「切換硬體」也能手動選 NNAPI
 
+## 檢查更新（不用上架商店）
+
+- App 開啟時（最多每 3 小時一次）或在設定按「檢查更新」，會查公開 repo `EnzoandDodo/vision-app-releases` 的最新版
+- 有新版：顯示更新說明（`app/release-notes.txt`）→ 下載 → 交給系統安裝程式，按「安裝」即可，設定和名單會保留
+- 第一次更新時 Android 會要求允許 VisionApp「安裝 App」
+- 程式碼仍在私人 repo；公開 repo 只放 APK 和更新說明，只保留最近 3 版
+- 版本號 = 100 + 第幾次雲端編譯，每次都會變大
+- 每一版都用固定金鑰簽章（GitHub Secrets：`SIGNING_KEYSTORE_B64`、`SIGNING_PASSWORD`），系統才允許覆蓋安裝；
+  發佈到公開 repo 需要 `RELEASES_TOKEN`（只能寫入 vision-app-releases 的存取碼）。沒設定時照樣編譯，只是不發佈
+
 ## 安裝到手機
 
 1. 用手機瀏覽器打開這個 GitHub 專案頁面 → 右邊（或下方）的 **Releases** → **最新版 APK**

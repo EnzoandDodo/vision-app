@@ -3,16 +3,27 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// 雲端編譯時：版本號 = 100 + 第幾次編譯（每次都會變大，App 才能判斷有沒有新版）
+val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+// 固定的簽章金鑰（GitHub Secrets 提供）。每一版都用同一把金鑰簽，才能直接覆蓋安裝更新
+val releaseKeystore = System.getenv("SIGNING_KEYSTORE")?.takeIf { file(it).exists() }
+
 android {
     namespace = "com.example.vision"
     compileSdk = 35
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "com.example.vision"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.8-NNAPI"
+        versionCode = runNumber?.plus(100) ?: 7
+        versionName = runNumber?.let { "0.9.$it" } ?: "0.9-local"
+        // 檢查更新：公開的 repo，只放 APK（程式碼仍在私人 repo）
+        buildConfigField("String", "UPDATE_REPO", "\"EnzoandDodo/vision-app-releases\"")
 
         ndk {
             // 只保留手機用的 ARM 版本，APK 比較小
@@ -20,11 +31,23 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            if (releaseKeystore != null) {
+                storeFile = file(releaseKeystore)
+                storeType = "pkcs12"
+                storePassword = System.getenv("SIGNING_PASSWORD")
+                keyAlias = "vision"
+                keyPassword = System.getenv("SIGNING_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // 用 debug 金鑰簽名，讓 release 版也能直接安裝
-            signingConfig = signingConfigs.getByName("debug")
+            // 有固定金鑰就用它；沒有（例如自己電腦上編譯）就用 debug 金鑰，一樣能安裝，但不能覆蓋更新
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
 
