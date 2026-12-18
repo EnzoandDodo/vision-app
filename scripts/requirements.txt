@@ -1,0 +1,16 @@
+# 在雲端把 YOLO11n 轉成手機用的 TFLite 模型（已在 Python 3.11 驗證過這組版本）
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0
+torchvision==0.29.2
+ultralytics==8.3.253
+tensorflow-cpu==2.19.0
+tf_keras==2.19.0
+onnx==1.22.0
+onnx2tf==1.28.8
+onnxslim==0.1.101
+onnxruntime==1.32.0
+onnx_graphsurgeon==0.6.1
+sng4onnx==2.0.1
+ai-edge-litert==2.5.0
+protobuf==5.29.6
+numpy==2.1.3

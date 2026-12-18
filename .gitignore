@@ -1,0 +1,9 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+app/src/main/assets/*.tflite
+scripts/*.pt
+scripts/yolo11n_saved_model/
+scripts/datasets/
