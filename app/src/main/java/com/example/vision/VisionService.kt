@@ -4,17 +4,27 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.ContentValues
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Binder
+import android.media.MediaActionSound
 import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
+import android.view.Surface
 import android.widget.Toast
 import androidx.camera.core.AspectRatio
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
@@ -35,6 +45,9 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -50,8 +63,11 @@ import java.util.concurrent.Executors
  *
  * 錄影：影片是乾淨的相機畫面（720p、4:3、不錄聲音），辨識結果另外記在同名的 .log，回放時再疊框。
  * 只在畫面開著時錄；離開 App 會自動停止並存檔。
+ *
+ * 縮放（zoom）：相機硬體裁切，預覽、辨識、錄影、拍照一起放大，框自動對準。重新綁定相機後會套用回去。
+ * 拍照：畫面開著時用 ImageCapture 拍高解析度照片；不行時（背景、手機不支援）由 VisionEngine 存辨識畫面。
  */
-class VisionService : LifecycleService() {
+class VisionService : LifecycleService(), VisionEngine.CameraActions {
 
     companion object {
         private const val TAG = "VisionService"
@@ -86,6 +102,21 @@ class VisionService : LifecycleService() {
     /** 錄影狀態改變（開始、結束）時通知畫面 */
     var onRecordingChanged: (() -> Unit)? = null
 
+    // ---- 縮放、拍照 ----
+    private val main = Handler(Looper.getMainLooper())
+    private var camera: Camera? = null
+    private var imageCapture: ImageCapture? = null
+    @Volatile private var imageCaptureBound = false
+    private var shutter: MediaActionSound? = null
+    /** 目前（想要的）縮放倍數 */
+    @Volatile var zoomRatio = 1f
+        private set
+    /** 縮放改變時通知畫面（主執行緒） */
+    var onZoomChanged: ((Float) -> Unit)? = null
+
+    /** 相機相關的訊息（拍照、錄影結果）要給畫面顯示 */
+    private fun toast(msg: String) = main.post { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+
     /** 相機啟動失敗時的訊息（給畫面顯示） */
     var cameraError: String? = null
         private set
@@ -102,6 +133,7 @@ class VisionService : LifecycleService() {
         super.onCreate()
         Notifier.createChannels(this)
         engine = VisionEngine(applicationContext)
+        engine.cameraActions = this
         startInForeground()
         ContextCompat.registerReceiver(
             this, locationReceiver, IntentFilter(ACTION_SET_LOCATION), ContextCompat.RECEIVER_EXPORTED,
@@ -144,7 +176,78 @@ class VisionService : LifecycleService() {
 
     fun flipCamera() {
         useFrontCamera = !useFrontCamera
+        zoomRatio = 1f
         bindCamera()
+        onZoomChanged?.invoke(zoomRatio)
+    }
+
+    /** 這個鏡頭能縮放的範圍（相機還沒準備好時是 1..1） */
+    val zoomRange: ClosedFloatingPointRange<Float>
+        get() = camera?.cameraInfo?.zoomState?.value?.let { it.minZoomRatio..it.maxZoomRatio } ?: 1f..1f
+
+    /** 設定縮放倍數（會限制在鏡頭的範圍內），回傳實際倍數。要在主執行緒呼叫。 */
+    fun setZoom(ratio: Float): Float {
+        val r = zoomRange
+        zoomRatio = ratio.coerceIn(r.start, r.endInclusive)
+        camera?.cameraControl?.setZoomRatio(zoomRatio)
+        onZoomChanged?.invoke(zoomRatio)
+        return zoomRatio
+    }
+
+    /** 拍高解析度照片，存到相簿 Pictures/VisionApp。畫面沒開或手機不支援時回傳 false。 */
+    fun takePhoto(): Boolean {
+        val ic = imageCapture?.takeIf { imageCaptureBound } ?: return false
+        main.post {
+            val name = "photo_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
+            val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/VisionApp")
+                }
+                ImageCapture.OutputFileOptions.Builder(
+                    contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values).build()
+            } else {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: filesDir
+                ImageCapture.OutputFileOptions.Builder(File(dir, name)).build()
+            }
+            if (useFrontCamera) opts.metadata.isReversedHorizontal = true   // 前鏡頭和預覽一樣左右翻轉
+            ic.takePicture(opts, ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    toast("已拍照，存在相簿 Pictures/VisionApp")
+                }
+                override fun onError(e: ImageCaptureException) {
+                    Log.e(TAG, "拍照失敗", e)
+                    toast("拍照失敗：${e.message}")
+                }
+            })
+            (shutter ?: MediaActionSound().also { it.load(MediaActionSound.SHUTTER_CLICK); shutter = it })
+                .play(MediaActionSound.SHUTTER_CLICK)
+        }
+        return true
+    }
+
+    // ---- 手勢呼叫（在分析執行緒上，實際動作丟到主執行緒）----
+
+    override fun gesturePhoto(): Boolean = takePhoto()
+
+    override fun gestureRecord(): String {
+        if (isRecording) {
+            main.post { stopRecording() }
+            return "停止錄影"
+        }
+        if (previewSurface == null) return "畫面開著時才能錄影"
+        main.post { startRecording()?.let { toast(it) } }
+        return "開始錄影"
+    }
+
+    override fun gestureZoom(): String {
+        val max = zoomRange.endInclusive
+        val steps = listOf(1f, 2f, 4f).filter { it <= max + 0.01f }
+        if (steps.size < 2) return "這個鏡頭不能放大"
+        val next = steps.firstOrNull { it > zoomRatio + 0.05f } ?: 1f
+        main.post { setZoom(next) }
+        return if (next == 1f) "回到 1 倍" else "放大 ${next.toInt()} 倍"
     }
 
     /** 開始錄影。成功回傳 null，失敗回傳原因。 */
@@ -253,10 +356,34 @@ class VisionService : LifecycleService() {
             )
         }
         videoCapture?.let { useCases.add(it) }
-        val camera = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        // 拍照：只在畫面開著時接上（背景監看不需要）
+        val ic = if (previewSurface != null) imageCapture ?: ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .build()
+            )
+            .setTargetRotation(Surface.ROTATION_0)   // App 固定直向
+            .build()
+            .also { imageCapture = it }
+        else null
+        val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
         try {
             p.unbindAll()
-            p.bindToLifecycle(this, camera, *useCases.toTypedArray())
+            imageCaptureBound = false
+            val cam = try {
+                p.bindToLifecycle(this, selector, *(useCases + listOfNotNull(ic)).toTypedArray())
+                    .also { imageCaptureBound = ic != null }
+            } catch (e: Exception) {
+                if (ic == null) throw e
+                // 有些手機不能同時開這麼多（例如錄影中）：拿掉高解析度拍照，拍照改存辨識畫面
+                Log.w(TAG, "無法同時接上拍照，改用辨識畫面拍照", e)
+                p.unbindAll()
+                p.bindToLifecycle(this, selector, *useCases.toTypedArray())
+            }
+            camera = cam
+            if (zoomRatio != 1f) cam.cameraControl.setZoomRatio(zoomRatio)   // 重新綁定後套用回去
             cameraError = null
             return true
         } catch (e: Exception) {
@@ -292,6 +419,8 @@ class VisionService : LifecycleService() {
     override fun onDestroy() {
         recording?.stop()
         engine.recordingLog = null
+        engine.cameraActions = null
+        shutter?.release()
         unregisterReceiver(locationReceiver)
         provider?.unbindAll()
         executor.execute { engine.close() }

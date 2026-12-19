@@ -15,6 +15,10 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.text.format.DateUtils
+import android.annotation.SuppressLint
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -49,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gestureStatus: TextView
     private lateinit var recIndicator: TextView
     private lateinit var btnRecord: Button
+    private lateinit var zoomLabel: TextView
 
     private var service: VisionService? = null
     private val engine: VisionEngine? get() = service?.engine
@@ -113,6 +118,8 @@ class MainActivity : AppCompatActivity() {
             service = s
             s.engine.listener = uiListener
             s.onRecordingChanged = { runOnUiThread { updateRecordingUi() } }
+            s.onZoomChanged = { runOnUiThread { updateZoomLabel(it) } }
+            updateZoomLabel(s.zoomRatio)
             s.attachPreview(previewView.surfaceProvider)
             updateRecordingUi()
             overlay.mirror = s.useFrontCamera
@@ -137,6 +144,8 @@ class MainActivity : AppCompatActivity() {
         gestureStatus = findViewById(R.id.gestureStatus)
         recIndicator = findViewById(R.id.recIndicator)
         btnRecord = findViewById(R.id.btnRecord)
+        zoomLabel = findViewById(R.id.zoomLabel)
+        setupZoomTouch()
         stats.text = "載入模型中…"
 
         settings = Settings(this)
@@ -189,6 +198,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         service?.let {
             it.onRecordingChanged = null
+            it.onZoomChanged = null
             it.engine.listener = null
             it.detachPreview()
         }
@@ -240,6 +250,39 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    // ---- 縮放 ----
+
+    /** 兩指捏合縮放、點兩下回到 1×（手勢 👎 也可以縮放） */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupZoomTouch() {
+        val scale = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                service?.let { it.setZoom(it.zoomRatio * d.scaleFactor) }
+                return true
+            }
+        })
+        val taps = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                service?.setZoom(1f)
+                return true
+            }
+        })
+        overlay.setOnTouchListener { _, ev ->
+            scale.onTouchEvent(ev)
+            taps.onTouchEvent(ev)
+            true
+        }
+    }
+
+    private fun updateZoomLabel(ratio: Float) {
+        if (kotlin.math.abs(ratio - 1f) < 0.05f) {
+            zoomLabel.visibility = View.GONE
+        } else {
+            zoomLabel.text = "%.1f×".format(ratio)
+            zoomLabel.visibility = View.VISIBLE
+        }
+    }
+
     // ---- 錄影 ----
 
     private fun onRecordButton() {
@@ -251,8 +294,12 @@ class MainActivity : AppCompatActivity() {
         val count = RecordingStore.list(this).size
         AlertDialog.Builder(this)
             .setTitle("錄影")
-            .setItems(arrayOf("開始錄影", "查看錄影（$count 段）")) { _, which ->
-                if (which == 0) startRecording() else showRecordings()
+            .setItems(arrayOf("開始錄影", "拍照", "查看錄影（$count 段）")) { _, which ->
+                when (which) {
+                    0 -> startRecording()
+                    1 -> if (!s.takePhoto()) Toast.makeText(this, "相機還沒準備好，請稍候", Toast.LENGTH_SHORT).show()
+                    else -> showRecordings()
+                }
             }
             .show()
     }
@@ -711,10 +758,12 @@ class MainActivity : AppCompatActivity() {
         note("手勢要比住約半秒：\n" +
             "👍 讚：唸出畫面上看到什麼\n" +
             "✋ 手掌：暫停警報 10 分鐘（再比一次恢復）\n" +
-            "✌️ 勝利：拍照存到相簿\n" +
+            "✌️ 勝利：拍照存到相簿（高解析度）\n" +
             "✊ 握拳：停止語音、取消找東西\n" +
             "☝️ 食指朝上：唸出最近看到的 3 樣東西在哪裡\n" +
-            "👎 倒讚、🤟 我愛你：只送給機器人程式\n" +
+            "🤟 我愛你：開始錄影／停止錄影\n" +
+            "👎 倒讚：縮放 1× → 2× → 4× → 1×\n" +
+            "（螢幕上也可以兩指捏合縮放、點兩下回到 1×）\n" +
             "廣播：com.example.vision.GESTURE（gesture＝手勢名稱、person＝家人名字）。" +
             "其他 App 也收得到，所以預設關閉。")
 

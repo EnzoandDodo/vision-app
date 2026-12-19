@@ -44,6 +44,18 @@ class VisionEngine(private val context: Context) : Closeable {
 
     @Volatile var listener: Listener? = null
 
+    /** 手勢要控制相機（拍照、錄影、縮放）時呼叫；由 VisionService 實作。在分析執行緒上呼叫。 */
+    interface CameraActions {
+        /** 拍高解析度照片；不行時回傳 false（改存辨識畫面） */
+        fun gesturePhoto(): Boolean
+        /** 開始／停止錄影，回傳要顯示的文字 */
+        fun gestureRecord(): String
+        /** 縮放 1× → 2× → 4× → 1×，回傳要顯示的文字 */
+        fun gestureZoom(): String
+    }
+
+    @Volatile var cameraActions: CameraActions? = null
+
     /** 錄影中：每一幀的辨識結果寫進這裡（VisionService 設定） */
     @Volatile var recordingLog: RecordingLog? = null
 
@@ -398,8 +410,15 @@ class VisionEngine(private val context: Context) : Closeable {
             alerts.pausedUntil = SystemClock.elapsedRealtime() + PAUSE_MS
             "警報暫停十分鐘（再比一次手掌恢復）".also { speaker.say("警報暫停十分鐘") }
         }
-        "Victory" -> (if (alerts.savePhoto(bitmap, rotation, "photo")) "已拍照，存在相簿 Pictures/VisionApp"
+        "Victory" -> if (cameraActions?.gesturePhoto() == true) {
+            "拍照".also { speaker.say("拍照") }   // 高解析度照片，存好後另外顯示
+        } else {
+            // 背景中或手機不支援同時拍照：存辨識用的畫面（解析度較低）
+            (if (alerts.savePhoto(bitmap, rotation, "photo")) "已拍照，存在相簿 Pictures/VisionApp"
             else "拍照失敗").also { speaker.say(it.substringBefore('，')) }
+        }
+        "ILoveYou" -> (cameraActions?.gestureRecord() ?: "無法錄影").also { speaker.say(it) }
+        "Thumb_Down" -> (cameraActions?.gestureZoom() ?: "無法縮放").also { speaker.say(it) }
         "Closed_Fist" -> {
             speaker.stop()
             searchCls = null
