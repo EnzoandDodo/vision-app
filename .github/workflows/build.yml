@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Export models (YOLO11n, YuNet, SFace, pet, YOLOE, gesture)
+      - name: Export models (YOLO11n, YOLO11n-GL, YuNet, SFace, pet, YOLOE, gesture)
         if: steps.model-cache.outputs.cache-hit != 'true'
         working-directory: scripts
         run: |
@@ -41,6 +41,7 @@ jobs:
           cp pinned/calibration_image_sample_data_20x128x128x3_float32.npy .
           echo "7760bb2bc187ab76c0a9249033ccfe2bf98423f075d6251d966a5deedc8a1379  calibration_image_sample_data_20x128x128x3_float32.npy" | sha256sum -c -
           python export_model.py
+          python export_gl_model.py
           python export_face_models.py
           python download_pet_model.py
           python export_custom_model.py

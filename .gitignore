@@ -17,3 +17,4 @@ scripts/*.ts
 scripts/*.onnx
 scripts/custom_yoloe_tf/
 .kotlin/
+scripts/yolo11n_gl_float16.tflite

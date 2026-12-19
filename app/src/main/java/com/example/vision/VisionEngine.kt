@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
+import org.tensorflow.lite.gpu.GpuDelegateFactory
 import java.io.Closeable
 
 /**
@@ -325,7 +326,8 @@ class VisionEngine(private val context: Context) : Closeable {
         customDetector?.let { return it }
         if (customError != null || CustomVocab.names.isEmpty()) return null
         return try {
-            CustomDetector(context, det.backend.gpu).also { customDetector = it; customItemsChanged = true }
+            // 自訂物品模型只能用 OpenCL（OpenGL 沒有它需要的 BATCH_MATMUL / TRANSPOSE），其他情況用 CPU
+            CustomDetector(context, det.backend.gpu.takeIf { it == GpuDelegateFactory.Options.GpuBackend.OPENCL }).also { customDetector = it; customItemsChanged = true }
         } catch (e: Throwable) {
             Log.e(TAG, "自訂物品模型載入失敗", e)
             customError = e.message ?: e.javaClass.simpleName

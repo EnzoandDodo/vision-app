@@ -74,6 +74,16 @@ class Detector(context: Context, val backend: Backend) : Closeable {
         ByteBuffer.allocateDirect(4 * CH * BOXES).order(ByteOrder.nativeOrder())
     private val outputArr = FloatArray(CH * BOXES)
 
+    /**
+     * OpenGL 版模型的輸出是 [1,2100,1,84]：每個候選框一列，前 4 個是到框邊的距離（格子為單位），
+     * 要加上格點位置換算成和其他模型一樣的 [84,2100]（cx,cy,w,h 0..1 + 分數）。
+     */
+    private var anchorMajor = false
+    private val rawArr by lazy { FloatArray(CH * BOXES) }
+    private val anchorX by lazy { FloatArray(BOXES) }
+    private val anchorY by lazy { FloatArray(BOXES) }
+    private val anchorStride by lazy { FloatArray(BOXES) }
+
     /** 最近一次 detect() 的 320 輸入圖（RGB 0..1，NHWC）。只能在同一條執行緒上、下一次 detect() 前使用。 */
     val input: ByteBuffer get() = inputBuf.also { it.rewind() }
 
@@ -121,7 +131,40 @@ class Detector(context: Context, val backend: Backend) : Closeable {
                 Interpreter.Options().setNumThreads(backend.threads),  // XNNPACK 預設開啟
             )
         }
+        val outShape = interpreter.getOutputTensor(0).shape()
+        anchorMajor = outShape.contentEquals(intArrayOf(1, BOXES, 1, CH))
+        if (anchorMajor) {
+            var i = 0
+            for (stride in intArrayOf(8, 16, 32)) {
+                val g = SIZE / stride
+                for (y in 0 until g) for (x in 0 until g) {
+                    anchorX[i] = x + 0.5f; anchorY[i] = y + 0.5f; anchorStride[i] = stride.toFloat(); i++
+                }
+            }
+        } else {
+            require(outShape.contentEquals(intArrayOf(1, CH, BOXES))) { "模型輸出格式不對：${outShape.contentToString()}" }
+        }
         Log.i(TAG, "backend = ${backend.label}")
+    }
+
+    /** 把模型輸出讀進 outputArr（統一成 [84,2100]，座標 0..1） */
+    private fun readOutput() {
+        outputBuf.rewind()
+        if (!anchorMajor) {
+            outputBuf.asFloatBuffer().get(outputArr)
+            return
+        }
+        outputBuf.asFloatBuffer().get(rawArr)
+        for (i in 0 until BOXES) {
+            val r = i * CH
+            val l = rawArr[r]; val t = rawArr[r + 1]; val rt = rawArr[r + 2]; val b = rawArr[r + 3]
+            val k = anchorStride[i] / SIZE
+            outputArr[i] = (anchorX[i] + (rt - l) / 2f) * k
+            outputArr[BOXES + i] = (anchorY[i] + (b - t) / 2f) * k
+            outputArr[2 * BOXES + i] = (l + rt) * k
+            outputArr[3 * BOXES + i] = (t + b) * k
+            for (c in 4 until CH) outputArr[c * BOXES + i] = rawArr[r + c]
+        }
     }
 
     /** 只量推論本身，回傳中位數（毫秒）。用來比較不同硬體設定。 */
@@ -183,8 +226,7 @@ class Detector(context: Context, val backend: Backend) : Closeable {
         val t2 = System.nanoTime()
 
         // ---- 3. 後處理：輸出 [84, 2100]，每欄是一個候選框 ----
-        outputBuf.rewind()
-        outputBuf.asFloatBuffer().get(outputArr)
+        readOutput()
         val candidates = ArrayList<Detection>()
         for (i in 0 until BOXES) {
             var best = 0f

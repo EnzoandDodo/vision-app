@@ -25,7 +25,8 @@ enum class Backend(
     CPU4_INT8("CPU×4 INT8", "yolo11n_int8.tflite", null, 4),
     CPU2_INT8("CPU×2 INT8", "yolo11n_int8.tflite", null, 2),
     GPU_OPENCL("GPU OpenCL", "yolo11n_float16.tflite", GpuDelegateFactory.Options.GpuBackend.OPENCL, 0),
-    GPU_OPENGL("GPU OpenGL", "yolo11n_float16.tflite", GpuDelegateFactory.Options.GpuBackend.OPENGL, 0),
+    // OpenGL 沒有 TRANSPOSE / BATCH_MATMUL，用另外重建的版本（輸出格式不同，Detector 會自動換算）
+    GPU_OPENGL("GPU OpenGL", "yolo11n_gl_float16.tflite", GpuDelegateFactory.Options.GpuBackend.OPENGL, 0),
     NNAPI_FP16("NNAPI FP16", "yolo11n_float16.tflite", null, 4, nnapi = true, gain = 1.1f),
     NNAPI_INT8("NNAPI INT8", "yolo11n_full_int8.tflite", null, 4, nnapi = true, gain = 1.3f);
 
