@@ -280,7 +280,11 @@ class MainActivity : AppCompatActivity() {
         if (kotlin.math.abs(ratio - 1f) < 0.05f) {
             zoomLabel.visibility = View.GONE
         } else {
-            zoomLabel.text = "%.1f×".format(ratio)
+            zoomLabel.text = "%.1f×".format(ratio) + when {
+                service?.useUltraWide == true -> "（超廣角）"
+                ratio < 0.95f -> "（廣角）"
+                else -> ""
+            }
             zoomLabel.visibility = View.VISIBLE
         }
     }

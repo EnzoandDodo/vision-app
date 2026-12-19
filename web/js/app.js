@@ -21,6 +21,7 @@ engine.recorder = recorder;
 
 const cam = {
   stream: null, track: null, facing: "environment", zoom: 1, hwZoom: null, // hwZoom = {min,max,step}
+  lens: "main", ultraId: undefined,     // 超廣角鏡頭（undefined = 還沒找過）
   frameCanvas: document.createElement("canvas"),
 };
 cam.frameCtx = cam.frameCanvas.getContext("2d", { willReadFrequently: true });
@@ -30,19 +31,23 @@ let running = false, busy = false, wakeLock = null;
 // ---------------- 相機 ----------------
 async function startCamera() {
   stopCamera();
+  const ultra = cam.lens === "ultra" && cam.ultraId && cam.facing === "environment";
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: cam.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    video: ultra
+      ? { deviceId: { exact: cam.ultraId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { facingMode: { ideal: cam.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
   });
   cam.stream = stream;
   cam.track = stream.getVideoTracks()[0];
   video.srcObject = stream;
   await video.play().catch(() => {});
   const c = cam.track.getCapabilities?.() || {};
-  cam.hwZoom = c.zoom && c.zoom.max > c.zoom.min ? c.zoom : null;
-  cam.zoom = 1;
-  applyZoom(1);
+  cam.hwZoom = !ultra && c.zoom && c.zoom.max > c.zoom.min ? c.zoom : null;
+  cam.zoom = ultra ? ULTRA_ZOOM : 1;
+  applyZoom(cam.zoom);
   video.style.transform = cam.facing === "user" ? "scaleX(-1)" : "";
+  if (cam.ultraId === undefined) findUltraWide();
 }
 
 function stopCamera() {
@@ -50,27 +55,86 @@ function stopCamera() {
   cam.stream = null; cam.track = null;
 }
 
-const ZOOM_MAX = () => (cam.hwZoom ? Math.min(cam.hwZoom.max, 10) : 4);
+// ---- 比 1× 更廣（超廣角）----
+// 1. 相機本身的縮放範圍就小於 1（例如 0.5～10，很多 Android 手機的 Chrome）：直接縮放
+// 2. 否則如果有獨立的超廣角鏡頭（iPhone 的 Safari 會列出「後置超廣角相機」）：縮小到 1× 以下時切換過去
+const ULTRA_ZOOM = 0.5;
+const ULTRA_RE = /ultra ?wide|超廣角|超广角|ultra-wide|0\.5x/i;
+async function findUltraWide() {
+  cam.ultraId = null;
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+    const u = devs.find((d) => ULTRA_RE.test(d.label) && !/front|前|user/i.test(d.label));
+    cam.ultraId = u ? u.deviceId : null;
+  } catch { /* 不支援 */ }
+}
+
+/** 縮放的下限：硬體能小於 1 就用硬體的；有超廣角鏡頭就是 0.5；否則 1 */
+const hwBelowOne = () => cam.hwZoom && cam.hwZoom.min < 0.95;
+const ZOOM_MIN = () => (cam.facing !== "environment" ? 1 : hwBelowOne() ? cam.hwZoom.min : cam.ultraId ? ULTRA_ZOOM : 1);
+
+let lensSwitching = false;
+async function switchLens(lens, thenZoom) {
+  if (lensSwitching || cam.lens === lens) return;
+  if (recorder.active) { toast("錄影中不能切換鏡頭"); return; }
+  lensSwitching = true;
+  const prev = cam.lens;
+  cam.lens = lens;
+  try {
+    await startCamera();
+    engine.tracker.clear();
+    if (thenZoom) applyZoom(thenZoom);
+  } catch (e) {
+    cam.lens = prev;
+    if (lens === "ultra") cam.ultraId = null;      // 這個鏡頭開不起來：以後不再用
+    toast("切換鏡頭失敗：" + (e.message || e));
+    await startCamera().catch(() => {});
+  } finally {
+    lensSwitching = false;
+  }
+}
+
+const ZOOM_MAX = () => (cam.lens === "ultra" ? ULTRA_ZOOM : cam.hwZoom ? Math.min(cam.hwZoom.max, 10) : 4);
 
 /** 縮放：相機支援就用光學／感光元件縮放，不支援就裁切畫面（數位縮放） */
 function applyZoom(z) {
-  z = Math.min(Math.max(z, 1), ZOOM_MAX());
+  // 超廣角鏡頭：拉回 1× 以上就切回主鏡頭
+  if (cam.lens === "ultra") {
+    if (z >= 1) { switchLens("main", z); return Math.max(1, z); }
+    showZoomLabel(ULTRA_ZOOM, "（超廣角）");
+    return (cam.zoom = ULTRA_ZOOM);
+  }
+  // 主鏡頭：縮小到 0.8× 以下（相機本身不能小於 1 時）就切到超廣角
+  if (z < 0.8 && !hwBelowOne() && cam.ultraId && cam.facing === "environment") {
+    switchLens("ultra");
+    return ULTRA_ZOOM;
+  }
+  z = Math.min(Math.max(z, hwBelowOne() ? cam.hwZoom.min : 1), ZOOM_MAX());
   cam.zoom = z;
   if (cam.hwZoom) {
-    const v = Math.min(Math.max(cam.hwZoom.min * z, cam.hwZoom.min), cam.hwZoom.max);
+    // 硬體範圍小於 1 時直接用倍數；否則硬體最小值當作 1×
+    const base = hwBelowOne() ? 1 : cam.hwZoom.min;
+    const v = Math.min(Math.max(base * z, cam.hwZoom.min), cam.hwZoom.max);
     cam.track.applyConstraints({ advanced: [{ zoom: v }] }).catch(() => {});
   }
   const digital = cam.hwZoom ? 1 : z;
   video.style.transform = `${cam.facing === "user" ? "scaleX(-1) " : ""}scale(${digital})`;
-  $("zoomLabel").hidden = z < 1.05;
-  $("zoomLabel").textContent = `${z.toFixed(1)}×${cam.hwZoom ? "" : "（數位）"}`;
+  showZoomLabel(z, cam.hwZoom ? (z < 0.95 ? "（廣角）" : "") : "（數位）");
   return z;
+}
+
+/** 數位縮放（裁切）的倍數：硬體縮放或超廣角時是 1 */
+const digitalZoom = () => (cam.hwZoom || cam.lens === "ultra" ? 1 : cam.zoom);
+
+function showZoomLabel(z, suffix) {
+  $("zoomLabel").hidden = Math.abs(z - 1) < 0.05;
+  $("zoomLabel").textContent = `${z.toFixed(1)}×${suffix}`;
 }
 
 /** 目前要辨識的區域（數位縮放時是畫面中央） */
 function cropRect() {
   const vw = video.videoWidth, vh = video.videoHeight;
-  const d = cam.hwZoom ? 1 : cam.zoom;
+  const d = digitalZoom();
   const sw = vw / d, sh = vh / d;
   return { sx: (vw - sw) / 2, sy: (vh - sh) / 2, sw, sh, vw, vh };
 }
@@ -122,7 +186,7 @@ function draw() {
   octx.clearRect(0, 0, cw, ch);
   if (!last) return;
   const { crop } = last;
-  const d = cam.hwZoom ? 1 : cam.zoom;
+  const d = digitalZoom();
   const scale = Math.max(cw / crop.vw, ch / crop.vh) * d;
   const offX = cw / 2 - (crop.vw / 2) * scale, offY = ch / 2 - (crop.vh / 2) * scale;
   const mirror = cam.facing === "user";
@@ -231,24 +295,33 @@ function setFeature(key, on) {
 }
 
 // ---------------- 相機動作（手勢、按鈕共用）----------------
-const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 10];
+const ZOOM_STEPS = [0.5, 1, 1.5, 2, 3, 4, 6, 8, 10];
+const zoomSteps = () => {
+  const min = ZOOM_MIN();
+  const list = ZOOM_STEPS.filter((s) => s >= 1 && s <= ZOOM_MAX());
+  return min < 0.95 ? [min, ...list] : list;
+};
+const zoomText = (z) => (z < 0.95 ? `縮小到 ${z.toFixed(1)} 倍（廣角）` : `縮放 ${z.toFixed(1)} 倍`);
 engine.camera = {
   currentZoom: () => cam.zoom,
   zoomTo: (z) => applyZoom(z),
   zoomStep: () => {
-    const next = cam.zoom < 1.5 ? 2 : cam.zoom < 3 ? Math.min(4, ZOOM_MAX()) : 1;
+    const next = cam.zoom < 1.5 && cam.zoom > 0.95 ? 2 : cam.zoom >= 1.5 && cam.zoom < 3 ? Math.min(4, ZOOM_MAX()) : 1;
     return `縮放 ${applyZoom(next).toFixed(0)} 倍`;
   },
   zoomBy: (dir) => {
-    const steps = ZOOM_STEPS.filter((s) => s <= ZOOM_MAX());
+    const steps = zoomSteps();
+    // 超廣角時主鏡頭的範圍還不知道：放大就先回到 1×
+    if (cam.lens === "ultra") return dir > 0 ? zoomText(applyZoom(1)) : "已經是最廣";
     let i = steps.findIndex((s) => s >= cam.zoom - 0.05);
     if (i < 0) i = steps.length - 1;
     const z = steps[Math.min(Math.max(i + dir, 0), steps.length - 1)];
-    return `縮放 ${applyZoom(z).toFixed(1)} 倍`;
+    return zoomText(applyZoom(z));
   },
   flip: async () => {
     if (recorder.active) return "錄影中不能翻轉鏡頭";
     cam.facing = cam.facing === "user" ? "environment" : "user";
+    cam.lens = "main";
     await startCamera();
     engine.tracker.clear();
     return cam.facing === "user" ? "前鏡頭" : "後鏡頭";
@@ -261,7 +334,7 @@ engine.camera = {
 async function takePhoto(prefix = "photo") {
   try {
     let blob = null;
-    if (prefix === "photo" && "ImageCapture" in window && (cam.hwZoom || cam.zoom < 1.05)) {   // 數位縮放時改用裁切的畫面
+    if (prefix === "photo" && "ImageCapture" in window && digitalZoom() < 1.05) {   // 數位縮放時改用裁切的畫面
       try { blob = await new ImageCapture(cam.track).takePhoto(); } catch { blob = null; }
     }
     if (!blob) {

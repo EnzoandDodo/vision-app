@@ -21,7 +21,11 @@ import android.util.Size
 import android.view.Surface
 import android.widget.Toast
 import androidx.camera.core.AspectRatio
+import android.hardware.camera2.CameraCharacteristics
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -178,6 +182,7 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
 
     fun flipCamera() {
         useFrontCamera = !useFrontCamera
+        useUltraWide = false
         zoomRatio = 1f
         bindCamera()
         onZoomChanged?.invoke(zoomRatio)
@@ -188,8 +193,79 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
     val zoomRange: ClosedFloatingPointRange<Float>
         get() = camera?.cameraInfo?.zoomState?.value?.let { it.minZoomRatio..it.maxZoomRatio } ?: 1f..1f
 
+    // ---- 比 1× 更廣 ----
+    // 1. 主鏡頭的縮放範圍本身就小於 1（很多 Android 11 以上的手機會把超廣角併進主鏡頭，例如 0.6～10）：直接縮放
+    // 2. 否則如果有獨立的超廣角鏡頭：縮小到 1× 以下時切換過去，放大回 1× 以上再切回主鏡頭
+
+    /** 正在用獨立的超廣角鏡頭 */
+    @Volatile var useUltraWide = false
+        private set
+    private var ultraSearched = false
+    /** 超廣角鏡頭的 id 和相對主鏡頭的倍數（例如 0.5）；沒有就是 null */
+    private var ultra: Pair<String, Float>? = null
+
+    private fun ultraWide(): Pair<String, Float>? {
+        val p = provider ?: return null
+        if (!ultraSearched) { ultraSearched = true; ultra = findUltraWide(p) }
+        return ultra
+    }
+
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun findUltraWide(p: ProcessCameraProvider): Pair<String, Float>? = try {
+        // 視角（水平）：由焦距和感光元件寬度算
+        fun fov(info: CameraInfo): Float? {
+            val c = Camera2CameraInfo.from(info)
+            val f = c.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: return null
+            val w = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: return null
+            if (f <= 0f || w <= 0f) return null
+            return 2f * kotlin.math.atan(w / (2f * f))
+        }
+        val backs = p.availableCameraInfos.filter { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+        val main = CameraSelector.DEFAULT_BACK_CAMERA.filter(backs).firstOrNull()
+        val mainFov = main?.let { fov(it) }
+        val best = backs.filter { it != main }.mapNotNull { i -> fov(i)?.let { i to it } }.maxByOrNull { it.second }
+        if (main == null || mainFov == null || best == null || best.second < mainFov * 1.2f) null
+        else {
+            val ratio = kotlin.math.tan(mainFov / 2f) / kotlin.math.tan(best.second / 2f)
+            Log.i(TAG, "找到超廣角鏡頭 ${Camera2CameraInfo.from(best.first).cameraId}，約 ${"%.2f".format(ratio)}×")
+            Camera2CameraInfo.from(best.first).cameraId to (Math.round(ratio * 10f) / 10f).coerceIn(0.3f, 0.9f)
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "找超廣角鏡頭失敗", e)
+        null
+    }
+
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun ultraSelector(id: String) = CameraSelector.Builder()
+        .addCameraFilter { list -> list.filter { Camera2CameraInfo.from(it).cameraId == id } }
+        .build()
+
+    /** 能縮小到多少：主鏡頭本身的下限，或超廣角的倍數 */
+    val zoomMin: Float
+        get() {
+            if (useUltraWide) return ultra?.second ?: 1f
+            val r = zoomRange.start
+            if (useFrontCamera || r < 0.95f) return r
+            return ultraWide()?.second ?: r
+        }
+
+    private fun switchLens(toUltra: Boolean): Boolean {
+        if (isRecording || useUltraWide == toUltra) return false
+        useUltraWide = toUltra
+        zoomRatio = if (toUltra) ultra?.second ?: 1f else 1f
+        bindCamera()
+        onCameraChanged?.invoke()
+        return true
+    }
+
     /** 設定縮放倍數（會限制在鏡頭的範圍內），回傳實際倍數。要在主執行緒呼叫。 */
     fun setZoom(ratio: Float): Float {
+        if (useUltraWide) {
+            // 超廣角：拉回 1× 以上就切回主鏡頭
+            if (ratio < 1f || !switchLens(false)) { onZoomChanged?.invoke(zoomRatio); return zoomRatio }
+        } else if (ratio < 0.9f && !useFrontCamera && zoomRange.start > 0.95f && ultraWide() != null) {
+            if (switchLens(true)) { onZoomChanged?.invoke(zoomRatio); return zoomRatio }
+        }
         val r = zoomRange
         zoomRatio = ratio.coerceIn(r.start, r.endInclusive)
         camera?.cameraControl?.setZoomRatio(zoomRatio)
@@ -246,17 +322,23 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
 
     override fun gestureZoomBy(direction: Int): String {
         val r = zoomRange
-        val steps = listOf(1f, 1.5f, 2f, 3f, 4f, 6f, 8f, 10f).filter { it >= r.start - 0.01f && it <= r.endInclusive + 0.01f }
+        if (useUltraWide) {
+            if (direction < 0) return "已經是最廣"
+            main.post { setZoom(1f) }
+            return "回到 1 倍"
+        }
+        val min = zoomMin
+        val steps = (listOfNotNull(min.takeIf { it < 0.95f }) + listOf(1f, 1.5f, 2f, 3f, 4f, 6f, 8f, 10f))
+            .filter { it >= min - 0.01f && it <= r.endInclusive + 0.01f }
         val cur = zoomRatio
         val next = if (direction > 0) steps.firstOrNull { it > cur + 0.05f } else steps.lastOrNull { it < cur - 0.05f }
         if (next == null) return if (direction > 0) "已經放到最大" else "已經是最小"
         main.post { setZoom(next) }
-        return (if (direction > 0) "放大到 " else "縮小到 ") + fmtZoom(next) + " 倍"
+        return (if (next >= cur) "放大到 " else "縮小到 ") + fmtZoom(next) + " 倍" + if (next < 0.95f) "（廣角）" else ""
     }
 
     override fun gestureZoomTo(ratio: Float): Float {
-        val r = zoomRange
-        val z = ratio.coerceIn(r.start, r.endInclusive)
+        val z = ratio.coerceIn(zoomMin, maxOf(zoomMin, zoomRange.endInclusive))
         main.post { setZoom(z) }
         return z
     }
@@ -398,7 +480,12 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
             .build()
             .also { imageCapture = it }
         else null
-        val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val ultraId = ultra?.first
+        val selector = when {
+            useFrontCamera -> CameraSelector.DEFAULT_FRONT_CAMERA
+            useUltraWide && ultraId != null -> ultraSelector(ultraId)
+            else -> CameraSelector.DEFAULT_BACK_CAMERA
+        }
         try {
             p.unbindAll()
             imageCaptureBound = false
@@ -413,10 +500,19 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
                 p.bindToLifecycle(this, selector, *useCases.toTypedArray())
             }
             camera = cam
-            if (zoomRatio != 1f) cam.cameraControl.setZoomRatio(zoomRatio)   // 重新綁定後套用回去
+            if (zoomRatio != 1f && !useUltraWide) cam.cameraControl.setZoomRatio(zoomRatio)   // 重新綁定後套用回去
             cameraError = null
             return true
         } catch (e: Exception) {
+            if (useUltraWide) {
+                // 超廣角鏡頭開不起來：以後不再用，回到主鏡頭
+                Log.w(TAG, "超廣角鏡頭無法使用", e)
+                useUltraWide = false
+                ultra = null
+                zoomRatio = 1f
+                onZoomChanged?.invoke(zoomRatio)
+                return bindCamera()
+            }
             Log.e(TAG, "相機啟動失敗", e)
             cameraError = e.message ?: e.javaClass.simpleName
             engine.listener?.onMessage("相機啟動失敗：$cameraError")
