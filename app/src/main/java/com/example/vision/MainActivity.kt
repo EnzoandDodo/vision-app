@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
 import android.text.Editable
-import android.text.InputType
 import android.text.TextWatcher
 import android.text.format.DateUtils
 import android.annotation.SuppressLint
@@ -21,17 +20,9 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -285,49 +276,47 @@ class MainActivity : AppCompatActivity() {
 
     // ---- 手勢動作設定 ----
 
+    private fun toast(msg: String, long: Boolean = false) =
+        Toast.makeText(this, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+
     private fun showGestureMap() {
         val map = GestureMap(this)
-        val gestures = GestureControl.LABELS.keys.toList()
-        val items = gestures.map { g ->
+        val ui = SheetUi(this)
+        ui.title("手勢動作")
+        ui.note("點一下手勢就可以修改它要做的事。")
+        for (g in GestureControl.LABELS.keys) {
             val r = map.get(g, 'R'); val l = map.get(g, 'L')
-            GestureControl.LABELS[g] + "\n　" + (if (r == l) "左右手：${r.label}" else "右手：${r.label}\n　左手：${l.label}")
+            ui.item(GestureControl.LABELS[g] ?: g,
+                if (r == l) "左右手：${r.label}" else "右手：${r.label}　左手：${l.label}") { chooseGestureHand(g) }
         }
-        AlertDialog.Builder(this)
-            .setTitle("手勢動作（點一下修改）")
-            .setItems(items.toTypedArray()) { _, which -> chooseGestureHand(gestures[which]) }
-            .setNeutralButton("恢復預設") { _, _ ->
-                map.reset()
-                Toast.makeText(this, "已恢復預設", Toast.LENGTH_SHORT).show()
-                showGestureMap()
-            }
-            .setNegativeButton("關閉", null)
-            .show()
+        ui.show(
+            SheetUi.Btn("恢復預設") { map.reset(); toast("已恢復預設"); showGestureMap() },
+            SheetUi.Btn("關閉"),
+        )
     }
 
     private fun chooseGestureHand(gesture: String) {
-        AlertDialog.Builder(this)
-            .setTitle(GestureControl.LABELS[gesture])
-            .setItems(arrayOf("右手", "左手", "左右手一起設")) { _, which ->
-                chooseGestureAction(gesture, when (which) { 0 -> "R"; 1 -> "L"; else -> "RL" })
-            }
-            .setNegativeButton("返回") { _, _ -> showGestureMap() }
-            .show()
+        val ui = SheetUi(this)
+        ui.title(GestureControl.LABELS[gesture] ?: gesture)
+        ui.item("右手") { chooseGestureAction(gesture, "R") }
+        ui.item("左手") { chooseGestureAction(gesture, "L") }
+        ui.item("左右手一起設") { chooseGestureAction(gesture, "RL") }
+        ui.show(SheetUi.Btn("返回") { showGestureMap() })
     }
 
     private fun chooseGestureAction(gesture: String, hands: String) {
         val map = GestureMap(this)
-        val actions = GestureAction.values()
-        val current = actions.indexOf(map.get(gesture, hands[0]))
+        val current = map.get(gesture, hands[0])
         val handText = when (hands) { "R" -> "右手"; "L" -> "左手"; else -> "左右手" }
-        AlertDialog.Builder(this)
-            .setTitle("$handText ${GestureControl.LABELS[gesture]}")
-            .setSingleChoiceItems(actions.map { it.label }.toTypedArray(), current) { d, which ->
-                for (h in hands) map.set(gesture, h, actions[which])
-                d.dismiss()
+        val ui = SheetUi(this)
+        ui.title("$handText ${GestureControl.LABELS[gesture]}")
+        for (a in GestureAction.values()) {
+            ui.item(if (a == current) "✓ ${a.label}" else a.label) {
+                for (h in hands) map.set(gesture, h, a)
                 showGestureMap()
             }
-            .setNegativeButton("返回") { _, _ -> showGestureMap() }
-            .show()
+        }
+        ui.show(SheetUi.Btn("返回") { showGestureMap() })
     }
 
     // ---- 錄影 ----
@@ -339,16 +328,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val count = RecordingStore.list(this).size
-        AlertDialog.Builder(this)
-            .setTitle("錄影")
-            .setItems(arrayOf("開始錄影", "拍照", "查看錄影（$count 段）")) { _, which ->
-                when (which) {
-                    0 -> startRecording()
-                    1 -> if (!s.takePhoto()) Toast.makeText(this, "相機還沒準備好，請稍候", Toast.LENGTH_SHORT).show()
-                    else -> showRecordings()
-                }
-            }
-            .show()
+        val ui = SheetUi(this)
+        ui.title("錄影")
+        ui.item("開始錄影", "連辨識結果一起記錄，不錄聲音") { startRecording() }
+        ui.item("拍照") { if (!s.takePhoto()) toast("相機還沒準備好，請稍候") }
+        ui.item("查看錄影（$count 段）") { showRecordings() }
+        ui.show(SheetUi.Btn("關閉"))
     }
 
     private fun startRecording() {
@@ -378,40 +363,39 @@ class MainActivity : AppCompatActivity() {
 
     private fun showRecordings() {
         val items = RecordingStore.list(this)
+        val ui = SheetUi(this)
         if (items.isEmpty()) {
-            AlertDialog.Builder(this).setTitle("錄影").setMessage("還沒有錄影。按「錄影 → 開始錄影」就可以錄。")
-                .setPositiveButton("關閉", null).show()
+            ui.title("錄影")
+            ui.note("還沒有錄影。按「錄影 → 開始錄影」就可以錄。")
+            ui.show(SheetUi.Btn("關閉"))
             return
         }
-        val labels = items.map {
-            DateUtils.formatDateTime(this, it.time, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or
-                DateUtils.FORMAT_NUMERIC_DATE) + "　" + RecordingStore.formatTime(it.durationMs) +
-                "　%.1f MB".format(it.video.length() / 1048576f)
-        }
         val total = items.sumOf { it.video.length() + it.log.length() } / 1048576f
-        AlertDialog.Builder(this)
-            .setTitle("錄影（%d 段，%.0f MB）".format(items.size, total))
-            .setItems(labels.toTypedArray()) { _, which -> showRecordingActions(items[which]) }
-            .setNeutralButton("全部刪除") { _, _ ->
-                confirmDelete("全部 ${items.size} 段錄影") { items.forEach { RecordingStore.delete(it) } }
+        ui.title("錄影（%d 段，%.0f MB）".format(items.size, total))
+        for (it in items) {
+            ui.item(DateUtils.formatDateTime(this, it.time, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or
+                    DateUtils.FORMAT_NUMERIC_DATE),
+                RecordingStore.formatTime(it.durationMs) + "　%.1f MB".format(it.video.length() / 1048576f)) {
+                showRecordingActions(it)
             }
-            .setNegativeButton("關閉", null)
-            .show()
+        }
+        ui.show(
+            SheetUi.Btn("全部刪除", SheetUi.Kind.DANGER) {
+                confirmDelete("全部 ${items.size} 段錄影") { items.forEach { RecordingStore.delete(it) } }
+            },
+            SheetUi.Btn("關閉"),
+        )
     }
 
     private fun showRecordingActions(item: RecordingStore.Item) {
-        AlertDialog.Builder(this)
-            .setTitle(RecordingStore.formatTime(item.durationMs) + " 的錄影")
-            .setItems(arrayOf("播放（顯示辨識框）", "存到相簿（只有影片，沒有框）", "刪除")) { _, which ->
-                when (which) {
-                    0 -> startActivity(Intent(this, PlayerActivity::class.java)
-                        .putExtra(PlayerActivity.EXTRA_VIDEO, item.video.path))
-                    1 -> exportRecording(item)
-                    else -> confirmDelete("這段錄影") { RecordingStore.delete(item) }
-                }
-            }
-            .setNegativeButton("返回") { _, _ -> showRecordings() }
-            .show()
+        val ui = SheetUi(this)
+        ui.title(RecordingStore.formatTime(item.durationMs) + " 的錄影")
+        ui.item("播放", "顯示辨識框和時間軸") {
+            startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_VIDEO, item.video.path))
+        }
+        ui.item("存到相簿", "只有影片，沒有框") { exportRecording(item) }
+        ui.item("刪除") { confirmDelete("這段錄影") { RecordingStore.delete(item) } }
+        ui.show(SheetUi.Btn("返回") { showRecordings() })
     }
 
     private fun exportRecording(item: RecordingStore.Item) {
@@ -439,125 +423,109 @@ class MainActivity : AppCompatActivity() {
     // ---- 名單（人臉、寵物）----
 
     private fun showLists() {
-        AlertDialog.Builder(this)
-            .setTitle("名單")
-            .setItems(arrayOf("人臉名單", "寵物名單", "自訂物品（要偵測的東西）")) { _, which ->
-                when (which) {
-                    0 -> showFaceList()
-                    1 -> showPetList()
-                    else -> showCustomItems()
-                }
-            }
-            .show()
+        val ui = SheetUi(this)
+        ui.title("名單")
+        ui.item("人臉名單", "登記的家人朋友；其他人一律顯示「陌生人」") { showFaceList() }
+        ui.item("寵物名單", "登記的貓狗名字") { showPetList() }
+        ui.item("自訂物品", "要偵測的東西") { showCustomItems() }
+        ui.show(SheetUi.Btn("關閉"))
     }
 
     private fun showFaceList() {
         val e = requireEngine() ?: return
         val names = e.faceDb.names()
-        val items = if (names.isEmpty()) arrayOf("（尚未登記任何人）") else names.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("人臉名單（${names.size} 人）")
-            .setItems(items) { _, which ->
-                if (names.isNotEmpty()) confirmDelete("「${names[which]}」的臉部特徵") { e.faceDb.remove(names[which]) }
-            }
-            .setPositiveButton("新增") { _, _ -> showFaceEnrollDialog() }
-            .setNeutralButton("全部刪除") { _, _ ->
-                if (names.isNotEmpty()) confirmDelete("所有人的臉部特徵") { e.faceDb.clear() }
-            }
-            .setNegativeButton("關閉", null)
-            .show()
+        val ui = SheetUi(this)
+        ui.title("人臉名單（${names.size} 人）")
+        if (names.isEmpty()) ui.note("尚未登記任何人。")
+        else {
+            ui.note("點名字可以刪除。")
+            for (n in names) ui.item(n) { confirmDelete("「$n」的臉部特徵") { e.faceDb.remove(n) } }
+        }
+        val btns = mutableListOf<SheetUi.Btn>()
+        if (names.isNotEmpty()) btns += SheetUi.Btn("全部刪除", SheetUi.Kind.DANGER) {
+            confirmDelete("所有人的臉部特徵") { e.faceDb.clear() }
+        }
+        btns += SheetUi.Btn("關閉")
+        btns += SheetUi.Btn("新增", SheetUi.Kind.PRIMARY) { showFaceEnrollDialog() }
+        ui.show(*btns.toTypedArray())
     }
 
     private fun showPetList() {
         val e = requireEngine() ?: return
         val keys = e.petDb.names()
-        val items = if (keys.isEmpty()) arrayOf("（尚未登記任何寵物）")
-        else keys.map { "${Labels.NAMES[PetPipeline.species(it) ?: 0]}：${PetPipeline.petName(it)}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("寵物名單（${keys.size} 隻）")
-            .setItems(items) { _, which ->
-                if (keys.isNotEmpty()) confirmDelete("「${PetPipeline.petName(keys[which])}」") { e.petDb.remove(keys[which]) }
+        val ui = SheetUi(this)
+        ui.title("寵物名單（${keys.size} 隻）")
+        if (keys.isEmpty()) ui.note("尚未登記任何寵物。")
+        else {
+            ui.note("點名字可以刪除。")
+            for (k in keys) {
+                ui.item(PetPipeline.petName(k), Labels.NAMES[PetPipeline.species(k) ?: 0]) {
+                    confirmDelete("「${PetPipeline.petName(k)}」") { e.petDb.remove(k) }
+                }
             }
-            .setPositiveButton("新增") { _, _ -> showPetEnrollDialog() }
-            .setNeutralButton("全部刪除") { _, _ ->
-                if (keys.isNotEmpty()) confirmDelete("所有寵物") { e.petDb.clear() }
-            }
-            .setNegativeButton("關閉", null)
-            .show()
+        }
+        val btns = mutableListOf<SheetUi.Btn>()
+        if (keys.isNotEmpty()) btns += SheetUi.Btn("全部刪除", SheetUi.Kind.DANGER) {
+            confirmDelete("所有寵物") { e.petDb.clear() }
+        }
+        btns += SheetUi.Btn("關閉")
+        btns += SheetUi.Btn("新增", SheetUi.Kind.PRIMARY) { showPetEnrollDialog() }
+        ui.show(*btns.toTypedArray())
     }
 
     private fun confirmDelete(what: String, action: () -> Unit) {
-        AlertDialog.Builder(this)
-            .setTitle("刪除$what？")
-            .setMessage("刪除後無法復原。")
-            .setPositiveButton("刪除") { _, _ ->
-                action()
-                Toast.makeText(this, "已刪除", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        val ui = SheetUi(this)
+        ui.title("刪除$what？")
+        ui.note("刪除後無法復原。")
+        ui.show(
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("刪除", SheetUi.Kind.DANGER) { action(); toast("已刪除") },
+        )
     }
 
     private fun showFaceEnrollDialog() {
-        val nameInput = EditText(this).apply { hint = "名字"; inputType = InputType.TYPE_CLASS_TEXT }
-        val consent = CheckBox(this).apply {
-            text = "此人已同意登記臉部特徵。\n（只存特徵數字、不存照片；加密存在這支手機；可隨時刪除）"
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), 0)
-            addView(nameInput); addView(consent)
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("登記人臉")
-            .setMessage("讓要登記的人正對鏡頭，畫面中只能有他一張臉。可用「翻轉鏡頭」自己登記。")
-            .setView(box)
-            .setPositiveButton("開始登記") { _, _ ->
+        val ui = SheetUi(this)
+        ui.title("登記人臉")
+        ui.note("讓要登記的人正對鏡頭，畫面中只能有他一張臉。可用「翻轉鏡頭」自己登記。")
+        val nameInput = ui.input("名字")
+        val consent = ui.check("此人已同意登記臉部特徵", false)
+        ui.note("只存特徵數字、不存照片；加密存在這支手機；可隨時刪除。")
+        ui.show(
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("開始登記", SheetUi.Kind.PRIMARY, keepOpen = true) {
                 val name = nameInput.text.toString().trim()
-                engine?.pendingFaceEnroll = name
-                showEnrollStatus("登記「$name」：準備中…", false)
-            }
-            .setNegativeButton("取消", null)
-            .show()
-        val ok = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        ok.isEnabled = false
-        val update = { ok.isEnabled = consent.isChecked && nameInput.text.isNotBlank() }
-        consent.setOnCheckedChangeListener { _, _ -> update() }
-        nameInput.addTextChangedListener(afterChange(update))
+                when {
+                    name.isEmpty() -> toast("請輸入名字")
+                    !consent.isChecked -> toast("需要本人同意才能登記")
+                    else -> {
+                        ui.dismiss()
+                        engine?.pendingFaceEnroll = name
+                        showEnrollStatus("登記「$name」：準備中…", false)
+                    }
+                }
+            },
+        )
     }
 
     private fun showPetEnrollDialog() {
-        val nameInput = EditText(this).apply { hint = "寵物名字"; inputType = InputType.TYPE_CLASS_TEXT }
-        val group = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val cat = RadioButton(this).apply { text = "貓"; id = View.generateViewId(); isChecked = true }
-        val dog = RadioButton(this).apply { text = "狗"; id = View.generateViewId() }
-        group.addView(cat); group.addView(dog)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), 0)
-            addView(nameInput); addView(group)
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("登記寵物")
-            .setMessage("讓寵物出現在畫面中（只能有一隻同種的），慢慢從不同角度拍，會自動收集 8 張。")
-            .setView(box)
-            .setPositiveButton("開始登記") { _, _ ->
+        val ui = SheetUi(this)
+        ui.title("登記寵物")
+        ui.note("讓寵物出現在畫面中（只能有一隻同種的），慢慢從不同角度拍，會自動收集 8 張。")
+        val nameInput = ui.input("寵物名字")
+        val (_, dog) = ui.choice("貓", "狗")
+        ui.show(
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("開始登記", SheetUi.Kind.PRIMARY, keepOpen = true) {
                 val name = nameInput.text.toString().trim()
-                val cls = if (dog.isChecked) Labels.DOG else Labels.CAT
-                engine?.pendingPetEnroll = cls to name
-                showEnrollStatus("登記${Labels.NAMES[cls]}「$name」：準備中…", false)
-            }
-            .setNegativeButton("取消", null)
-            .show()
-        val ok = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        ok.isEnabled = false
-        nameInput.addTextChangedListener(afterChange { ok.isEnabled = nameInput.text.isNotBlank() })
-    }
-
-    private fun afterChange(f: () -> Unit) = object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        override fun afterTextChanged(s: Editable?) = f()
+                if (name.isEmpty()) toast("請輸入名字")
+                else {
+                    ui.dismiss()
+                    val cls = if (dog.isChecked) Labels.DOG else Labels.CAT
+                    engine?.pendingPetEnroll = cls to name
+                    showEnrollStatus("登記${Labels.NAMES[cls]}「$name」：準備中…", false)
+                }
+            },
+        )
     }
 
     // ---- 更新 ----
@@ -575,46 +543,43 @@ class MainActivity : AppCompatActivity() {
 
     private fun showUpdate(r: Updater.Release) {
         if (isFinishing) return
-        AlertDialog.Builder(this)
-            .setTitle("有新版本：${r.title}")
-            .setMessage(r.notes.ifBlank { "（沒有更新說明）" } + "\n\n大小 %.0f MB。設定和名單會保留。".format(r.size / 1e6))
-            .setPositiveButton("更新") { _, _ -> startUpdate(r) }
-            .setNeutralButton("略過這版") { _, _ -> updater.skipped = r.versionCode }
-            .setNegativeButton("稍後", null)
-            .show()
+        val ui = SheetUi(this)
+        ui.title("有新版本：${r.title}")
+        ui.info(r.notes.ifBlank { "（沒有更新說明）" })
+        ui.note("大小 %.0f MB。設定和名單會保留。".format(r.size / 1e6))
+        ui.show(
+            SheetUi.Btn("略過這版") { updater.skipped = r.versionCode },
+            SheetUi.Btn("稍後"),
+            SheetUi.Btn("更新", SheetUi.Kind.PRIMARY) { startUpdate(r) },
+        )
     }
 
     private fun startUpdate(r: Updater.Release) {
         if (updater.canInstall()) { downloadUpdate(r); return }
-        AlertDialog.Builder(this)
-            .setTitle("需要允許安裝")
-            .setMessage("第一次更新時，Android 需要你允許 VisionApp 安裝 App。\n" +
-                "按「前往設定」→ 打開「允許來自這個來源的應用程式」→ 返回，就會開始下載。")
-            .setPositiveButton("前往設定") { _, _ ->
+        val ui = SheetUi(this)
+        ui.title("需要允許安裝")
+        ui.info("第一次更新時，Android 需要你允許 VisionApp 安裝 App。")
+        ui.note("按「前往設定」→ 打開「允許來自這個來源的應用程式」→ 返回，就會開始下載。")
+        ui.show(
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("前往設定", SheetUi.Kind.PRIMARY) {
                 pendingUpdate = r
                 startActivity(updater.openInstallPermissionSettings())
-            }
-            .setNegativeButton("取消", null)
-            .show()
+            },
+        )
     }
 
     private fun downloadUpdate(r: Updater.Release) {
-        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            setPadding(dp(24), dp(16), dp(24), dp(8))
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("下載 ${r.title}…")
-            .setView(bar)
-            .setCancelable(false)
-            .show()
-        updater.download(r, progress = { bar.progress = it }) { file, err ->
-            dialog.dismiss()
-            if (file == null) {
-                Toast.makeText(this, "下載失敗：$err", Toast.LENGTH_LONG).show()
-            } else {
-                startActivity(updater.installIntent(file))
-            }
+        val ui = SheetUi(this)
+        ui.title("下載 ${r.title}…")
+        val bar = ui.progress()
+        val pct = TextView(this).apply { setTextColor(SheetUi.DIM); text = "0%" }
+        ui.body.addView(pct)
+        ui.show(cancelable = false)
+        updater.download(r, progress = { bar.progress = it; pct.text = "$it%" }) { file, err ->
+            ui.dismiss()
+            if (file == null) toast("下載失敗：$err", long = true)
+            else startActivity(updater.installIntent(file))
         }
     }
 
@@ -622,32 +587,35 @@ class MainActivity : AppCompatActivity() {
 
     private fun showCustomItems() {
         val names = CustomVocab.names
-        if (names.isEmpty()) {
-            Toast.makeText(this, "這個版本沒有自訂物品模型", Toast.LENGTH_LONG).show(); return
-        }
+        if (names.isEmpty()) { toast("這個版本沒有自訂物品模型", long = true); return }
         val checked = BooleanArray(names.size)
         CustomVocab.selected(this).forEach { checked[it] = true }
-        val labels = names.indices.map { "${names[it]}（${CustomVocab.prompts[it]}）" }.toTypedArray()
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("自訂物品：最多選 ${CustomVocab.MAX_SELECTED} 種")
-            .setMultiChoiceItems(labels, checked) { d, which, isChecked ->
-                checked[which] = isChecked
-                if (isChecked && checked.count { it } > CustomVocab.MAX_SELECTED) {
-                    checked[which] = false
-                    (d as AlertDialog).listView.setItemChecked(which, false)
-                    Toast.makeText(this, "最多 ${CustomVocab.MAX_SELECTED} 種", Toast.LENGTH_SHORT).show()
+        val ui = SheetUi(this)
+        ui.title("自訂物品")
+        val count = TextView(this).apply { setTextColor(SheetUi.DIM) }
+        val updateCount = { count.text = "已選 ${checked.count { it }} / 最多 ${CustomVocab.MAX_SELECTED} 種" }
+        updateCount()
+        ui.body.addView(count)
+        names.indices.forEach { i ->
+            ui.check("${names[i]}（${CustomVocab.prompts[i]}）", checked[i]) { cb, on ->
+                if (on && !checked[i] && checked.count { it } >= CustomVocab.MAX_SELECTED) {
+                    cb.isChecked = false
+                    toast("最多 ${CustomVocab.MAX_SELECTED} 種")
+                } else {
+                    checked[i] = on
+                    updateCount()
                 }
             }
-            .setPositiveButton("儲存") { _, _ ->
+        }
+        ui.show(
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) {
                 CustomVocab.setSelected(this, names.indices.filter { checked[it] })
                 engine?.customItemsChanged = true
                 val n = checked.count { it }
-                Toast.makeText(this, if (p7.customItems) "已儲存，偵測 $n 種" else "已儲存（自訂物品偵測目前關閉，可在設定打開）",
-                    Toast.LENGTH_LONG).show()
-            }
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.show()
+                toast(if (p7.customItems) "已儲存，偵測 $n 種" else "已儲存（自訂物品偵測目前關閉，可在設定打開）", long = true)
+            },
+        )
     }
 
     // ---- 找東西 ----
@@ -656,47 +624,43 @@ class MainActivity : AppCompatActivity() {
         val e = requireEngine() ?: return
         val seen = e.memory.all()
         val now = System.currentTimeMillis()
-        val items = if (seen.isEmpty()) arrayOf("（還沒有紀錄）")
-        else seen.map {
-            val ago = DateUtils.getRelativeTimeSpanString(it.time, now, DateUtils.MINUTE_IN_MILLIS)
-            val where = if (it.location.isNotEmpty()) " · ${it.location}" else ""
-            "${Labels.name(it.cls)} · $ago$where"
-        }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("找東西：最後看到的位置")
-            .setItems(items) { _, which -> if (seen.isNotEmpty()) showSighting(seen[which]) }
-            .setPositiveButton("開始找…") { _, _ -> chooseSearch() }
-            .setNeutralButton("清除紀錄") { _, _ ->
-                if (seen.isNotEmpty()) confirmDelete("所有找東西的紀錄") { e.memory.clear() }
-            }
-            .setNegativeButton("關閉", null)
-            .show()
+        val ui = SheetUi(this)
+        ui.title("找東西")
+        ui.section("最後看到的位置")
+        if (seen.isEmpty()) ui.note("還沒有紀錄。")
+        for (s in seen) {
+            val ago = DateUtils.getRelativeTimeSpanString(s.time, now, DateUtils.MINUTE_IN_MILLIS)
+            val where = if (s.location.isNotEmpty()) " · ${s.location}" else ""
+            ui.item(Labels.name(s.cls), "$ago$where") { showSighting(s) }
+        }
+        val btns = mutableListOf<SheetUi.Btn>()
+        if (seen.isNotEmpty()) btns += SheetUi.Btn("清除紀錄", SheetUi.Kind.DANGER) {
+            confirmDelete("所有找東西的紀錄") { e.memory.clear() }
+        }
+        btns += SheetUi.Btn("關閉")
+        btns += SheetUi.Btn("開始找…", SheetUi.Kind.PRIMARY) { chooseSearch() }
+        ui.show(*btns.toTypedArray())
     }
 
     private fun showSighting(s: ObjectMemory.Sighting) {
-        val image = ImageView(this).apply {
-            adjustViewBounds = true
-            setPadding(dp(16), dp(8), dp(16), 0)
-            if (s.thumb.exists()) setImageBitmap(BitmapFactory.decodeFile(s.thumb.path))
-        }
         val ago = DateUtils.getRelativeTimeSpanString(s.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
-        AlertDialog.Builder(this)
-            .setTitle("${Labels.name(s.cls)}：$ago" + if (s.location.isNotEmpty()) "，在${s.location}" else "")
-            .setView(image)
-            .setPositiveButton("開始找") { _, _ -> startSearch(s.cls) }
-            .setNegativeButton("關閉", null)
-            .show()
+        val ui = SheetUi(this)
+        ui.title("${Labels.name(s.cls)}：$ago" + if (s.location.isNotEmpty()) "，在${s.location}" else "")
+        ui.image(if (s.thumb.exists()) BitmapFactory.decodeFile(s.thumb.path) else null)
+        ui.show(
+            SheetUi.Btn("返回") { showFind() },
+            SheetUi.Btn("開始找", SheetUi.Kind.PRIMARY) { startSearch(s.cls) },
+        )
     }
 
     private fun chooseSearch() {
         // 自訂物品（目前有在偵測的）排在前面
         val custom = if (p7.customItems) CustomVocab.selected(this).map { CustomVocab.BASE + it } else emptyList()
-        val list = custom + ObjectMemory.FINDABLE
-        AlertDialog.Builder(this)
-            .setTitle("要找什麼？")
-            .setItems(list.map { Labels.name(it) }.toTypedArray()) { _, which -> startSearch(list[which]) }
-            .setNegativeButton("取消", null)
-            .show()
+        val ui = SheetUi(this)
+        ui.title("要找什麼？")
+        ui.note("看到時會發出提示。")
+        for (cls in custom + ObjectMemory.FINDABLE) ui.item(Labels.name(cls)) { startSearch(cls) }
+        ui.show(SheetUi.Btn("取消"))
     }
 
     private fun startSearch(cls: Int) {
@@ -804,7 +768,7 @@ class MainActivity : AppCompatActivity() {
         ui.toggle("開 App 時自動檢查更新", "最多每 3 小時一次，只連 GitHub", { updater.autoCheck }) { updater.autoCheck = it }
         ui.buttons(ui.button("檢查更新") { checkUpdateNow() })
 
-        ui.show("關閉" to SheetUi.Kind.NORMAL)
+        ui.show(SheetUi.Btn("關閉"))
     }
 
     private fun afterChangeText(save: (String) -> Unit) = object : TextWatcher {

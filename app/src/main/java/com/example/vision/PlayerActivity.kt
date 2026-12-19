@@ -10,7 +10,6 @@ import android.widget.FrameLayout
 import android.widget.MediaController
 import android.widget.TextView
 import android.widget.VideoView
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import kotlin.concurrent.thread
@@ -149,18 +148,18 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showTimeline() {
         val events = RecordingStore.timeline(frames)
-        if (events.isEmpty()) {
-            AlertDialog.Builder(this).setTitle("辨識記錄").setMessage("這段影片沒有辨識到東西")
-                .setPositiveButton("關閉", null).show()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("辨識記錄（點一下跳過去）")
-            .setItems(events.map { "${RecordingStore.formatTime(it.videoMs)}　${it.label}" }.toTypedArray()) { _, which ->
-                video.seekTo(maxOf(0L, events[which].videoMs - 1000).toInt())   // 早 1 秒，看得到出現的過程
-                video.start()
+        val ui = SheetUi(this)
+        ui.title("辨識記錄")
+        if (events.isEmpty()) ui.note("這段影片沒有辨識到東西。")
+        else {
+            ui.note("點一下跳到那個時間。")
+            for (e in events) {
+                ui.item("${RecordingStore.formatTime(e.videoMs)}　${e.label}") {
+                    video.seekTo(maxOf(0L, e.videoMs - 1000).toInt())   // 早 1 秒，看得到出現的過程
+                    video.start()
+                }
             }
-            .setNegativeButton("關閉", null)
-            .show()
+        }
+        ui.show(SheetUi.Btn("關閉"))
     }
 }

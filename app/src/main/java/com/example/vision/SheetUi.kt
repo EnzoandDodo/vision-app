@@ -14,8 +14,14 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.graphics.Bitmap
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
@@ -40,6 +46,15 @@ class SheetUi(private val context: Context) {
     }
 
     enum class Kind { NORMAL, PRIMARY, DANGER }
+
+    /** 底部按鈕。keepOpen：按了不自動關閉（例如要先檢查輸入） */
+    class Btn(val label: String, val kind: Kind = Kind.NORMAL, val keepOpen: Boolean = false, val onClick: () -> Unit = {})
+
+    /** 顯示後的對話框（項目被點時用來關閉） */
+    var dialog: Dialog? = null
+        private set
+
+    fun dismiss() { dialog?.dismiss() }
 
     private val density = context.resources.displayMetrics.density
     fun dp(v: Int) = (v * density).toInt()
@@ -163,20 +178,120 @@ class SheetUi(private val context: Context) {
         body.addView(row)
     }
 
-    /** 從底部彈出，最高佔螢幕 88%，底部固定一排按鈕 */
-    fun show(vararg bottom: Pair<String, Kind>, onBottom: (Int) -> Unit = {}): Dialog {
-        val dialog = Dialog(context)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+    /** 清單項目：點了先關閉這個對話框再執行 */
+    fun item(label: CharSequence, sub: String? = null, onClick: (() -> Unit)? = null) {
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(13), dp(4), dp(13))
+            addView(text(label, 16f, TEXT))
+            if (sub != null) addView(text(sub, 12f, DIM).apply { setPadding(0, dp(2), 0, 0) })
+            if (onClick != null) {
+                isClickable = true
+                background = android.graphics.drawable.StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(FIELD))
+                }
+                setOnClickListener { dismiss(); onClick() }
+            }
+        }
+        body.addView(col)
+        body.addView(separator())
+    }
+
+    /** 勾選框（同意登記、選自訂物品） */
+    fun check(label: String, checked: Boolean, onChange: (CheckBox, Boolean) -> Unit = { _, _ -> }): CheckBox {
+        val cb = CheckBox(context).apply {
+            text = label
+            isChecked = checked
+            setTextColor(TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            buttonTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, DIM))
+            setPadding(dp(6), dp(8), 0, dp(8))
+            setOnCheckedChangeListener { v, c -> onChange(v as CheckBox, c) }
+        }
+        body.addView(cb)
+        return cb
+    }
+
+    /** 單選（例如 貓／狗），回傳 RadioButton 清單 */
+    fun choice(vararg options: String, selected: Int = 0): List<RadioButton> {
+        val group = RadioGroup(context).apply { orientation = RadioGroup.HORIZONTAL; setPadding(0, dp(6), 0, dp(6)) }
+        val list = options.mapIndexed { i, o ->
+            RadioButton(context).apply {
+                id = View.generateViewId()
+                text = o
+                setTextColor(TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                buttonTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, DIM))
+                setPadding(dp(4), 0, dp(20), 0)
+            }.also { group.addView(it) }
+        }
+        list[selected].isChecked = true
+        body.addView(group)
+        return list
+    }
+
+    /** 文字輸入框 */
+    fun input(hint: String, value: String = ""): EditText = EditText(context).apply {
+        setText(value)
+        this.hint = hint
+        setTextColor(TEXT)
+        setHintTextColor(DIM)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        inputType = InputType.TYPE_CLASS_TEXT
+        background = rounded(FIELD, 8, LINE)
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+    }.also {
+        body.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(4); bottomMargin = dp(4) })
+    }
+
+    fun image(bmp: Bitmap?) {
+        if (bmp == null) { note("（沒有照片）"); return }
+        body.addView(ImageView(context).apply {
+            adjustViewBounds = true
+            setImageBitmap(bmp)
+            clipToOutline = true
+            background = rounded(CARD, 8)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(6); bottomMargin = dp(6) })
+    }
+
+    fun progress(): ProgressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+        max = 100
+        progressTintList = ColorStateList.valueOf(ACCENT)
+    }.also {
+        body.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(8); bottomMargin = dp(8) })
+    }
+
+    /** 捲動區：內容少時剛好包住，多時最高到螢幕 88% */
+    private inner class MaxHeightScroll(private val maxPx: Int) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxPx, MeasureSpec.AT_MOST))
+        }
+    }
+
+    /** 從底部彈出（高度依內容，最高佔螢幕 88%），底部固定一排按鈕 */
+    fun show(vararg bottom: Btn, cancelable: Boolean = true, onDismiss: (() -> Unit)? = null): Dialog {
+        val d = Dialog(context)
+        dialog = d
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        d.setCancelable(cancelable)
+        onDismiss?.let { f -> d.setOnDismissListener { f() } }
+        val dm = context.resources.displayMetrics
         val bar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             setPadding(dp(16), dp(8), dp(16), dp(16))
         }
-        bottom.forEachIndexed { i, (label, kind) ->
-            bar.addView(button(label, kind) { dialog.dismiss(); onBottom(i) },
+        bottom.forEachIndexed { i, b ->
+            bar.addView(button(b.label, b.kind) { if (!b.keepOpen) d.dismiss(); b.onClick() },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { if (i > 0) marginStart = dp(8) })
         }
+        val barHeight = dp(70)
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -184,19 +299,18 @@ class SheetUi(private val context: Context) {
                 val r = dp(16).toFloat()
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-            addView(ScrollView(context).apply { addView(body) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(bar)
+            addView(MaxHeightScroll((dm.heightPixels * 0.88f).toInt() - barHeight).apply { addView(body) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (bottom.isNotEmpty()) addView(bar)
         }
-        dialog.setContentView(root)
-        dialog.window?.apply {
+        d.setContentView(root)
+        d.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.BOTTOM)
-            val dm = context.resources.displayMetrics
-            setLayout(minOf(dm.widthPixels, dp(640)), (dm.heightPixels * 0.88f).toInt())
+            setLayout(minOf(dm.widthPixels, dp(640)), ViewGroup.LayoutParams.WRAP_CONTENT)
             setDimAmount(0.5f)
         }
-        dialog.show()
-        return dialog
+        d.show()
+        return d
     }
 }
