@@ -113,6 +113,8 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
         private set
     /** 縮放改變時通知畫面（主執行緒） */
     var onZoomChanged: ((Float) -> Unit)? = null
+    /** 前後鏡頭切換時通知畫面（主執行緒；畫面要改框的左右翻轉） */
+    var onCameraChanged: (() -> Unit)? = null
 
     /** 相機相關的訊息（拍照、錄影結果）要給畫面顯示 */
     private fun toast(msg: String) = main.post { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
@@ -179,6 +181,7 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
         zoomRatio = 1f
         bindCamera()
         onZoomChanged?.invoke(zoomRatio)
+        onCameraChanged?.invoke()
     }
 
     /** 這個鏡頭能縮放的範圍（相機還沒準備好時是 1..1） */
@@ -240,6 +243,33 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
         main.post { startRecording()?.let { toast(it) } }
         return "開始錄影"
     }
+
+    override fun gestureZoomBy(direction: Int): String {
+        val r = zoomRange
+        val steps = listOf(1f, 1.5f, 2f, 3f, 4f, 6f, 8f, 10f).filter { it >= r.start - 0.01f && it <= r.endInclusive + 0.01f }
+        val cur = zoomRatio
+        val next = if (direction > 0) steps.firstOrNull { it > cur + 0.05f } else steps.lastOrNull { it < cur - 0.05f }
+        if (next == null) return if (direction > 0) "已經放到最大" else "已經是最小"
+        main.post { setZoom(next) }
+        return (if (direction > 0) "放大到 " else "縮小到 ") + fmtZoom(next) + " 倍"
+    }
+
+    override fun gestureZoomTo(ratio: Float): Float {
+        val r = zoomRange
+        val z = ratio.coerceIn(r.start, r.endInclusive)
+        main.post { setZoom(z) }
+        return z
+    }
+
+    override fun currentZoom(): Float = zoomRatio
+
+    override fun gestureFlip(): String {
+        if (isRecording) return "錄影中不能切換鏡頭"
+        main.post { flipCamera() }
+        return if (useFrontCamera) "切換到後鏡頭" else "切換到前鏡頭"
+    }
+
+    private fun fmtZoom(z: Float) = if (z % 1f == 0f) z.toInt().toString() else "%.1f".format(z)
 
     override fun gestureZoom(): String {
         val max = zoomRange.endInclusive

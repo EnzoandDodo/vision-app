@@ -52,6 +52,14 @@ class VisionEngine(private val context: Context) : Closeable {
         fun gestureRecord(): String
         /** 縮放 1× → 2× → 4× → 1×，回傳要顯示的文字 */
         fun gestureZoom(): String
+        /** 放大（+1）或縮小（-1）一段 */
+        fun gestureZoomBy(direction: Int): String
+        /** 縮放到指定倍數（🤏 連續縮放），回傳實際倍數 */
+        fun gestureZoomTo(ratio: Float): Float
+        /** 目前縮放倍數 */
+        fun currentZoom(): Float
+        /** 切換前後鏡頭 */
+        fun gestureFlip(): String
     }
 
     @Volatile var cameraActions: CameraActions? = null
@@ -86,6 +94,11 @@ class VisionEngine(private val context: Context) : Closeable {
     private var gesture: GestureControl? = null
     private var gestureError: String? = null
     private var lastGestureShown: String? = null
+    private val gestureMap = GestureMap(context)
+    private var handSeenAt = 0L
+    private var pinchAllowed = false
+    private var pinchZoom0 = 1f
+    private var pinchShown = 0f
     private var frameNo = 0L
     private var frameBitmap: Bitmap? = null
 
@@ -361,7 +374,13 @@ class VisionEngine(private val context: Context) : Closeable {
         allObjects: List<TrackedObject>, petNames: Map<Int, String>,
     ) {
         if (!p7.gestures || gestureError != null) return
-        val every = if (objects.any { it.cls == Labels.PERSON }) 2 else 6
+        val now = SystemClock.elapsedRealtime()
+        // 畫面上有手時每幀都跑（揮手、捏合縮放才跟得上）；有人時每 2 幀；沒人時每 6 幀（手很靠近鏡頭時可能認不出人）
+        val every = when {
+            now - handSeenAt < 1500 -> 1
+            objects.any { it.cls == Labels.PERSON } -> 2
+            else -> 6
+        }
         if (frameNo % every != 0L) return
         val g = gesture ?: try {
             GestureControl(context).also { gesture = it }
@@ -370,6 +389,7 @@ class VisionEngine(private val context: Context) : Closeable {
             gestureError = e.message ?: e.javaClass.simpleName
             return
         }
+        g.swapHands = p7.gestureSwapHands
         val res = try {
             g.process(bitmap, rotation)
         } catch (e: Throwable) {
@@ -378,53 +398,78 @@ class VisionEngine(private val context: Context) : Closeable {
             return
         }
         sumGesture += res.ms; nGesture++
+        if (res.handVisible) handSeenAt = now
         if (res.current != lastGestureShown) {
             lastGestureShown = res.current
-            res.current?.let { listener?.onGesture(GestureControl.LABELS[it] ?: it) }
+            res.current?.let { listener?.onGesture(it) }
         }
-        val fired = res.triggered ?: return
         val family = faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }
-        if (p7.gestureFamilyOnly && family.isEmpty()) {
+        val blocked = p7.gestureFamilyOnly && family.isEmpty()
+
+        // 🤏 捏合連續縮放
+        res.pinchScale?.let { sc ->
+            if (!p7.gesturePinchZoom) return
+            if (res.pinchStarted) {
+                pinchAllowed = !blocked
+                if (blocked) { listener?.onGesture("手勢只接受登記的家人（設定可改）"); return }
+                pinchZoom0 = cameraActions?.currentZoom() ?: 1f
+                pinchShown = 0f
+            }
+            if (!pinchAllowed || sc.isNaN()) return
+            // 兩指距離變 2 倍 → 放大約 2.8 倍（比較不用張很開）
+            val z = cameraActions?.gestureZoomTo(pinchZoom0 * Math.pow(sc.toDouble(), 1.5).toFloat()) ?: return
+            if (kotlin.math.abs(z - pinchShown) >= 0.1f) {
+                pinchShown = z
+                listener?.onGesture("${GestureControl.PINCH_LABEL} %.1f×".format(z))
+            }
+            return
+        }
+
+        val fired = res.triggered ?: return
+        val name = "${GestureControl.handLabel(res.hand)} ${GestureControl.LABELS[fired] ?: fired}"
+        if (blocked) {
             listener?.onGesture("手勢只接受登記的家人（設定可改）")
             return
         }
         if (p7.gestureBroadcast) {
             context.sendBroadcast(
-                Intent(ACTION_GESTURE).putExtra("gesture", fired).putExtra("person", family.firstOrNull() ?: "")
+                Intent(ACTION_GESTURE).putExtra("gesture", fired)
+                    .putExtra("hand", if (res.hand == 'L') "left" else "right")
+                    .putExtra("person", family.firstOrNull() ?: "")
             )
         }
-        val reply = gestureAction(fired, faces, allObjects, petNames, bitmap, rotation) ?: return
-        listener?.onGesture("${GestureControl.LABELS[fired]}：$reply")
+        val action = gestureMap.get(fired, res.hand)
+        val reply = gestureAction(action, faces, allObjects, petNames, bitmap, rotation, family.firstOrNull())
+            ?: return
+        listener?.onGesture("$name：$reply")
     }
 
-    /** 手勢對應的動作；回傳要顯示的說明（null = 這個手勢只送給機器人，App 不做事） */
     private fun gestureAction(
-        name: String, faces: List<FaceLabel>, objects: List<TrackedObject>, petNames: Map<Int, String>,
-        bitmap: Bitmap, rotation: Int,
-    ): String? = when (name) {
-        "Thumb_Up" -> describeScene(faces, objects, petNames).also { speaker.say(it) }
-        "Open_Palm" -> if (alerts.paused) {
+        action: GestureAction, faces: List<FaceLabel>, objects: List<TrackedObject>, petNames: Map<Int, String>,
+        bitmap: Bitmap, rotation: Int, person: String?,
+    ): String? = when (action) {
+        GestureAction.NONE -> null
+        GestureAction.DESCRIBE -> describeScene(faces, objects, petNames).also { speaker.say(it) }
+        GestureAction.PAUSE_ALERTS -> if (alerts.paused) {
             alerts.pausedUntil = 0L
             "警報恢復".also { speaker.say(it) }
         } else {
             alerts.pausedUntil = SystemClock.elapsedRealtime() + PAUSE_MS
-            "警報暫停十分鐘（再比一次手掌恢復）".also { speaker.say("警報暫停十分鐘") }
+            "警報暫停十分鐘（再比一次恢復）".also { speaker.say("警報暫停十分鐘") }
         }
-        "Victory" -> if (cameraActions?.gesturePhoto() == true) {
+        GestureAction.PHOTO -> if (cameraActions?.gesturePhoto() == true) {
             "拍照".also { speaker.say("拍照") }   // 高解析度照片，存好後另外顯示
         } else {
             // 背景中或手機不支援同時拍照：存辨識用的畫面（解析度較低）
             (if (alerts.savePhoto(bitmap, rotation, "photo")) "已拍照，存在相簿 Pictures/VisionApp"
             else "拍照失敗").also { speaker.say(it.substringBefore('，')) }
         }
-        "ILoveYou" -> (cameraActions?.gestureRecord() ?: "無法錄影").also { speaker.say(it) }
-        "Thumb_Down" -> (cameraActions?.gestureZoom() ?: "無法縮放").also { speaker.say(it) }
-        "Closed_Fist" -> {
+        GestureAction.STOP -> {
             speaker.stop()
             searchCls = null
             "停止語音、取消找東西"
         }
-        "Pointing_Up" -> {
+        GestureAction.RECENT -> {
             val now = System.currentTimeMillis()
             val list = memory.all().take(3)
             (if (list.isEmpty()) "還沒有找東西的紀錄"
@@ -434,7 +479,36 @@ class VisionEngine(private val context: Context) : Closeable {
                 Labels.name(s.cls) + ago + (if (s.location.isNotEmpty()) "在${s.location}" else "") + "看到"
             }).also { speaker.say(it) }
         }
-        else -> null
+        GestureAction.RECORD -> (cameraActions?.gestureRecord() ?: "無法錄影").also { speaker.say(it) }
+        GestureAction.ZOOM_STEP -> (cameraActions?.gestureZoom() ?: "無法縮放").also { speaker.say(it) }
+        GestureAction.ZOOM_IN -> (cameraActions?.gestureZoomBy(1) ?: "無法縮放").also { speaker.say(it) }
+        GestureAction.ZOOM_OUT -> (cameraActions?.gestureZoomBy(-1) ?: "無法縮放").also { speaker.say(it) }
+        GestureAction.ZOOM_RESET -> {
+            cameraActions?.gestureZoomTo(1f)
+            "回到 1 倍".also { speaker.say(it) }
+        }
+        GestureAction.FLIP -> (cameraActions?.gestureFlip() ?: "無法切換鏡頭").also { speaker.say(it) }
+        GestureAction.TIME -> {
+            val c = java.util.Calendar.getInstance()
+            "現在 ${c.get(java.util.Calendar.HOUR_OF_DAY)} 點 ${c.get(java.util.Calendar.MINUTE)} 分".also { speaker.say(it) }
+        }
+        GestureAction.BATTERY -> {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+            val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            ("電量百分之 $pct" + if (bm.isCharging) "，充電中" else "").also { speaker.say(it) }
+        }
+        GestureAction.CALL_FAMILY -> {
+            notifier.alert("🤙 ${person ?: "有人"}比了打電話的手勢，可能需要幫忙")
+            (if (more.pushEnabled) "已通知家人" else "已發出通知（推播沒開，只有這支手機）").also { speaker.say("已通知家人") }
+        }
+        GestureAction.VOICE_TOGGLE -> if (voice.enabled) {
+            speaker.say("語音播報關閉")
+            voice.enabled = false
+            "語音播報關閉"
+        } else {
+            voice.enabled = true
+            "語音播報開啟".also { speaker.say(it) }
+        }
     }
 
     /** 「我看到：爸爸、咪咪、剪刀」 */

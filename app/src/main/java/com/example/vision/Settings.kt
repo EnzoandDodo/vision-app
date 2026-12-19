@@ -122,6 +122,16 @@ class P7Settings(context: Context) {
         get() = prefs.getBoolean("gesture_family_only", true)
         set(v) = prefs.edit().putBoolean("gesture_family_only", v).apply()
 
+    /** 🤏 捏合連續縮放 */
+    var gesturePinchZoom: Boolean
+        get() = prefs.getBoolean("gesture_pinch_zoom", true)
+        set(v) = prefs.edit().putBoolean("gesture_pinch_zoom", v).apply()
+
+    /** 左右手對調（手在鏡頭後面、背對鏡頭比手勢時打開） */
+    var gestureSwapHands: Boolean
+        get() = prefs.getBoolean("gesture_swap_hands", false)
+        set(v) = prefs.edit().putBoolean("gesture_swap_hands", v).apply()
+
     /** 把手勢用廣播送給機器人程式（預設關：其他 App 也收得到，內容含家人名字） */
     var gestureBroadcast: Boolean
         get() = prefs.getBoolean("gesture_broadcast", false)

@@ -119,6 +119,7 @@ class MainActivity : AppCompatActivity() {
             s.engine.listener = uiListener
             s.onRecordingChanged = { runOnUiThread { updateRecordingUi() } }
             s.onZoomChanged = { runOnUiThread { updateZoomLabel(it) } }
+            s.onCameraChanged = { runOnUiThread { overlay.mirror = s.useFrontCamera } }
             updateZoomLabel(s.zoomRatio)
             s.attachPreview(previewView.surfaceProvider)
             updateRecordingUi()
@@ -199,6 +200,7 @@ class MainActivity : AppCompatActivity() {
         service?.let {
             it.onRecordingChanged = null
             it.onZoomChanged = null
+            it.onCameraChanged = null
             it.engine.listener = null
             it.detachPreview()
         }
@@ -281,6 +283,53 @@ class MainActivity : AppCompatActivity() {
             zoomLabel.text = "%.1f×".format(ratio)
             zoomLabel.visibility = View.VISIBLE
         }
+    }
+
+    // ---- 手勢動作設定 ----
+
+    private fun showGestureMap() {
+        val map = GestureMap(this)
+        val gestures = GestureControl.LABELS.keys.toList()
+        val items = gestures.map { g ->
+            val r = map.get(g, 'R'); val l = map.get(g, 'L')
+            GestureControl.LABELS[g] + "\n　" + (if (r == l) "左右手：${r.label}" else "右手：${r.label}\n　左手：${l.label}")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("手勢動作（點一下修改）")
+            .setItems(items.toTypedArray()) { _, which -> chooseGestureHand(gestures[which]) }
+            .setNeutralButton("恢復預設") { _, _ ->
+                map.reset()
+                Toast.makeText(this, "已恢復預設", Toast.LENGTH_SHORT).show()
+                showGestureMap()
+            }
+            .setNegativeButton("關閉", null)
+            .show()
+    }
+
+    private fun chooseGestureHand(gesture: String) {
+        AlertDialog.Builder(this)
+            .setTitle(GestureControl.LABELS[gesture])
+            .setItems(arrayOf("右手", "左手", "左右手一起設")) { _, which ->
+                chooseGestureAction(gesture, when (which) { 0 -> "R"; 1 -> "L"; else -> "RL" })
+            }
+            .setNegativeButton("返回") { _, _ -> showGestureMap() }
+            .show()
+    }
+
+    private fun chooseGestureAction(gesture: String, hands: String) {
+        val map = GestureMap(this)
+        val actions = GestureAction.values()
+        val current = actions.indexOf(map.get(gesture, hands[0]))
+        val handText = when (hands) { "R" -> "右手"; "L" -> "左手"; else -> "左右手" }
+        AlertDialog.Builder(this)
+            .setTitle("$handText ${GestureControl.LABELS[gesture]}")
+            .setSingleChoiceItems(actions.map { it.label }.toTypedArray(), current) { d, which ->
+                for (h in hands) map.set(gesture, h, actions[which])
+                d.dismiss()
+                showGestureMap()
+            }
+            .setNegativeButton("返回") { _, _ -> showGestureMap() }
+            .show()
     }
 
     // ---- 錄影 ----
@@ -755,16 +804,18 @@ class MainActivity : AppCompatActivity() {
         toggle("只接受登記家人的手勢（建議打開，避免陌生人用手勢暫停警報）",
             { p7.gestureFamilyOnly }) { p7.gestureFamilyOnly = it }
         toggle("把手勢用廣播送給機器人程式", { p7.gestureBroadcast }) { p7.gestureBroadcast = it }
-        note("手勢要比住約半秒：\n" +
-            "👍 讚：唸出畫面上看到什麼\n" +
-            "✋ 手掌：暫停警報 10 分鐘（再比一次恢復）\n" +
-            "✌️ 勝利：拍照存到相簿（高解析度）\n" +
-            "✊ 握拳：停止語音、取消找東西\n" +
-            "☝️ 食指朝上：唸出最近看到的 3 樣東西在哪裡\n" +
-            "🤟 我愛你：開始錄影／停止錄影\n" +
-            "👎 倒讚：縮放 1× → 2× → 4× → 1×\n" +
-            "（螢幕上也可以兩指捏合縮放、點兩下回到 1×）\n" +
-            "廣播：com.example.vision.GESTURE（gesture＝手勢名稱、person＝家人名字）。" +
+        toggle("🤏 捏合連續縮放（拇指和食指張開、其他三指收起，比住半秒後張開＝放大、靠近＝縮小）",
+            { p7.gesturePinchZoom }) { p7.gesturePinchZoom = it }
+        toggle("左右手對調（手在鏡頭後面、背對鏡頭比手勢時打開）",
+            { p7.gestureSwapHands }) { p7.gestureSwapHands = it }
+        box.addView(Button(this).apply {
+            text = "設定手勢動作（左右手可以不同）"
+            setOnClickListener { showGestureMap() }
+        })
+        note("靜態手勢要比住約半秒、手不要動；揮手要整隻手快速揮過畫面約三分之一。\n" +
+            "1、2、5 根手指就是 ☝️、✌️、✋。左右手是以面對鏡頭的人為準。\n" +
+            "螢幕上也可以兩指捏合縮放、點兩下回到 1×。\n" +
+            "廣播：com.example.vision.GESTURE（gesture＝手勢名稱、hand＝left/right、person＝家人名字）。" +
             "其他 App 也收得到，所以預設關閉。")
 
         section("位置（找東西用）")
