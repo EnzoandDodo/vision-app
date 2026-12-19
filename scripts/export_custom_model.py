@@ -10,6 +10,12 @@ App 從詞彙表挑最多 16 種，把它們的特徵填進輸入 2 就能換偵
   custom_yoloe_320.tflite   FP16 權重
   custom_vocab.txt          詞彙表（中文|英文）
   custom_vocab.bin          每個詞 512 個 float32（little-endian），已正規化
+
+GPU 相容：
+  - 類別分數用 batch=1 的 matmul（[1,16,512]x[1,512,HW]），不用 einsum
+  - 不開 onnx2tf 的 enable_batchmatmul_unfold（它會把注意力層的 4 個 head 拆開、放到 batch 維度，手機 GPU 不收）
+  - 平常直接用 scripts/pinned/custom_yoloe_320.tflite（SHA-256 檢查），雲端不同 CPU 轉出的結構可能不同；
+    但每次都會和 PyTorch 比對結果，並檢查沒有 batch≠1 的運算
 """
 import hashlib
 import shutil
@@ -21,9 +27,13 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from tflite_check import batch_problems
+
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT.parent / "app" / "src" / "main" / "assets"
 K = 16
+PINNED = ROOT / "pinned" / "custom_yoloe_320.tflite"
+PINNED_SHA = "16fdae2673bd2b85a69f1a6c5beec857fac6c847c0cd28963679c4d720b15065"
 IMGSZ = 320
 WEIGHTS = {
     "yoloe-11s-seg.pt": ("https://github.com/ultralytics/assets/releases/download/v8.3.0/yoloe-11s-seg.pt",
@@ -107,7 +117,8 @@ def main():
     head.shape = None
     # 類別特徵已經正規化，模型裡就不再做（onnx2tf 不支援那個 ReduceL2）
     BNContrastiveHead.forward = (
-        lambda self, x, w: torch.einsum("bchw,bkc->bkhw", self.norm(x), w) * self.logit_scale.exp() + self.bias)
+        lambda self, x, w: (torch.matmul(w, self.norm(x).flatten(2)).view(x.shape[0], w.shape[1], x.shape[2], x.shape[3])
+                            * self.logit_scale.exp() + self.bias))
 
     class TwoInput(torch.nn.Module):
         def __init__(self, n):
@@ -130,21 +141,26 @@ def main():
     with torch.no_grad():
         ref = model(img, cls).numpy()
 
-    onnx_file = ROOT / "custom_yoloe.onnx"
-    torch.onnx.export(model, (img, cls), str(onnx_file), input_names=["images", "cls_pe"],
-                      output_names=["output0"], opset_version=19, dynamo=False)
-    onnx.save(onnxslim.slim(onnx.load(str(onnx_file))), str(onnx_file))
+    if PINNED.exists() and hashlib.sha256(PINNED.read_bytes()).hexdigest() == PINNED_SHA:
+        print("使用已驗證的固定模型", PINNED.name)
+        tflite = PINNED
+    else:
+        print("::warning::找不到固定的自訂物品模型或 SHA 不符，改成重新轉換")
+        onnx_file = ROOT / "custom_yoloe.onnx"
+        torch.onnx.export(model, (img, cls), str(onnx_file), input_names=["images", "cls_pe"],
+                          output_names=["output0"], opset_version=19, dynamo=False)
+        onnx.save(onnxslim.slim(onnx.load(str(onnx_file))), str(onnx_file))
 
-    import onnx.helper
-    if not hasattr(onnx.helper, "float32_to_bfloat16"):   # onnx_graphsurgeon 需要
-        onnx.helper.float32_to_bfloat16 = lambda f: struct.unpack("=I", struct.pack("=f", f))[0] >> 16
-    import onnx2tf
-    out_dir = ROOT / "custom_yoloe_tf"
-    shutil.rmtree(out_dir, ignore_errors=True)
-    onnx2tf.convert(input_onnx_file_path=str(onnx_file), output_folder_path=str(out_dir), not_use_onnxsim=True,
-                    verbosity="error", enable_batchmatmul_unfold=True, output_signaturedefs=True,
-                    keep_shape_absolutely_input_names=["cls_pe"])
-    tflite = out_dir / "custom_yoloe_float16.tflite"
+        import onnx.helper
+        if not hasattr(onnx.helper, "float32_to_bfloat16"):   # onnx_graphsurgeon 需要
+            onnx.helper.float32_to_bfloat16 = lambda f: struct.unpack("=I", struct.pack("=f", f))[0] >> 16
+        import onnx2tf
+        out_dir = ROOT / "custom_yoloe_tf"
+        shutil.rmtree(out_dir, ignore_errors=True)
+        onnx2tf.convert(input_onnx_file_path=str(onnx_file), output_folder_path=str(out_dir), not_use_onnxsim=True,
+                        verbosity="error", output_signaturedefs=True,
+                        keep_shape_absolutely_input_names=["cls_pe"])
+        tflite = out_dir / "custom_yoloe_float16.tflite"
 
     # ---- 3. 驗證：TFLite 和 PyTorch 結果要一致 ----
     from ai_edge_litert.interpreter import Interpreter
@@ -163,6 +179,9 @@ def main():
     print(f"驗證：框最大差 {box_diff:.2f} px，分數最大差 {cls_diff:.5f}")
     if box_diff > 4 or cls_diff > 0.01:
         raise SystemExit("TFLite 和 PyTorch 結果不一致，停止")
+    bad = batch_problems(tflite)
+    if bad:
+        raise SystemExit(f"自訂物品模型有 batch≠1 的運算，手機 GPU 無法載入：{bad[:3]}")
 
     # ---- 4. 放進 App ----
     ASSETS.mkdir(parents=True, exist_ok=True)

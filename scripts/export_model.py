@@ -16,6 +16,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from tflite_check import batch_problems
+
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT.parent / "app" / "src" / "main" / "assets"
 PINNED = ROOT / "pinned"
@@ -34,22 +36,6 @@ MODELS = {
 
 def sha256(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
-
-
-def batch_problems(p: Path) -> list:
-    """回傳運算結果第一維不是 1 的地方（權重的 DEQUANTIZE 不算）。手機 GPU 只接受 batch=1。"""
-    from ai_edge_litert.interpreter import Interpreter
-    it = Interpreter(str(p))
-    shapes = {d["index"]: [int(x) for x in d["shape"]] for d in it.get_tensor_details()}
-    bad = []
-    for op in it._get_ops_details():
-        if op["op_name"] == "DEQUANTIZE":
-            continue
-        for i in op["outputs"]:
-            s = shapes[i]
-            if len(s) >= 2 and s[0] != 1:
-                bad.append((op["op_name"], s))
-    return bad
 
 
 ASSETS.mkdir(parents=True, exist_ok=True)

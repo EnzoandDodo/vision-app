@@ -18,7 +18,7 @@ import kotlin.math.min
  * - 偵測哪些東西由第二個輸入（每種物品的文字特徵）決定，最多 16 種，可以隨時換
  * - 比 YOLO11n 慢約 3 倍，所以 VisionEngine 每隔幾幀才跑一次
  *
- * 防當機：第一次用 GPU 前先記號；如果 GPU 驅動讓 App 閃退，下次改用 CPU。
+ * 防當機：第一次用 GPU 前先記號；如果 GPU 驅動讓 App 閃退，下次改用 CPU（App 更新後會重新試 GPU）。
  */
 class CustomDetector(context: Context, gpu: GpuDelegateFactory.Options.GpuBackend?) : Closeable {
 
@@ -34,6 +34,7 @@ class CustomDetector(context: Context, gpu: GpuDelegateFactory.Options.GpuBacken
         private const val PREFS = "custom_model"
         private const val KEY_PENDING = "gpu_pending"
         private const val KEY_BAD = "gpu_bad"
+        private const val KEY_VERSION = "app_version"
     }
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -55,6 +56,10 @@ class CustomDetector(context: Context, gpu: GpuDelegateFactory.Options.GpuBacken
 
     init {
         val model = loadModelAsset(context, MODEL)
+        // App 更新（模型可能換了）→ 之前「GPU 不能用」的記錄作廢，重新試一次
+        if (prefs.getLong(KEY_VERSION, -1L) != BuildConfig.VERSION_CODE.toLong()) {
+            prefs.edit().clear().putLong(KEY_VERSION, BuildConfig.VERSION_CODE.toLong()).commit()
+        }
         // 上次用 GPU 時閃退 → 之後只用 CPU
         if (prefs.getBoolean(KEY_PENDING, false)) {
             prefs.edit().putBoolean(KEY_BAD, true).putBoolean(KEY_PENDING, false).commit()
@@ -67,7 +72,7 @@ class CustomDetector(context: Context, gpu: GpuDelegateFactory.Options.GpuBacken
                     .setForceBackend(gpu)
                     .setPrecisionLossAllowed(true)
                     .setInferencePreference(GpuDelegateFactory.Options.INFERENCE_PREFERENCE_SUSTAINED_SPEED)
-                    .setSerializationParams(context.codeCacheDir.absolutePath, "yoloe_320_${gpu.name}_v1")
+                    .setSerializationParams(context.codeCacheDir.absolutePath, "yoloe_320_${gpu.name}_v2")
             )
             try {
                 interp = Interpreter(model, Interpreter.Options().addDelegate(delegate))

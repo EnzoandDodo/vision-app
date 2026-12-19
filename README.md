@@ -192,7 +192,8 @@ APK 從 35 MB 變成約 83 MB（自訂物品模型 19 MB、手勢模型 8 MB、M
 ```
 .github/workflows/build.yml   雲端編譯流程
 scripts/export_model.py       模型轉換（YOLO11n → TFLite）
-scripts/pinned/                已驗證的 YOLO11n TFLite（GPU 相容，CI 直接使用；以 SHA-256 檢查）
+scripts/pinned/                已驗證的 TFLite 模型（YOLO11n、自訂物品 YOLOE；GPU 相容，CI 直接使用，以 SHA-256 檢查）
+scripts/tflite_check.py       檢查模型沒有 batch≠1 的運算（手機 GPU 只接受 batch=1）
 scripts/export_face_models.py 人臉模型轉換（YuNet、SFace → TFLite）
 scripts/export_custom_model.py 自訂物品模型（YOLOE-11s → 兩個輸入的 TFLite）＋詞彙特徵
 scripts/custom_vocab.txt      自訂物品詞彙表（中文|英文）
