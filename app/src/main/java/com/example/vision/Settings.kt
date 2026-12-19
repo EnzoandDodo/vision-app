@@ -37,8 +37,14 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("idle_slowdown", true)
         set(v) = prefs.edit().putBoolean("idle_slowdown", v).apply()
 
+    /** 速度統計：預設關閉（0.9.33 起；舊版存過的設定也關一次，之後照使用者的選擇） */
     var showStats: Boolean
-        get() = prefs.getBoolean("show_stats", true)
+        get() {
+            if (!prefs.getBoolean("stats_off_v1", false)) {
+                prefs.edit().putBoolean("show_stats", false).putBoolean("stats_off_v1", true).apply()
+            }
+            return prefs.getBoolean("show_stats", false)
+        }
         set(v) = prefs.edit().putBoolean("show_stats", v).apply()
 }
 

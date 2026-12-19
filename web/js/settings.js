@@ -3,7 +3,7 @@ const DEFAULTS = {
   // 警報
   strangerAlert: true, dangerAlert: true, vibrate: true, sound: false, strangerPhoto: false,
   // 效能
-  powerSave: false, idleSlowdown: true, showStats: true,
+  powerSave: false, idleSlowdown: true, showStats: false,
   // 推播（預設關閉，只傳文字）
   pushEnabled: false, pushServer: "https://ntfy.sh", pushTopic: "", location: "",
   // 語音
@@ -22,6 +22,8 @@ let cache = null;
 function load() {
   if (!cache) {
     try { cache = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("settings") || "{}") }; } catch { cache = { ...DEFAULTS }; }
+    // 0.9.33：速度統計改成預設關閉（已存的舊設定也關一次；之後使用者自己打開就照使用者的）
+    if (!cache.statsOffV1) { cache.showStats = false; cache.statsOffV1 = true; save(); }
     if (!cache.pushTopic) {
       const chars = "abcdefghijkmnpqrstuvwxyz23456789";
       const r = crypto.getRandomValues(new Uint8Array(16));
