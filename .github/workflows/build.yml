@@ -37,6 +37,9 @@ jobs:
         working-directory: scripts
         run: |
           pip install -r requirements.txt
+          # onnx2tf 轉換時會從 GitHub 下載這個測試資料，但原作者已把檔案移除（Not Found）；改用 repo 裡的固定副本
+          cp pinned/calibration_image_sample_data_20x128x128x3_float32.npy .
+          echo "7760bb2bc187ab76c0a9249033ccfe2bf98423f075d6251d966a5deedc8a1379  calibration_image_sample_data_20x128x128x3_float32.npy" | sha256sum -c -
           python export_model.py
           python export_face_models.py
           python download_pet_model.py
