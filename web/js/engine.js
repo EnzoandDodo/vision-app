@@ -9,7 +9,7 @@ import { PetPipeline, PET_THRESHOLD } from "./pet.js";
 import { GestureControl, GestureMap, GESTURE_LABELS, PINCH_LABEL, handLabel } from "./gesture.js";
 import { EmbeddingDB } from "./storage.js";
 import { AlertManager, ObjectMemory, speaker, push, ago } from "./alerts.js";
-import { fetchModelText, fetchModelBuffer, BACKENDS } from "./runtime.js";
+import { fetchModelText, fetchModelBuffer, BACKENDS, gpuBroken } from "./runtime.js";
 
 const PAUSE_MS = 10 * 60000;
 const IDLE_AFTER_MS = 5000;
@@ -66,7 +66,9 @@ export class Engine {
     const p = (this.parts[name] ??= { obj: null, loading: null, error: null });
     if (p.obj || p.error) return p.obj;
     if (!p.loading) {
-      p.loading = open().then((o) => { p.obj = o; this.ui.onToast?.(`${PART_NAMES[name]}已載入`); })
+      p.loading = open().then((o) => {
+        if (this.parts[name] !== p) { o?.release?.(); return; }   // 載入期間換了硬體：丟掉
+        p.obj = o; this.ui.onToast?.(`${PART_NAMES[name]}已載入`); })
         .catch((e) => { console.error(name, e); p.error = String(e.message || e); this.ui.onToast?.(`${PART_NAMES[name]}無法使用：${p.error}`); })
         .finally(() => { p.loading = null; this.ui.onMessage?.(null); });
       this.ui.onMessage?.(`載入${PART_NAMES[name]}中…`);
@@ -83,6 +85,7 @@ export class Engine {
   async ensureDetector(frame) {
     if (this.requestBenchmark) {
       this.requestBenchmark = false;
+      gpuBroken.set(false);
       this.detector?.release();
       this.detector = null;
       localStorage.removeItem("backend");
@@ -123,8 +126,28 @@ export class Engine {
     return true;
   }
 
-  /** frame：轉正後的畫面（canvas）。回傳要畫的結果，沒處理就回傳 null */
+  /** frame：轉正後的畫面（canvas）。回傳要畫的結果，沒處理就回傳 null。
+   *  用 GPU 時出錯（有些 iPhone 的 WebGPU 不穩），自動改用 CPU 重新載入，不讓畫面卡在錯誤訊息 */
   async analyze(frame) {
+    try {
+      return await this.analyzeOnce(frame);
+    } catch (e) {
+      if (this.detector && this.detector.ep !== "wasm") {
+        console.error("GPU 執行失敗，改用 CPU", e);
+        gpuBroken.set(true);
+        this.detector.release();
+        this.detector = null;
+        localStorage.setItem("backend", "wasm");
+        for (const n of Object.keys(this.parts)) { this.unload(n); delete this.parts[n]; }
+        this.resetStats();
+        this.ui.onToast?.("這台裝置的 GPU（WebGPU）執行出錯，已自動改用 CPU。設定 → 重新測速 可以再試 GPU。");
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  async analyzeOnce(frame) {
     const det = await this.ensureDetector(frame);
     const now0 = performance.now();
     if (!this.shouldProcess(now0)) return null;

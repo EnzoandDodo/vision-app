@@ -102,10 +102,17 @@ export const BACKENDS = {
   wasm: "CPU（WebAssembly）",
 };
 
+// 這台裝置執行 WebGPU 時出過錯（例如 iOS Safari 的「no GPU data for input」），之後就不再用它；
+// 按「重新測速」會再給它一次機會（系統更新後可能就好了）
+export const gpuBroken = {
+  get: () => localStorage.getItem("webgpuBroken") === "1",
+  set: (v) => (v ? localStorage.setItem("webgpuBroken", "1") : localStorage.removeItem("webgpuBroken")),
+};
+
 export async function availableBackends() {
   const list = [];
   try {
-    if (navigator.gpu && (await navigator.gpu.requestAdapter())) list.push("webgpu");
+    if (!gpuBroken.get() && navigator.gpu && (await navigator.gpu.requestAdapter())) list.push("webgpu");
   } catch { /* 沒有 WebGPU */ }
   list.push("wasm");
   return list;
@@ -113,9 +120,19 @@ export async function availableBackends() {
 
 const sessionOpts = (ep) => ({ executionProviders: [ep], graphOptimizationLevel: "all" });
 
+// 所有模型共用同一個 GPU 後端：一次只跑一個模型，避免互相干擾
+let runQueue = Promise.resolve();
+
 export async function createSession(bytes, ep) {
   await initOrt();
-  return ort.InferenceSession.create(bytes, sessionOpts(ep));
+  const session = await ort.InferenceSession.create(bytes, sessionOpts(ep));
+  const run = session.run.bind(session);
+  session.run = (...args) => {
+    const p = runQueue.then(() => run(...args));
+    runQueue = p.catch(() => {});
+    return p;
+  };
+  return session;
 }
 
 /** 先試指定硬體，不行就退回 CPU。回傳 {session, ep} */
