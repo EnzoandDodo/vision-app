@@ -67,7 +67,7 @@ export class FacePipeline {
     for (let i = 0, j = 0; i < n; i++, j += 4) {   // BGR 0..255
       data[i] = px[j + 2]; data[n + i] = px[j + 1]; data[2 * n + i] = px[j];
     }
-    const o = await this.det.run({ input: new ort.Tensor("float32", data, [1, 3, H, W]) });
+    const o = await this.det.run({ [this.det.inputNames[0]]: new ort.Tensor("float32", data, [1, 3, H, W]) });
     const faces = [];
     for (const stride of STRIDES) {
       const cls = o["cls_" + stride].data, obj = o["obj_" + stride].data;
@@ -107,8 +107,8 @@ export class FacePipeline {
     for (let i = 0, j = 0; i < n; i++, j += 4) {   // RGB 0..255
       data[i] = px[j]; data[n + i] = px[j + 1]; data[2 * n + i] = px[j + 2];
     }
-    const o = await this.emb.run({ data: new ort.Tensor("float32", data, [1, 3, 112, 112]) });
-    return l2normalize(o.fc1.data);
+    const o = await this.emb.run({ [this.emb.inputNames[0]]: new ort.Tensor("float32", data, [1, 3, 112, 112]) });
+    return l2normalize(o[this.emb.outputNames[0]].data);
   }
 
   /** personPresent：YOLO 有看到人才跑（省電）。回傳 {faces, ms} */

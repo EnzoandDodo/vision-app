@@ -48,6 +48,11 @@ def fp16_weights(src: Path, dst: Path):
         new_inits.append(init)
     del g.initializer[:]
     g.initializer.extend(new_inits)
+    # 舊版 ONNX 檔（例如 SFace）把權重也列成圖的輸入；改成 Cast 產生後要從輸入移除，否則名稱重複
+    converted = {c.output[0] for c in casts}
+    keep_inputs = [i for i in g.input if i.name not in converted]
+    del g.input[:]
+    g.input.extend(keep_inputs)
     nodes = list(g.node)
     del g.node[:]
     g.node.extend(casts + nodes)
