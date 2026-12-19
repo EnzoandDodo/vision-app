@@ -1,0 +1,723 @@
+// 主畫面：相機、每幀辨識、畫框、按鈕與選單
+import { Engine, FEATURE_NAMES, BACKENDS } from "./engine.js";
+import { settings, caps } from "./settings.js";
+import { labelName, labelColor, FACE_COLORS, faceText, NAMES, CAT, DOG, Vocab } from "./labels.js";
+import { speaker, push, ago, FINDABLE } from "./alerts.js";
+import { Recorder, RecordingStore, formatTime, entryAt, exportVideo } from "./recorder.js";
+import { GESTURE_LABELS, ACTIONS, GestureMap } from "./gesture.js";
+import { petSpecies, petName } from "./pet.js";
+import { progress } from "./runtime.js";
+import { idb } from "./storage.js";
+import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
+import { VERSION } from "./version.js";
+
+const $ = (id) => document.getElementById(id);
+const video = $("video"), overlay = $("overlay"), octx = overlay.getContext("2d");
+const engine = new Engine();
+const recorder = new Recorder();
+engine.recorder = recorder;
+
+const cam = {
+  stream: null, track: null, facing: "environment", zoom: 1, hwZoom: null, // hwZoom = {min,max,step}
+  frameCanvas: document.createElement("canvas"),
+};
+cam.frameCtx = cam.frameCanvas.getContext("2d", { willReadFrequently: true });
+let last = null;          // 最後一次的辨識結果
+let running = false, busy = false, wakeLock = null;
+
+// ---------------- 相機 ----------------
+async function startCamera() {
+  stopCamera();
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: cam.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+  });
+  cam.stream = stream;
+  cam.track = stream.getVideoTracks()[0];
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  const c = cam.track.getCapabilities?.() || {};
+  cam.hwZoom = c.zoom && c.zoom.max > c.zoom.min ? c.zoom : null;
+  cam.zoom = 1;
+  applyZoom(1);
+  video.style.transform = cam.facing === "user" ? "scaleX(-1)" : "";
+}
+
+function stopCamera() {
+  cam.stream?.getTracks().forEach((t) => t.stop());
+  cam.stream = null; cam.track = null;
+}
+
+const ZOOM_MAX = () => (cam.hwZoom ? Math.min(cam.hwZoom.max, 10) : 4);
+
+/** 縮放：相機支援就用光學／感光元件縮放，不支援就裁切畫面（數位縮放） */
+function applyZoom(z) {
+  z = Math.min(Math.max(z, 1), ZOOM_MAX());
+  cam.zoom = z;
+  if (cam.hwZoom) {
+    const v = Math.min(Math.max(cam.hwZoom.min * z, cam.hwZoom.min), cam.hwZoom.max);
+    cam.track.applyConstraints({ advanced: [{ zoom: v }] }).catch(() => {});
+  }
+  const digital = cam.hwZoom ? 1 : z;
+  video.style.transform = `${cam.facing === "user" ? "scaleX(-1) " : ""}scale(${digital})`;
+  $("zoomLabel").hidden = z < 1.05;
+  $("zoomLabel").textContent = `${z.toFixed(1)}×${cam.hwZoom ? "" : "（數位）"}`;
+  return z;
+}
+
+/** 目前要辨識的區域（數位縮放時是畫面中央） */
+function cropRect() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const d = cam.hwZoom ? 1 : cam.zoom;
+  const sw = vw / d, sh = vh / d;
+  return { sx: (vw - sw) / 2, sy: (vh - sh) / 2, sw, sh, vw, vh };
+}
+
+function grabFrame() {
+  const r = cropRect();
+  const scale = Math.min(1, settings.maxWidth / Math.max(r.sw, r.sh));
+  const w = Math.round(r.sw * scale), hh = Math.round(r.sh * scale);
+  const c = cam.frameCanvas;
+  if (c.width !== w || c.height !== hh) { c.width = w; c.height = hh; }
+  cam.frameCtx.drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, w, hh);
+  return c;
+}
+
+// ---------------- 每幀辨識 ----------------
+function schedule() {
+  if (!running) return;
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(tick);
+  else requestAnimationFrame(tick);
+}
+
+async function tick() {
+  schedule();
+  // 對話框打開時暫停辨識（省電，也避免在選單裡誤觸發手勢）
+  if (busy || !video.videoWidth || document.hidden || !$("sheetBack").hidden) return;
+  busy = true;
+  try {
+    const frame = grabFrame();
+    const r = await engine.analyze(frame);
+    if (r) {
+      last = { ...r, crop: cropRect() };
+      draw();
+      $("stats").textContent = settings.showStats ? r.stats : "";
+    }
+  } catch (e) {
+    console.error(e);
+    showMessage("辨識失敗：" + (e.message || e));
+  } finally {
+    busy = false;
+  }
+}
+
+/** 畫框：座標 0..1（辨識區域）→ 螢幕；影片是 object-fit: cover */
+function draw() {
+  const dpr = devicePixelRatio || 1;
+  const cw = overlay.clientWidth, ch = overlay.clientHeight;
+  if (overlay.width !== Math.round(cw * dpr)) { overlay.width = Math.round(cw * dpr); overlay.height = Math.round(ch * dpr); }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  octx.clearRect(0, 0, cw, ch);
+  if (!last) return;
+  const { crop } = last;
+  const d = cam.hwZoom ? 1 : cam.zoom;
+  const scale = Math.max(cw / crop.vw, ch / crop.vh) * d;
+  const offX = cw / 2 - (crop.vw / 2) * scale, offY = ch / 2 - (crop.vh / 2) * scale;
+  const mirror = cam.facing === "user";
+  const box = (l, t, r, b, color, text) => {
+    let x1 = (crop.sx + l * crop.sw) * scale + offX, x2 = (crop.sx + r * crop.sw) * scale + offX;
+    if (mirror) [x1, x2] = [cw - x2, cw - x1];
+    const y1 = (crop.sy + t * crop.sh) * scale + offY, y2 = (crop.sy + b * crop.sh) * scale + offY;
+    octx.lineWidth = 3;
+    octx.strokeStyle = color;
+    octx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    octx.font = "bold 16px sans-serif";
+    const tw = octx.measureText(text).width, th = 16, pad = 4;
+    const top = y1 - th - 2 * pad >= 0 ? y1 - th - 2 * pad : y1;
+    octx.fillStyle = color;
+    octx.fillRect(x1, top, tw + 2 * pad, th + 2 * pad);
+    octx.fillStyle = "#fff";
+    octx.fillText(text, x1 + pad, top + pad + th * 0.85);
+  };
+  for (const o of last.objects) {
+    const pet = last.petNames.get(o.id);
+    box(o.left, o.top, o.right, o.bottom, labelColor(o.cls), pet ? `${labelName(o.cls)}：${pet}` : `${labelName(o.cls)} ${Math.round(o.score * 100)}%`);
+  }
+  for (const f of last.faces) box(f.left, f.top, f.right, f.bottom, FACE_COLORS[f.state], faceText(f));
+}
+
+// ---------------- 訊息 ----------------
+function showMessage(text) {
+  $("message").hidden = !text;
+  $("message").textContent = text || "";
+}
+let gestureTimer = 0;
+function showGesture(text) {
+  $("gesture").textContent = text;
+  $("gesture").hidden = false;
+  clearTimeout(gestureTimer);
+  gestureTimer = setTimeout(() => { $("gesture").hidden = true; }, 2500);
+}
+let alertTimer = 0;
+function showAlert(text) {
+  $("alertBanner").textContent = text;
+  $("alertBanner").hidden = false;
+  clearTimeout(alertTimer);
+  alertTimer = setTimeout(() => { $("alertBanner").hidden = true; }, 6000);
+}
+let enrolling = false;
+function enrollStatus(text, done) {
+  enrolling = !done;
+  showMessage(done ? null : text + "\n（點這裡取消）");
+  if (done) toast(text, 3500);
+}
+$("message").addEventListener("click", () => {
+  if (!enrolling) return;
+  engine.parts.face?.obj?.cancelEnroll();
+  engine.parts.pet?.obj?.cancelEnroll();
+  engine.pendingFaceEnroll = null; engine.pendingPetEnroll = null;
+  enrolling = false;
+  showMessage(null);
+});
+function showSearch(cls) {
+  $("search").hidden = cls === null;
+  if (cls !== null) $("search").textContent = `🔍 正在找：${labelName(cls)}（點這裡取消）`;
+}
+$("search").addEventListener("click", () => { engine.searchCls = null; showSearch(null); });
+$("alertBanner").addEventListener("click", () => { $("alertBanner").hidden = true; });
+
+engine.ui = {
+  onMessage: (m) => { if (!enrolling) showMessage(m); },
+  onToast: (m) => toast(m),
+  onEnrollStatus: enrollStatus,
+  onAlert: showAlert,
+  onGesture: showGesture,
+  onSearch: showSearch,
+  onBenchmark: (results, det) => {
+    toast(`測速完成，使用 ${det.label}`, 3500);
+    autoTune(results, det);
+  },
+  onSlow: (list) => {
+    if (!list.length) return;
+    const b = $("slowBanner");
+    const top = list[0];
+    b.textContent = `畫面太慢：「${FEATURE_NAMES[top.key]}」每幀約 ${top.ms.toFixed(0)} ms。點這裡關閉它（之後可在設定打開）`;
+    b.hidden = false;
+    b.onclick = () => { b.hidden = true; setFeature(top.key, false); toast(`已關閉${FEATURE_NAMES[top.key]}`); };
+    setTimeout(() => { b.hidden = true; }, 15000);
+  },
+};
+
+/** 第一次測速後：裝置太慢就建議關閉比較重的功能 */
+function autoTune(results, det) {
+  if (settings.autoTuned) return;
+  settings.autoTuned = true;
+  const ms = results.find((r) => r.ep === det.ep)?.ms ?? 0;
+  if (ms < 60) return;
+  const heavy = ms >= 150 ? ["customItems", "gestures", "pets"] : ["customItems"];
+  sheet("這台裝置的速度", [
+    h("p", {}, `物體偵測一次約 ${ms.toFixed(0)} ms（${det.label}）。`),
+    h("p", {}, `建議關閉比較耗資源的功能：${heavy.map((k) => FEATURE_NAMES[k]).join("、")}。之後隨時可以在「設定 → 功能開關」打開。`),
+  ], [{ label: "保留全部" }, { label: "照建議關閉", kind: "primary", onClick: () => heavy.forEach((k) => setFeature(k, false)) }]);
+}
+
+function setFeature(key, on) {
+  settings[key] = on;
+  const part = { faces: "face", pets: "pet", customItems: "custom", gestures: "gesture" }[key];
+  if (!on && part) engine.unload(part);
+  if (key === "customItems") engine.customItemsChanged = true;
+}
+
+// ---------------- 相機動作（手勢、按鈕共用）----------------
+const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 10];
+engine.camera = {
+  currentZoom: () => cam.zoom,
+  zoomTo: (z) => applyZoom(z),
+  zoomStep: () => {
+    const next = cam.zoom < 1.5 ? 2 : cam.zoom < 3 ? Math.min(4, ZOOM_MAX()) : 1;
+    return `縮放 ${applyZoom(next).toFixed(0)} 倍`;
+  },
+  zoomBy: (dir) => {
+    const steps = ZOOM_STEPS.filter((s) => s <= ZOOM_MAX());
+    let i = steps.findIndex((s) => s >= cam.zoom - 0.05);
+    if (i < 0) i = steps.length - 1;
+    const z = steps[Math.min(Math.max(i + dir, 0), steps.length - 1)];
+    return `縮放 ${applyZoom(z).toFixed(1)} 倍`;
+  },
+  flip: async () => {
+    if (recorder.active) return "錄影中不能翻轉鏡頭";
+    cam.facing = cam.facing === "user" ? "environment" : "user";
+    await startCamera();
+    engine.tracker.clear();
+    return cam.facing === "user" ? "前鏡頭" : "後鏡頭";
+  },
+  toggleRecord: () => toggleRecord(),
+  photo: (prefix) => takePhoto(prefix),
+};
+
+/** 拍照：存在 App 裡（錄影 → 查看錄影與照片），要存到相簿再按匯出 */
+async function takePhoto(prefix = "photo") {
+  try {
+    let blob = null;
+    if (prefix === "photo" && "ImageCapture" in window && (cam.hwZoom || cam.zoom < 1.05)) {   // 數位縮放時改用裁切的畫面
+      try { blob = await new ImageCapture(cam.track).takePhoto(); } catch { blob = null; }
+    }
+    if (!blob) {
+      const r = cropRect();
+      const c = Object.assign(document.createElement("canvas"), { width: Math.round(r.sw), height: Math.round(r.sh) });
+      c.getContext("2d").drawImage(video, r.sx, r.sy, r.sw, r.sh, 0, 0, c.width, c.height);
+      blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.92));
+    }
+    const id = `${prefix}_${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15)}`;
+    await idb.set("blobs", id, blob);
+    const list = (await idb.get("kv", "photos")) || [];
+    list.unshift({ id, time: Date.now(), size: blob.size });
+    await idb.set("kv", "photos", list);
+    return "已拍照（在「錄影 → 查看錄影與照片」）";
+  } catch (e) {
+    console.error(e);
+    return "拍照失敗";
+  }
+}
+
+// ---------------- 錄影 ----------------
+let recTimer = 0;
+function toggleRecord() {
+  if (!caps.mediaRecorder) return "這個瀏覽器不能錄影";
+  if (recorder.active) { recorder.stop(); return "停止錄影"; }
+  const r = cropRect();
+  recorder.start(cam.stream, r.vw, r.vh);
+  return "開始錄影";
+}
+recorder.onChange = (on, savedId) => {
+  $("recIndicator").hidden = !on;
+  $("btnRecord").classList.toggle("on", on);
+  $("btnRecord").textContent = on ? "■ 停止" : "錄影";
+  clearInterval(recTimer);
+  if (on) {
+    const t0 = performance.now();
+    recTimer = setInterval(() => { $("recTime").textContent = formatTime(performance.now() - t0); }, 500);
+  } else if (savedId) toast("錄影已儲存（錄影 → 查看錄影與照片）", 3500);
+};
+// 錄影記錄的座標要換成「整個相機畫面」（數位縮放時辨識的是中間一塊）
+const origFrame = recorder.frame.bind(recorder);
+recorder.frame = (objects, faces, petNames) => {
+  const r = cropRect();
+  const map = (o) => ({ ...o,
+    left: (r.sx + o.left * r.sw) / r.vw, right: (r.sx + o.right * r.sw) / r.vw,
+    top: (r.sy + o.top * r.sh) / r.vh, bottom: (r.sy + o.bottom * r.sh) / r.vh });
+  origFrame(objects.map(map), faces.map(map), petNames);
+};
+
+$("btnRecord").addEventListener("click", async () => {
+  if (recorder.active) { recorder.stop(); return; }
+  const [recs, photos] = await Promise.all([RecordingStore.list(), idb.get("kv", "photos").then((p) => p || [])]);
+  listSheet("錄影", [
+    { label: "● 開始錄影", sub: "不錄聲音；最長 10 分鐘；離開畫面會自動停止並存檔", onClick: () => toast(toggleRecord()) },
+    { label: "拍照", onClick: async () => toast(await takePhoto("photo")) },
+    { label: `查看錄影與照片（${recs.length} 段錄影、${photos.length} 張照片）`, onClick: showRecordings },
+  ]);
+});
+
+async function showRecordings() {
+  const recs = await RecordingStore.list();
+  const photos = (await idb.get("kv", "photos")) || [];
+  const items = [
+    ...recs.map((r) => ({ label: `🎬 ${new Date(r.time).toLocaleString()}　${formatTime(r.durationMs)}　${(r.size / 1e6).toFixed(1)} MB`, onClick: () => recordingMenu(r) })),
+    ...photos.map((p) => ({ label: `${p.id.startsWith("stranger") ? "⚠️ 陌生人" : "📷 照片"} ${new Date(p.time).toLocaleString()}`, onClick: () => photoMenu(p) })),
+  ];
+  if (!items.length) { sheet("錄影與照片", h("p", {}, "還沒有錄影或照片。")); return; }
+  listSheet("錄影與照片", items, [{ label: "全部刪除", kind: "danger", onClick: () => confirmSheet("刪除全部？", "所有錄影和照片都會刪除，無法復原。", "刪除", async () => {
+    for (const r of recs) await RecordingStore.remove(r.id);
+    for (const p of photos) await idb.del("blobs", p.id);
+    await idb.set("kv", "photos", []);
+    toast("已刪除");
+  }) }, { label: "關閉" }], h("p", { class: "note" }, "存在這個瀏覽器的 App 空間裡；要存到相簿請按「匯出」。"));
+}
+
+async function photoMenu(p) {
+  const blob = await idb.get("blobs", p.id);
+  const url = blob ? URL.createObjectURL(blob) : null;
+  sheet(new Date(p.time).toLocaleString(), url ? h("img", { class: "thumb", src: url }) : h("p", {}, "檔案不見了"), [
+    { label: "刪除", kind: "danger", onClick: async () => {
+      await idb.del("blobs", p.id);
+      await idb.set("kv", "photos", ((await idb.get("kv", "photos")) || []).filter((x) => x.id !== p.id));
+      toast("已刪除");
+    } },
+    { label: "匯出", kind: "primary", keepOpen: true, onClick: async () => {
+      const file = new File([blob], p.id + ".jpg", { type: "image/jpeg" });
+      try {
+        if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
+        else { const a = h("a", { href: url, download: file.name }); a.click(); }
+      } catch { /* 使用者取消 */ }
+    } },
+    { label: "關閉" },
+  ], () => url && URL.revokeObjectURL(url));
+}
+
+async function recordingMenu(r) {
+  listSheet(new Date(r.time).toLocaleString() + " 的錄影", [
+    { label: "播放（顯示辨識框）", onClick: () => play(r) },
+    { label: "匯出影片（只有影片，沒有框）", onClick: async () => {
+      try { toast(await exportVideo(r.id, await RecordingStore.video(r.id)), 4000); } catch (e) { if (e.name !== "AbortError") toast("匯出失敗：" + e.message); }
+    } },
+    { label: "刪除", onClick: () => confirmSheet("刪除這段錄影？", "刪除後無法復原。", "刪除", async () => { await RecordingStore.remove(r.id); toast("已刪除"); }) },
+  ]);
+}
+
+async function play(r) {
+  const blob = await RecordingStore.video(r.id);
+  const meta = await RecordingStore.log(r.id);
+  if (!blob) { toast("檔案不見了"); return; }
+  const url = URL.createObjectURL(blob);
+  const v = h("video", { src: url, controls: true, playsinline: true });
+  const c = h("canvas");
+  let showBoxes = true, raf = 0;
+  const drawFrame = () => {
+    raf = requestAnimationFrame(drawFrame);
+    const w = c.clientWidth, hh = c.clientHeight, dpr = devicePixelRatio || 1;
+    if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(hh * dpr); }
+    const x = c.getContext("2d");
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    x.clearRect(0, 0, w, hh);
+    const e = showBoxes && meta ? entryAt(meta.log, v.currentTime * 1000) : null;
+    if (!e) return;
+    const b = (l, t, rr, bb, color, text) => {
+      x.lineWidth = 2; x.strokeStyle = color; x.strokeRect(l * w, t * hh, (rr - l) * w, (bb - t) * hh);
+      x.font = "bold 13px sans-serif";
+      const tw = x.measureText(text).width;
+      x.fillStyle = color; x.fillRect(l * w, Math.max(t * hh - 18, 0), tw + 6, 18);
+      x.fillStyle = "#fff"; x.fillText(text, l * w + 3, Math.max(t * hh - 18, 0) + 14);
+    };
+    for (const o of e.o) b(o[3], o[4], o[5], o[6], labelColor(o[0]), o[7] ? `${labelName(o[0])}：${o[7]}` : `${labelName(o[0])} ${Math.round(o[2] * 100)}%`);
+    for (const f of e.f) b(f[2], f[3], f[4], f[5], FACE_COLORS[f[0]], faceText({ state: f[0], name: f[6], similarity: f[1] }));
+  };
+  const tl = meta ? RecordingStore.timeline(meta.log) : [];
+  sheet("播放錄影", [
+    h("div", { id: "player" }, v, c),
+    h("h3", {}, "辨識記錄（點一下跳到那裡）"),
+    h("div", { class: "timeline" }, tl.length ? tl.map((t) => h("button", { class: "item", onclick: () => { v.currentTime = t.spans[0][0] / 1000; v.play(); } },
+      `${t.name}：${t.spans.map((s) => `${formatTime(s[0])}–${formatTime(s[1])}`).join("、")}`)) : h("p", { class: "note" }, "沒有辨識到東西")),
+  ], [
+    { label: "隱藏框", keepOpen: true, onClick: () => { showBoxes = !showBoxes; } },
+    { label: "關閉" },
+  ], () => { cancelAnimationFrame(raf); v.pause(); URL.revokeObjectURL(url); });
+  drawFrame();
+}
+
+// ---------------- 名單 ----------------
+$("btnList").addEventListener("click", () => listSheet("名單", [
+  { label: "人臉名單", sub: `已登記 ${engine.faceDb.count()} 人`, onClick: faceList },
+  { label: "寵物名單", sub: `已登記 ${engine.petDb.count()} 隻`, onClick: petList },
+  { label: "自訂物品（要偵測的東西）", sub: `已選 ${Vocab.selected().length} 種`, onClick: customItems },
+]));
+
+function faceList() {
+  const names = engine.faceDb.names();
+  listSheet(`人臉名單（${names.length} 人）`, names.length ? names.map((n) => ({
+    label: n, onClick: () => confirmSheet(`刪除「${n}」的臉部特徵？`, "刪除後無法復原。", "刪除", async () => { await engine.faceDb.remove(n); toast("已刪除"); }),
+  })) : [{ label: "（尚未登記任何人）" }], [
+    { label: "全部刪除", kind: "danger", onClick: () => confirmSheet("刪除所有人的臉部特徵？", "刪除後無法復原。", "刪除", async () => { await engine.faceDb.clear(); toast("已刪除"); }) },
+    { label: "新增", kind: "primary", onClick: enrollFace },
+    { label: "關閉" },
+  ]);
+}
+
+function enrollFace() {
+  const name = h("input", { type: "text", placeholder: "名字", maxlength: 20 });
+  const consent = h("input", { type: "checkbox" });
+  sheet("登記人臉", [
+    name,
+    h("label", { class: "check" }, consent, h("span", {}, "此人已同意登記臉部特徵。（只存特徵數字、不存照片；加密存在這台裝置；可隨時刪除）")),
+    h("p", { class: "note" }, "讓要登記的人正對鏡頭，畫面中只能有他一張臉。可用「翻轉」自己登記。"),
+  ], [{ label: "取消" }, { label: "開始登記", kind: "primary", keepOpen: true, onClick: () => {
+    const n = name.value.trim();
+    if (!n) { toast("請輸入名字"); return; }
+    if (!consent.checked) { toast("需要本人同意才能登記"); return; }
+    closeSheet();
+    if (!settings.faces) setFeature("faces", true);
+    engine.pendingFaceEnroll = n;
+    enrollStatus(`登記「${n}」：準備中…`, false);
+  } }]);
+}
+
+function petList() {
+  const keys = engine.petDb.names();
+  listSheet(`寵物名單（${keys.length} 隻）`, keys.length ? keys.map((k) => ({
+    label: `${NAMES[petSpecies(k)]}：${petName(k)}`,
+    onClick: () => confirmSheet(`刪除「${petName(k)}」？`, "刪除後無法復原。", "刪除", async () => { await engine.petDb.remove(k); toast("已刪除"); }),
+  })) : [{ label: "（尚未登記任何寵物）" }], [
+    { label: "全部刪除", kind: "danger", onClick: () => confirmSheet("刪除所有寵物？", "刪除後無法復原。", "刪除", async () => { await engine.petDb.clear(); toast("已刪除"); }) },
+    { label: "新增", kind: "primary", onClick: enrollPet },
+    { label: "關閉" },
+  ]);
+}
+
+function enrollPet() {
+  const name = h("input", { type: "text", placeholder: "寵物名字", maxlength: 20 });
+  const kind = h("select", {}, h("option", { value: CAT }, "貓"), h("option", { value: DOG }, "狗"));
+  sheet("登記寵物", [name, kind,
+    h("p", { class: "note" }, "讓寵物出現在畫面中（只能有一隻同種的），慢慢從不同角度拍，會自動收集 8 張。")],
+  [{ label: "取消" }, { label: "開始登記", kind: "primary", keepOpen: true, onClick: () => {
+    const n = name.value.trim();
+    if (!n) { toast("請輸入名字"); return; }
+    closeSheet();
+    if (!settings.pets) setFeature("pets", true);
+    const cls = parseInt(kind.value, 10);
+    engine.pendingPetEnroll = { cls, name: n };
+    enrollStatus(`登記${NAMES[cls]}「${n}」：準備中…`, false);
+  } }]);
+}
+
+function customItems() {
+  if (!Vocab.names.length) { sheet("自訂物品", h("p", {}, "詞彙表沒有載入")); return; }
+  const sel = new Set(Vocab.selected());
+  const boxes = Vocab.names.map((n, i) => {
+    const cb = h("input", { type: "checkbox", checked: sel.has(i), onchange: (e) => {
+      if (e.target.checked && sel.size >= Vocab.MAX_SELECTED) { e.target.checked = false; toast(`最多 ${Vocab.MAX_SELECTED} 種`); return; }
+      e.target.checked ? sel.add(i) : sel.delete(i);
+    } });
+    return h("label", { class: "check" }, cb, h("span", {}, `${n}（${Vocab.prompts[i]}）`));
+  });
+  sheet(`自訂物品：最多選 ${Vocab.MAX_SELECTED} 種`, [
+    h("p", { class: "note" }, "準確度看東西而定：眼鏡、帽子、枕頭、平板比較準；手錶、筆、耳機、襪子這類小東西常常認不出來。"),
+    ...boxes,
+  ], [{ label: "取消" }, { label: "儲存", kind: "primary", onClick: () => {
+    Vocab.setSelected([...sel]);
+    engine.customItemsChanged = true;
+    toast(settings.customItems ? `已儲存，偵測 ${sel.size} 種` : "已儲存（自訂物品偵測目前關閉，可在設定打開）");
+  } }]);
+}
+
+// ---------------- 找東西 ----------------
+$("btnFind").addEventListener("click", async () => {
+  const all = engine.memory.all();
+  const urls = [];
+  const rows = await Promise.all(all.map(async (s) => {
+    const b = await engine.memory.thumb(s.key);
+    const url = b ? URL.createObjectURL(b) : "";
+    if (url) urls.push(url);
+    return h("div", { class: "sighting" }, h("img", { src: url, alt: "" }),
+      h("div", {}, h("div", {}, labelName(s.cls)), h("div", { class: "note" }, `${ago(s.time)}${s.location ? " · " + s.location : ""}`)));
+  }));
+  sheet("找東西：最後看到的位置", [
+    settings.memory ? null : h("p", { class: "note" }, "「找東西記錄」目前關閉（設定 → 功能開關）。"),
+    rows.length ? rows : h("p", {}, "（還沒有紀錄）"),
+  ], [
+    { label: "清除紀錄", kind: "danger", onClick: () => confirmSheet("清除所有找東西的紀錄？", "刪除後無法復原。", "清除", async () => { await engine.memory.clear(); toast("已清除"); }) },
+    { label: "開始找…", kind: "primary", onClick: chooseSearch },
+    { label: "關閉" },
+  ], () => urls.forEach((u) => URL.revokeObjectURL(u)));
+});
+
+function chooseSearch() {
+  const list = [...FINDABLE].map((c) => ({ cls: c, name: NAMES[c] }));
+  for (const i of Vocab.selected()) list.push({ cls: Vocab.BASE + i, name: Vocab.names[i] });
+  listSheet("要找什麼？", list.map((x) => ({ label: x.name, onClick: () => { engine.searchCls = x.cls; showSearch(x.cls); } })), [{ label: "取消" }]);
+}
+
+// ---------------- 翻轉 ----------------
+$("btnFlip").addEventListener("click", async () => toast(await engine.camera.flip()));
+
+// ---------------- 縮放手勢（兩指捏合、點兩下回到 1×）----------------
+{
+  const stage = $("stage");
+  const pts = new Map();
+  let d0 = 0, z0 = 1, lastTap = 0;
+  stage.addEventListener("pointerdown", (e) => {
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; d0 = Math.hypot(a[0] - b[0], a[1] - b[1]); z0 = cam.zoom; }
+    if (pts.size === 1) {
+      const now = performance.now();
+      if (now - lastTap < 300) applyZoom(1);
+      lastTap = now;
+    }
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2 && d0 > 0) { const [a, b] = [...pts.values()]; applyZoom(z0 * Math.hypot(a[0] - b[0], a[1] - b[1]) / d0); }
+  });
+  const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) d0 = 0; };
+  stage.addEventListener("pointerup", up);
+  stage.addEventListener("pointercancel", up);
+}
+
+// ---------------- 設定 ----------------
+$("btnSettings").addEventListener("click", showSettings);
+
+function showSettings() {
+  const tg = (key, label, sub, onChange) => toggleRow(label, sub, settings[key], (v) => { settings[key] = v; onChange?.(v); });
+  const feat = (key, label, sub) => toggleRow(label, sub, settings[key], (v) => setFeature(key, v));
+  const bench = JSON.parse(localStorage.getItem("benchmark") || "null");
+  const det = engine.detector;
+  const benchTable = bench ? h("table", { class: "bench" }, bench.results.map((r) => h("tr", {},
+    h("td", {}, (det && r.ep === det.ep ? "✅ " : "") + r.label),
+    h("td", {}, r.error ? "無法使用" : `${r.ms.toFixed(1)} ms`),
+    h("td", { class: "note" }, r.error ? r.error.slice(0, 60) : r.ok ? `差 ${r.diff.toFixed(2)}` : `結果不對（差 ${r.diff.toFixed(1)}）`)))) : h("p", { class: "note" }, "還沒測速");
+
+  const server = h("input", { type: "url", value: settings.pushServer, onchange: (e) => { settings.pushServer = e.target.value.trim().replace(/\/+$/, ""); } });
+  const topic = h("input", { type: "text", value: settings.pushTopic, onchange: (e) => { settings.pushTopic = e.target.value.trim(); } });
+  const loc = h("input", { type: "text", value: settings.location, placeholder: "例如：客廳", onchange: (e) => { settings.location = e.target.value.trim(); } });
+  const res = h("select", { style: "width:auto;max-width:60%", onchange: (e) => { settings.maxWidth = parseInt(e.target.value, 10); } },
+    [480, 640, 960].map((w) => h("option", { value: w, selected: settings.maxWidth === w }, `${w}${w === 640 ? "（標準）" : w === 480 ? "（最快）" : "（遠處較準）"}`)));
+
+  sheet("設定", [
+    h("h3", {}, "功能開關（跑不動可以關掉）"),
+    h("p", { class: "note" }, "關掉的功能不會下載、不會執行。畫面太慢時上方會出現提示，點一下就關閉最耗時的功能。"),
+    feat("objects", "物體偵測（顯示 80 種物品的框）", "關掉時仍會在背景偵測「人／貓狗」，給人臉和寵物用"),
+    feat("faces", "人臉辨識（家人／陌生人）", "下載約 20 MB"),
+    feat("pets", "寵物個體辨識", "下載約 4 MB"),
+    feat("customItems", "自訂物品（鑰匙、眼鏡…）", "下載約 20 MB；比主模型慢約 3 倍，每 4 幀才跑一次"),
+    feat("gestures", "手勢控制", "下載約 8 MB"),
+    feat("memory", "找東西記錄（記住東西最後出現的位置）"),
+
+    h("h3", {}, "硬體與速度"),
+    h("p", {}, `目前：${det ? det.label : "尚未載入"}`),
+    benchTable,
+    h("div", { class: "buttons" }, h("button", { class: "btn primary", onclick: () => { closeSheet(); engine.requestBenchmark = true; settings.autoTuned = false; } }, "重新測速")),
+    h("div", { class: "row" }, h("div", { class: "label" }, "辨識解析度"), res),
+    tg("powerSave", "省電模式（最多 15 fps，自訂物品每 8 幀）"),
+    tg("idleSlowdown", "閒置降速（5 秒沒看到東西就降到 5 fps）"),
+    tg("showStats", "顯示速度統計", null, (v) => { if (!v) $("stats").textContent = ""; }),
+
+    h("h3", {}, "警報"),
+    tg("strangerAlert", "陌生人出現時警報"),
+    tg("dangerAlert", "偵測到刀、剪刀時警報"),
+    caps.vibrate ? tg("vibrate", "震動") : toggleRow("震動", caps.isIOS ? "iPhone 的瀏覽器不支援震動" : "這個瀏覽器不支援震動", false, () => {}, true),
+    tg("sound", "聲音"),
+    tg("strangerPhoto", "陌生人出現時拍照存證", "存在這個 App 裡（錄影 → 查看錄影與照片），不會上傳"),
+
+    h("h3", {}, "推播到家人手機（ntfy）"),
+    tg("pushEnabled", "開啟推播（只傳文字，不傳照片）"),
+    h("p", { class: "note" }, "家人在手機安裝「ntfy」App，訂閱下面的頻道名稱即可。頻道名稱等於密碼，請勿外流。使用公開伺服器 ntfy.sh 時，訊息會經過它的伺服器；也可以填自己架設的伺服器。"),
+    h("p", {}, "伺服器"), server, h("p", {}, "頻道名稱"), topic,
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: async () => {
+      try { toast("已送出（" + await push("VisionApp 測試", "這是測試通知，收到代表設定成功。") + "）"); } catch (e) { toast("失敗：" + e.message); }
+    } }, "傳送測試通知")),
+
+    h("h3", {}, "語音播報"),
+    tg("voice", "語音播報"),
+    tg("voiceFamily", "家人出現時打招呼（同一人 10 分鐘一次）"),
+    tg("voicePets", "登記的寵物出現時唸名字"),
+    tg("voiceAlerts", "警報、找到東西時唸出來"),
+    h("p", { class: "note" }, "語音引擎：" + speaker.status),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: () => settings.voice ? speaker.say("你好，我是即時辨識") : toast("請先打開語音播報") }, "試聽")),
+
+    h("h3", {}, "手勢控制"),
+    tg("gestureFamilyOnly", "只接受登記的家人比手勢"),
+    tg("gesturePinchZoom", "🤏 捏合連續縮放"),
+    tg("gestureSwapHands", "左右手對調（左右手認反時打開）"),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: gestureMap }, "設定手勢動作")),
+
+    h("h3", {}, "位置"),
+    h("p", { class: "note" }, "找東西和警報會附上這個位置（例如這台裝置放在客廳）"), loc,
+
+    h("h3", {}, "網頁版做不到的功能"),
+    toggleRow("背景監看", "瀏覽器在背景或關螢幕時會停止相機，無法繼續辨識。需要背景監看請用 Android App。", false, () => {}, true),
+    toggleRow("手勢廣播給機器人程式", "網頁不能發送 Android 系統廣播。", false, () => {}, true),
+    caps.battery ? null : toggleRow("手勢唸出電量", "這個瀏覽器不提供電量資訊。", false, () => {}, true),
+    toggleRow("App 內下載更新", "網頁版不用下載：每次開啟會自動更新到最新版。", false, () => {}, true),
+
+    h("h3", {}, "版本與資料"),
+    h("p", {}, `目前版本：${VERSION}`),
+    h("div", { class: "buttons" },
+      h("button", { class: "btn", onclick: checkUpdate }, "檢查更新"),
+      h("button", { class: "btn", onclick: () => confirmSheet("重新下載模型？", "會刪除已下載的模型快取，下次開啟時重新下載（名單和設定會保留）。", "刪除快取", async () => {
+        for (const k of await caches.keys()) await caches.delete(k);
+        localStorage.removeItem("backend");
+        location.reload();
+      }) }, "重新下載模型"),
+      h("button", { class: "btn", onclick: () => confirmSheet("刪除所有資料？", "人臉、寵物名單、錄影、照片、找東西紀錄、設定都會刪除，無法復原。", "全部刪除", async () => {
+        indexedDB.deleteDatabase("vision-app");
+        localStorage.clear();
+        for (const k of await caches.keys()) await caches.delete(k);
+        location.reload();
+      }) }, "刪除所有資料")),
+  ]);
+}
+
+function gestureMap() {
+  const rows = Object.entries(GESTURE_LABELS).map(([g, label]) => {
+    const r = GestureMap.get(g, "R"), l = GestureMap.get(g, "L");
+    return { label, sub: r === l ? `左右手：${ACTIONS[r]}` : `右手：${ACTIONS[r]}　左手：${ACTIONS[l]}`, onClick: () => chooseHand(g, label) };
+  });
+  listSheet("手勢動作（點一下修改）", rows, [
+    { label: "恢復預設", onClick: () => { GestureMap.reset(); toast("已恢復預設"); } },
+    { label: "關閉" },
+  ]);
+}
+
+function chooseHand(g, label) {
+  listSheet(label, [
+    { label: "右手", onClick: () => chooseAction(g, label, ["R"]) },
+    { label: "左手", onClick: () => chooseAction(g, label, ["L"]) },
+    { label: "左右手一起設", onClick: () => chooseAction(g, label, ["R", "L"]) },
+  ], [{ label: "返回", onClick: gestureMap }]);
+}
+
+function chooseAction(g, label, hands) {
+  listSheet(`${label}（${hands.length > 1 ? "左右手" : hands[0] === "R" ? "右手" : "左手"}）`,
+    Object.entries(ACTIONS).map(([a, text]) => ({ label: text, onClick: () => { hands.forEach((hd) => GestureMap.set(g, hd, a)); gestureMap(); } })),
+    [{ label: "返回", onClick: gestureMap }]);
+}
+
+async function checkUpdate() {
+  const reg = await navigator.serviceWorker?.getRegistration();
+  if (!reg) { toast("這個瀏覽器沒有離線功能，重新整理就是最新版"); return; }
+  await reg.update();
+  if (reg.installing || reg.waiting) { toast("有新版本，重新載入中…"); setTimeout(() => location.reload(), 1500); } else toast("已經是最新版");
+}
+
+// ---------------- 啟動 ----------------
+progress.onProgress = (got, total, name) => {
+  if (!enrolling) showMessage(`下載${name === "ONNX Runtime" ? "執行環境" : "模型"}中… ${(got / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`);
+  if (got >= total) showMessage(null);
+};
+
+async function start() {
+  $("btnStart").disabled = true;
+  speaker.unlock();
+  try {
+    await startCamera();
+  } catch (e) {
+    $("btnStart").disabled = false;
+    $("startNote").textContent = e.name === "NotAllowedError" ? "需要相機權限才能辨識。請在瀏覽器設定允許使用相機。" : "相機啟動失敗：" + (e.message || e);
+    return;
+  }
+  $("start").hidden = true;
+  showMessage("載入中…");
+  await engine.init();
+  running = true;
+  schedule();
+  keepAwake();
+}
+
+async function keepAwake() {
+  try { if (caps.wakeLock && !document.hidden) wakeLock = await navigator.wakeLock.request("screen"); } catch { /* 不支援 */ }
+}
+
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden) {
+    if (recorder.active) recorder.stop();       // 離開畫面：錄影自動停止並存檔
+    return;
+  }
+  keepAwake();
+  if (running && (!cam.track || cam.track.readyState === "ended")) {
+    try { await startCamera(); } catch (e) { showMessage("相機啟動失敗：" + e.message); }
+  }
+});
+
+initSheet();
+$("btnStart").addEventListener("click", start);
+document.addEventListener("click", () => speaker.unlock(), { once: true });
+if (!navigator.mediaDevices?.getUserMedia) {
+  $("btnStart").disabled = true;
+  $("startNote").textContent = "這個瀏覽器不能使用相機（需要 HTTPS 和較新的瀏覽器）。";
+} else if (caps.isIOS && !caps.standalone) {
+  $("startNote").textContent = "建議：按 Safari 的「分享 → 加入主畫面」，之後從主畫面開啟，就像 App 一樣全螢幕。";
+}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => console.warn("service worker", e));
+
+// 除錯用：網址加上 ?debug 才會開放
+if (new URLSearchParams(location.search).has("debug")) window.__vision = { engine, cam, get last() { return last; } };

@@ -192,6 +192,31 @@ APK 從 35 MB 變成約 83 MB（自訂物品模型 19 MB、手勢模型 8 MB、M
 - 每一版都用固定金鑰簽章（GitHub Secrets：`SIGNING_KEYSTORE_B64`、`SIGNING_PASSWORD`），系統才允許覆蓋安裝；
   發佈到公開 repo 需要 `RELEASES_TOKEN`（只能寫入 vision-app-releases 的存取碼）。沒設定時照樣編譯，只是不發佈
 
+## 網頁版（PWA，給 iPhone／iPad／電腦）
+
+`web/` 是同一套功能的網頁版，部署在 Cloudflare Pages。用 Safari／Chrome 打開網址，
+iPhone 按「分享 → 加入主畫面」就像 App 一樣全螢幕開啟。辨識全部在裝置上進行，畫面不上傳。
+
+- 模型：ONNX Runtime Web 跑 YOLO11n、YuNet、SFace、YOLOE（`scripts/export_web_models.py` 產生，
+  權重存成 FP16 再轉回 FP32 計算，每個都和原本結果比對過）；MediaPipe 跑手勢和寵物特徵（和 App 同一個模型）
+- 硬體：第一次開啟自動測速 WebGPU 和 CPU（WebAssembly 多執行緒），GPU 結果要和 CPU 一致才採用。
+  不用 WebGL：ONNX Runtime 的 WebGL 後端算 YOLO11 的注意力層結果不對（實測）
+- 功能開關：物體、人臉、寵物、自訂物品、手勢、找東西記錄都可以單獨關；關掉的不下載也不執行。
+  第一次測速太慢會建議關閉比較重的功能；使用中連續 5 秒低於 3 fps，上方會提示關閉最耗時的那一個
+- 資料：名單（只有特徵數字）用 AES-256-GCM 加密存在瀏覽器的 IndexedDB，金鑰不可匯出；錄影、照片也只存在瀏覽器裡，
+  要存到相簿按「匯出」（手機上是「分享 → 儲存影片」）
+- 離線：全部功能都開時第一次下載約 100 MB（模型 57 MB＋執行環境 43 MB；關掉的功能不下載），之後沒網路也能開
+- 縮放：相機支援就用相機的縮放，不支援（例如 iPhone Safari）就裁切畫面（數位縮放）
+- 做不到的（設定裡顯示原因）：背景監看（瀏覽器在背景會停相機）、手勢廣播給機器人程式、
+  iPhone 震動、部分瀏覽器的電量、App 內下載更新（網頁每次開啟自動是最新版）
+- 錄影最長 10 分鐘（整段影片先放在記憶體）
+
+部署：CI 編好 APK 後會執行 `web/tools/build.mjs` 產生 `web/dist/`，再用 `wrangler pages deploy` 部署到專案 `vision-app-pwa`。
+需要 GitHub Secrets：`CLOUDFLARE_API_TOKEN`（權限：Account → Cloudflare Pages → Edit）和 `CLOUDFLARE_ACCOUNT_ID`；沒設定就只編譯不部署。
+Cloudflare Pages 單檔上限 25 MiB，ONNX Runtime 的 wasm（29 MB）會切成兩塊，在瀏覽器裡接回來。
+
+本機測試：`cd web && npm ci && node tools/build.mjs && node tools/serve.mjs`（需要先跑過 `scripts/export_web_models.py`）
+
 ## 安裝到手機
 
 1. 用手機瀏覽器打開這個 GitHub 專案頁面 → 右邊（或下方）的 **Releases** → **最新版 APK**
@@ -206,6 +231,7 @@ APK 從 35 MB 變成約 83 MB（自訂物品模型 19 MB、手勢模型 8 MB、M
 1. 用 Python 3.11 下載 YOLO11n、YuNet、SFace、寵物特徵、YOLOE、手勢模型並轉成 TFLite（有快取，`scripts/` 沒改就跳過）
 2. 用 Gradle 編譯 APK
 3. 發佈到 Releases 的「最新版 APK」
+4. 網頁版：產生 `web/dist/`，有設定 Cloudflare 的 Secrets 就部署到 Cloudflare Pages
 
 整個流程約 5–10 分鐘，可在 **Actions** 分頁看進度。也可以在 Actions 頁面手動按 **Run workflow**。
 
@@ -221,6 +247,9 @@ scripts/export_face_models.py 人臉模型轉換（YuNet、SFace → TFLite）
 scripts/export_custom_model.py 自訂物品模型（YOLOE-11s → 兩個輸入的 TFLite）＋詞彙特徵
 scripts/custom_vocab.txt      自訂物品詞彙表（中文|英文）
 scripts/download_gesture_model.py 手勢模型
+scripts/export_web_models.py  網頁版用的 ONNX 模型（FP16 權重，驗證後放到 web/models/）
+web/                          網頁版（PWA）：index.html、js/（app、engine、detector、face、pet、gesture、recorder…）、
+                              sw.js（離線快取）、_headers（COOP/COEP）、tools/build.mjs（產生 dist/）
 app/src/main/java/com/example/vision/
   MainActivity.kt             相機、統計、按鈕
   Detector.kt                 前處理、推論、後處理（NMS）

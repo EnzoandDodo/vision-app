@@ -141,16 +141,18 @@ def main():
     with torch.no_grad():
         ref = model(img, cls).numpy()
 
+    # ONNX 一律輸出：網頁版（PWA）直接用它；手機版沒有固定模型時再拿它轉 TFLite
+    onnx_file = ROOT / "custom_yoloe.onnx"
+    torch.onnx.export(model, (img, cls), str(onnx_file), input_names=["images", "cls_pe"],
+                      output_names=["output0"], opset_version=19, dynamo=False)
+    onnx.save(onnxslim.slim(onnx.load(str(onnx_file))), str(onnx_file))
+    np.savez(ROOT / "custom_yoloe_ref.npz", img=img.numpy(), cls=cls.numpy(), ref=ref)
+
     if PINNED.exists() and hashlib.sha256(PINNED.read_bytes()).hexdigest() == PINNED_SHA:
         print("使用已驗證的固定模型", PINNED.name)
         tflite = PINNED
     else:
         print("::warning::找不到固定的自訂物品模型或 SHA 不符，改成重新轉換")
-        onnx_file = ROOT / "custom_yoloe.onnx"
-        torch.onnx.export(model, (img, cls), str(onnx_file), input_names=["images", "cls_pe"],
-                          output_names=["output0"], opset_version=19, dynamo=False)
-        onnx.save(onnxslim.slim(onnx.load(str(onnx_file))), str(onnx_file))
-
         import onnx.helper
         if not hasattr(onnx.helper, "float32_to_bfloat16"):   # onnx_graphsurgeon 需要
             onnx.helper.float32_to_bfloat16 = lambda f: struct.unpack("=I", struct.pack("=f", f))[0] >> 16

@@ -1,0 +1,15 @@
+{
+  "name": "vision-app-web",
+  "private": true,
+  "version": "0.0.0",
+  "description": "即時辨識 網頁版（PWA）",
+  "type": "module",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "serve": "node tools/serve.mjs"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "1.5.0",
+    "onnxruntime-web": "1.31.1"
+  }
+}

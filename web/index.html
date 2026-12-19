@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#16305E">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="即時辨識">
+<title>即時辨識</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<pre id="stats"></pre>
+<div id="topRight">
+  <div id="recIndicator" hidden>● 錄影中 <span id="recTime">0:00</span></div>
+  <div id="zoomLabel" hidden>1.0×</div>
+</div>
+<div id="message" hidden></div>
+<div id="search" hidden></div>
+<div id="gesture" hidden></div>
+<div id="toast" hidden></div>
+<div id="alertBanner" hidden></div>
+<div id="slowBanner" hidden></div>
+
+<nav id="bar">
+  <button id="btnList">名單</button>
+  <button id="btnFind">找東西</button>
+  <button id="btnFlip">翻轉</button>
+  <button id="btnRecord">錄影</button>
+  <button id="btnSettings">設定</button>
+</nav>
+
+<div id="start">
+  <img src="icons/icon-192.png" alt="" width="96" height="96">
+  <h1>即時辨識</h1>
+  <p>認得登記的家人和寵物、分辨剪刀和刀叉、貓和狗。<br>
+     所有辨識都在這台裝置上進行，畫面不會上傳。</p>
+  <button id="btnStart">開始</button>
+  <p id="startNote" class="note"></p>
+</div>
+
+<div id="sheetBack" hidden><div id="sheet" role="dialog" aria-modal="true"></div></div>
+
+<noscript>需要開啟 JavaScript。</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,94 @@
+:root {
+  --navy: #16305E;
+  --bg: #111;
+  --card: #1e1e22;
+  --line: #333;
+  --text: #f2f2f2;
+  --dim: #9a9aa0;
+  --accent: #0a84ff;
+  --red: #ff453a;
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: #000; color: var(--text); overflow: hidden;
+  font-family: -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+button { font: inherit; color: inherit; }
+
+#stage { position: fixed; inset: 0; overflow: hidden; touch-action: none; }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform-origin: 50% 50%; }
+#overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+#stats { position: fixed; left: 8px; top: calc(8px + var(--safe-t)); margin: 0; padding: 6px 8px; font-size: 11px; line-height: 1.35;
+  background: rgba(0,0,0,.55); border-radius: 8px; max-width: 70vw; white-space: pre-wrap; pointer-events: none; }
+#stats:empty { display: none; }
+#topRight { position: fixed; right: 8px; top: calc(8px + var(--safe-t)); display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+#recIndicator { background: var(--red); padding: 4px 10px; border-radius: 14px; font-weight: 700; font-size: 14px; }
+#zoomLabel { background: rgba(0,0,0,.6); padding: 4px 10px; border-radius: 14px; font-size: 14px; }
+
+#message, #search, #gesture, #toast, #alertBanner, #slowBanner {
+  position: fixed; left: 50%; transform: translateX(-50%); max-width: 92vw; text-align: center;
+  padding: 10px 14px; border-radius: 12px; background: rgba(0,0,0,.75); font-size: 15px; }
+#message { top: 40%; font-size: 17px; }
+#search { bottom: calc(90px + var(--safe-b)); background: rgba(10,132,255,.9); cursor: pointer; }
+#gesture { bottom: calc(140px + var(--safe-b)); background: rgba(94,92,230,.9); }
+#toast { bottom: calc(190px + var(--safe-b)); }
+#alertBanner { top: calc(60px + var(--safe-t)); background: rgba(255,69,58,.95); font-weight: 700; font-size: 17px; cursor: pointer; }
+#slowBanner { top: calc(120px + var(--safe-t)); background: rgba(255,159,10,.95); color: #000; cursor: pointer; }
+[hidden] { display: none !important; }
+
+#bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-around;
+  padding: 10px 6px calc(10px + var(--safe-b)); background: linear-gradient(transparent, rgba(0,0,0,.75)); }
+#bar button { flex: 1; margin: 0 4px; padding: 12px 0; border: 0; border-radius: 12px; background: rgba(40,40,46,.85); font-size: 16px; }
+#bar button.on { background: var(--red); }
+
+#start { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: var(--navy); text-align: center; padding: 24px; }
+#start h1 { margin: 12px 0 6px; }
+#start p { color: #d6dcea; line-height: 1.6; }
+#start img { border-radius: 22px; }
+#btnStart { margin-top: 14px; padding: 14px 56px; border: 0; border-radius: 28px; background: #F3EBE3; color: var(--navy); font-size: 20px; font-weight: 700; }
+.note { font-size: 13px; color: var(--dim); }
+#start .note { color: #b8c2d8; max-width: 420px; }
+
+/* ---- 對話框 ---- */
+#sheetBack { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
+#sheet { background: var(--card); width: 100%; max-width: 640px; max-height: 88vh; overflow-y: auto; border-radius: 16px 16px 0 0;
+  padding: 16px 16px calc(16px + var(--safe-b)); -webkit-overflow-scrolling: touch; }
+#sheet h2 { margin: 0 0 12px; font-size: 19px; }
+#sheet h3 { margin: 18px 0 6px; font-size: 15px; color: var(--accent); }
+#sheet p { margin: 6px 0; line-height: 1.5; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.row .label { flex: 1; line-height: 1.35; }
+.row .sub { display: block; font-size: 12px; color: var(--dim); }
+.row.disabled { opacity: .5; }
+.item { display: block; width: 100%; text-align: left; padding: 13px 4px; border: 0; border-bottom: 1px solid var(--line); background: none; font-size: 16px; }
+.item:active { background: #2a2a30; }
+.buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; }
+.buttons button, .btn { padding: 10px 16px; border: 0; border-radius: 10px; background: #34343a; font-size: 15px; }
+.buttons button.primary, .btn.primary { background: var(--accent); }
+.buttons button.danger { background: var(--red); }
+input[type=text], input[type=url], select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: #2a2a30; color: var(--text); font-size: 16px; }
+label.check { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; }
+label.check input { margin-top: 3px; width: 20px; height: 20px; flex: none; }
+
+/* 開關 */
+.switch { position: relative; width: 50px; height: 30px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; border-radius: 15px; background: #48484e; transition: .2s; }
+.switch span::before { content: ""; position: absolute; width: 26px; height: 26px; left: 2px; top: 2px; border-radius: 50%; background: #fff; transition: .2s; }
+.switch input:checked + span { background: #30d158; }
+.switch input:checked + span::before { transform: translateX(20px); }
+.switch input:disabled + span { opacity: .4; }
+
+table.bench { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.bench td { padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.thumb { width: 100%; border-radius: 8px; margin: 6px 0; }
+.sighting { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.sighting img { width: 96px; height: 72px; object-fit: cover; border-radius: 6px; flex: none; background: #333; }
+
+/* 回放 */
+#player { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+#player video { display: block; width: 100%; }
+#player canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.timeline .item { font-size: 14px; }

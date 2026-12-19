@@ -1,0 +1,184 @@
+// 警報、語音播報、推播（ntfy）、找東西的記錄
+import { settings, caps } from "./settings.js";
+import { KNIFE, SCISSORS, NAMES, Vocab, labelName } from "./labels.js";
+import { idb } from "./storage.js";
+
+// ---- 語音 ----
+const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
+export const speaker = {
+  voice: null,
+  status: "不支援",
+  lastGreet: new Map(),
+  init() {
+    if (!("speechSynthesis" in window)) { this.status = "這個瀏覽器沒有語音功能"; return; }
+    const pick = () => {
+      const vs = speechSynthesis.getVoices();
+      this.voice = vs.find((v) => /zh[-_]TW/i.test(v.lang)) || vs.find((v) => /zh[-_](HK|Hant)/i.test(v.lang)) ||
+        vs.find((v) => /^zh/i.test(v.lang)) || null;
+      this.status = this.voice ? `可用（${this.voice.name}）` : (vs.length ? "沒有中文語音，請到系統設定下載" : "載入中…");
+    };
+    pick();
+    speechSynthesis.onvoiceschanged = pick;
+  },
+  /** iOS 要在使用者點擊時先講一次，之後才能自動播報 */
+  unlock() {
+    if (this.unlocked || !("speechSynthesis" in window)) return;
+    this.unlocked = true;
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    speechSynthesis.speak(u);
+  },
+  say(text, urgent = false) {
+    if (!settings.voice || !("speechSynthesis" in window)) return;
+    const clean = text.replace(EMOJI, "").trim();
+    if (!clean) return;
+    if (urgent) speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = this.voice?.lang || "zh-TW";
+    if (this.voice) u.voice = this.voice;
+    speechSynthesis.speak(u);
+  },
+  stop() { if ("speechSynthesis" in window) speechSynthesis.cancel(); },
+  greet(faces, petNames) {
+    if (!settings.voice) return;
+    const now = performance.now();
+    const cooled = (k) => {
+      const last = this.lastGreet.get(k);
+      if (last !== undefined && now - last < 10 * 60000) return false;
+      this.lastGreet.set(k, now);
+      return true;
+    };
+    if (settings.voiceFamily) {
+      for (const n of new Set(faces.filter((f) => f.state === "KNOWN").map((f) => f.name))) if (cooled("p:" + n)) this.say(`${n}，你好`);
+    }
+    if (settings.voicePets) {
+      for (const n of new Set(petNames)) if (cooled("a:" + n)) this.say(`看到${n}`);
+    }
+  },
+};
+
+// ---- 推播（只送文字，預設關閉）----
+export async function push(title, message) {
+  // 標題放在網址參數（HTTP 標頭不能放中文）；純文字 POST 不需要 CORS 預檢
+  const url = `${settings.pushServer.replace(/\/+$/, "")}/${encodeURIComponent(settings.pushTopic)}` +
+    `?title=${encodeURIComponent(title)}&priority=high&tags=warning`;
+  const r = await fetch(url, { method: "POST", body: message });
+  return `HTTP ${r.status}`;
+}
+
+// ---- 聲音 ----
+let audio = null;
+function beep() {
+  try {
+    audio ??= new AudioContext();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = 880;
+    g.gain.value = 0.3;
+    o.connect(g).connect(audio.destination);
+    o.start();
+    o.stop(audio.currentTime + 0.4);
+  } catch (e) { console.warn("無法播放提示音", e); }
+}
+
+// ---- 警報 ----
+const COOLDOWN_MS = 10000;
+const DANGER = new Set([KNIFE, SCISSORS]);
+
+export class AlertManager {
+  constructor() { this.lastAlert = new Map(); this.alertedFaces = new Set(); this.pausedUntil = 0; this.onAlert = null; this.onPhoto = null; }
+  get paused() { return performance.now() < this.pausedUntil; }
+
+  check(objects, faces) {
+    const now = performance.now();
+    const visible = new Set(faces.map((f) => f.trackId));
+    if (now < this.pausedUntil) { this.retain(visible); return; }
+    if (settings.dangerAlert) {
+      const danger = objects.filter((o) => o.isNew && DANGER.has(o.cls));
+      if (danger.length) this.fire("danger", `⚠️ 偵測到${[...new Set(danger.map((o) => NAMES[o.cls]))].join("、")}`, now);
+    }
+    if (settings.strangerAlert) {
+      const s = faces.filter((f) => f.state === "STRANGER" && f.confirmedStranger && !this.alertedFaces.has(f.trackId));
+      if (s.length) {
+        s.forEach((f) => this.alertedFaces.add(f.trackId));
+        if (this.fire("stranger", `⚠️ 陌生人出現（${s.length} 位）`, now) && settings.strangerPhoto) this.onPhoto?.("stranger");
+      }
+    }
+    this.retain(visible);
+  }
+
+  retain(visible) { for (const id of [...this.alertedFaces]) if (!visible.has(id)) this.alertedFaces.delete(id); }
+
+  found(message) { this.lastAlert.delete("found"); this.fire("found", message, performance.now()); }
+
+  fire(kind, message, now) {
+    const last = this.lastAlert.get(kind);
+    if (last !== undefined && now - last < COOLDOWN_MS) return false;
+    this.lastAlert.set(kind, now);
+    if (settings.vibrate && caps.vibrate) navigator.vibrate([250, 120, 250]);
+    if (settings.sound) beep();
+    this.onAlert?.(message);
+    return true;
+  }
+}
+
+// ---- 找東西：每種東西記住最後看到的時間、位置和縮圖（只存在這台裝置）----
+export const FINDABLE = new Set([67, 65, 63, 73, 24, 26, 28, 25, 39, 41, 40, 45, 76, 43, 42, 44,
+  64, 66, 74, 75, 77, 78, 79, 32, 29, 27, 34, 35, 38, 36, 31, 30, 33, 37, 46, 47, 49]);
+
+export class ObjectMemory {
+  constructor() { this.lastSaved = new Map(); this.index = {}; }
+
+  async load() { this.index = (await idb.get("kv", "sightings")) || {}; return this; }
+
+  key(cls) { return Vocab.isCustom(cls) ? "c:" + Vocab.nameOf(cls) : String(cls); }
+  clsOf(key) {
+    if (key.startsWith("c:")) { const i = Vocab.names.indexOf(key.slice(2)); return i >= 0 ? Vocab.BASE + i : null; }
+    const c = parseInt(key, 10);
+    return FINDABLE.has(c) ? c : null;
+  }
+
+  update(objects, frame) {
+    const now = Date.now();
+    for (const o of objects) {
+      const custom = Vocab.isCustom(o.cls);
+      if ((!FINDABLE.has(o.cls) && !custom) || o.score < (custom ? 0.35 : 0.5)) continue;
+      if (now - (this.lastSaved.get(o.cls) ?? 0) < 20000) continue;
+      this.lastSaved.set(o.cls, now);
+      const k = this.key(o.cls);
+      this.index[k] = { time: now, location: settings.location };
+      this.saveThumb(k, o, frame);
+      idb.set("kv", "sightings", this.index);
+    }
+  }
+
+  saveThumb(k, o, frame) {
+    const W = 480, H = Math.round(frame.height * W / frame.width);
+    const c = Object.assign(document.createElement("canvas"), { width: W, height: H });
+    const x = c.getContext("2d");
+    x.drawImage(frame, 0, 0, W, H);
+    x.strokeStyle = "rgb(255,214,10)";
+    x.lineWidth = 5;
+    x.strokeRect(o.left * W, o.top * H, (o.right - o.left) * W, (o.bottom - o.top) * H);
+    c.toBlob((b) => b && idb.set("blobs", "thumb:" + k, b), "image/jpeg", 0.8);
+  }
+
+  all() {
+    return Object.entries(this.index).map(([k, v]) => ({ key: k, cls: this.clsOf(k), ...v }))
+      .filter((s) => s.cls !== null).sort((a, b) => b.time - a.time);
+  }
+
+  thumb(key) { return idb.get("blobs", "thumb:" + key); }
+
+  async clear() {
+    for (const k of Object.keys(this.index)) await idb.del("blobs", "thumb:" + k);
+    this.index = {}; this.lastSaved.clear();
+    await idb.set("kv", "sightings", this.index);
+  }
+}
+
+export function ago(time) {
+  const min = Math.floor((Date.now() - time) / 60000);
+  return min < 1 ? "剛剛" : min < 60 ? `${min}分鐘前` : `${Math.floor(min / 60)}小時前`;
+}
+
+export { labelName };

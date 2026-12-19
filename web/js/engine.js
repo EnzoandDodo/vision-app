@@ -1,0 +1,363 @@
+// 每一幀的辨識流程：物體 → 自訂物品 → 追蹤 → 人臉 → 寵物 → 手勢 → 找東西 → 警報 → 語音
+// （和 Android 版 VisionEngine.kt 相同的順序與規則）
+import { settings, caps } from "./settings.js";
+import { PERSON, Vocab, labelName } from "./labels.js";
+import { ObjectTracker } from "./tracker.js";
+import { Detector, CustomDetector, benchmark, preprocess } from "./detector.js";
+import { FacePipeline, MATCH_THRESHOLD } from "./face.js";
+import { PetPipeline, PET_THRESHOLD } from "./pet.js";
+import { GestureControl, GestureMap, GESTURE_LABELS, PINCH_LABEL, handLabel } from "./gesture.js";
+import { EmbeddingDB } from "./storage.js";
+import { AlertManager, ObjectMemory, speaker, push, ago } from "./alerts.js";
+import { fetchModelText, fetchModelBuffer, BACKENDS } from "./runtime.js";
+
+const PAUSE_MS = 10 * 60000;
+const IDLE_AFTER_MS = 5000;
+
+export class Engine {
+  constructor() {
+    this.ui = {};                 // onMessage, onToast, onEnrollStatus, onAlert, onGesture, onSlow
+    this.camera = null;           // 相機動作（拍照、錄影、縮放、翻轉），由 app.js 提供
+    this.recorder = null;
+    this.tracker = new ObjectTracker();
+    this.customTracker = new ObjectTracker(1_000_000);
+    this.alerts = new AlertManager();
+    this.memory = new ObjectMemory();
+    this.faceDb = new EmbeddingDB("faces", MATCH_THRESHOLD);
+    this.petDb = new EmbeddingDB("pets", PET_THRESHOLD);
+    this.detector = null;
+    this.parts = {};              // face、pet、custom、gesture：{obj, loading, error}
+    this.customObjects = [];
+    this.customItemsChanged = true;
+    this.frameNo = 0;
+    this.searchCls = null;
+    this.pendingFaceEnroll = null;
+    this.pendingPetEnroll = null;
+    this.requestBenchmark = false;
+    this.handSeenAt = 0;
+    this.pinch = { allowed: false, zoom0: 1, shown: 0 };
+    this.lastGestureShown = null;
+    this.lastProcessed = 0;
+    this.lastActivity = 0;
+    this.mode = "全速";
+    this.resetStats();
+    this.statsText = "";
+    this.slowWindows = 0;
+  }
+
+  async init() {
+    speaker.init();
+    await Promise.all([this.faceDb.load(), this.petDb.load(), this.memory.load()]);
+    try { await Vocab.load(fetchModelText, fetchModelBuffer); } catch (e) { console.warn("詞彙表載入失敗", e); }
+    this.alerts.onAlert = (msg) => {
+      this.ui.onAlert?.(msg);
+      if (settings.voiceAlerts) speaker.say(msg, true);
+      if (settings.pushEnabled) push("VisionApp 警報", msg).catch((e) => console.warn("推播失敗", e));
+    };
+    this.alerts.onPhoto = (prefix) => this.camera?.photo(prefix);
+  }
+
+  resetStats() {
+    this.st = { start: 0, frames: 0, pre: 0, infer: 0, post: 0, face: 0, pet: 0, custom: 0, nCustom: 0, gesture: 0, nGesture: 0 };
+  }
+
+  // ---- 載入模型（背景載入，載好之前那一段先跳過）----
+  part(name, open) {
+    const p = (this.parts[name] ??= { obj: null, loading: null, error: null });
+    if (p.obj || p.error) return p.obj;
+    if (!p.loading) {
+      p.loading = open().then((o) => { p.obj = o; this.ui.onToast?.(`${PART_NAMES[name]}已載入`); })
+        .catch((e) => { console.error(name, e); p.error = String(e.message || e); this.ui.onToast?.(`${PART_NAMES[name]}無法使用：${p.error}`); })
+        .finally(() => { p.loading = null; this.ui.onMessage?.(null); });
+      this.ui.onMessage?.(`載入${PART_NAMES[name]}中…`);
+    }
+    return null;
+  }
+
+  unload(name) {
+    const p = this.parts[name];
+    if (p?.obj) { p.obj.release(); p.obj = null; }
+    if (p) p.error = null;
+  }
+
+  async ensureDetector(frame) {
+    if (this.requestBenchmark) {
+      this.requestBenchmark = false;
+      this.detector?.release();
+      this.detector = null;
+      localStorage.removeItem("backend");
+    }
+    if (this.detector) return this.detector;
+    const saved = localStorage.getItem("backend");
+    if (saved) {
+      try {
+        this.ui.onMessage?.("載入模型中…");
+        this.detector = await Detector.open(saved);
+        this.ui.onMessage?.(null);
+        return this.detector;
+      } catch (e) { console.warn("上次的硬體無法使用，重新測速", e); }
+    }
+    const { detector, results } = await benchmark(frame, (m) => this.ui.onMessage?.(m));
+    this.detector = detector;
+    localStorage.setItem("backend", detector.ep);
+    localStorage.setItem("benchmark", JSON.stringify({ time: Date.now(), results }));
+    this.ui.onMessage?.(null);
+    this.ui.onBenchmark?.(results, detector);
+    this.resetStats();
+    // 換了硬體：其他模型也重新載入
+    for (const n of Object.keys(this.parts)) this.unload(n);
+    return detector;
+  }
+
+  shouldProcess(now) {
+    const enrolling = this.pendingFaceEnroll || this.pendingPetEnroll || this.parts.face?.obj?.isEnrolling || this.parts.pet?.obj?.isEnrolling;
+    if (enrolling) return true;
+    let maxFps = Infinity;
+    const reasons = [];
+    if (settings.powerSave) { maxFps = 15; reasons.push("省電"); }
+    if (settings.idleSlowdown && this.lastActivity && now - this.lastActivity > IDLE_AFTER_MS && maxFps > 5) { maxFps = 5; reasons.push("閒置"); }
+    this.mode = reasons.length ? `${reasons.join("+")} ≤${maxFps} fps` : "全速";
+    if (maxFps !== Infinity && now - this.lastProcessed < 1000 / maxFps) return false;
+    this.lastProcessed = now;
+    if (!this.lastActivity) this.lastActivity = now;
+    return true;
+  }
+
+  /** frame：轉正後的畫面（canvas）。回傳要畫的結果，沒處理就回傳 null */
+  async analyze(frame) {
+    const det = await this.ensureDetector(frame);
+    const now0 = performance.now();
+    if (!this.shouldProcess(now0)) return null;
+    this.frameNo++;
+
+    let objects = [], r = null;
+    if (settings.objects || settings.faces || settings.pets) {
+      r = await det.detect(frame);
+      objects = this.tracker.update(r.detections);
+    }
+    const custom = await this.runCustom(r, frame);
+    const allObjects = custom.length ? [...objects, ...custom] : objects;
+    const shownObjects = settings.objects ? allObjects : custom;
+
+    // 人臉：有人（或正在登記）才跑
+    let faces = { faces: [], ms: 0 };
+    if (settings.faces || this.pendingFaceEnroll) {
+      const fp = this.part("face", () => FacePipeline.open(det.ep, this.faceDb).then((f) => {
+        f.onEnrollStatus = (m, d) => this.ui.onEnrollStatus?.(m, d); return f;
+      }));
+      if (fp) {
+        if (this.pendingFaceEnroll) { fp.startEnroll(this.pendingFaceEnroll); this.pendingFaceEnroll = null; }
+        faces = await fp.process(frame, objects.some((o) => o.cls === PERSON));
+      }
+    }
+
+    // 寵物：有貓狗（或正在登記）才跑
+    let petNames = new Map();
+    if (settings.pets || this.pendingPetEnroll) {
+      const pp = this.part("pet", () => PetPipeline.open(this.petDb).then((p) => {
+        p.onEnrollStatus = (m, d) => this.ui.onEnrollStatus?.(m, d); return p;
+      }));
+      if (pp) {
+        if (this.pendingPetEnroll) { pp.startEnroll(this.pendingPetEnroll.cls, this.pendingPetEnroll.name); this.pendingPetEnroll = null; }
+        const t = performance.now();
+        petNames = await pp.process(frame, objects);
+        this.st.pet += performance.now() - t;
+      }
+    }
+
+    this.runGesture(frame, objects, faces.faces, allObjects, petNames);
+
+    if (settings.memory) this.memory.update(allObjects, frame);
+    if (this.searchCls !== null && allObjects.some((o) => o.cls === this.searchCls)) {
+      const c = this.searchCls;
+      this.searchCls = null;
+      this.ui.onSearch?.(null);
+      this.alerts.found(`🔍 找到了：${labelName(c)}${settings.location ? `（${settings.location}）` : ""}`);
+    }
+    this.alerts.check(objects, faces.faces);
+    speaker.greet(faces.faces, [...petNames.values()].map((s) => s.replace(/ \d+%$/, "")));
+
+    const now = performance.now();
+    if (allObjects.length || faces.faces.length) this.lastActivity = now;
+    this.updateStats(r, faces, now);
+    this.recorder?.frame(shownObjects, faces.faces, petNames);
+    return { objects: shownObjects, faces: faces.faces, petNames, stats: this.statsText || det.label };
+  }
+
+  updateStats(r, faces, now) {
+    const s = this.st;
+    if (!s.start) s.start = now;
+    s.frames++;
+    if (r) { s.pre += r.preMs; s.infer += r.inferMs; s.post += r.postMs; }
+    s.face += faces.ms;
+    if (now - s.start < 1000) return;
+    const fps = s.frames * 1000 / (now - s.start);
+    const f = (v, n = s.frames) => (v / Math.max(n, 1)).toFixed(1);
+    const err = Object.entries(this.parts).filter(([, p]) => p.error).map(([k, p]) => `${PART_NAMES[k]}錯誤：${p.error}`);
+    this.statsText = [
+      this.detector.label,
+      `處理 ${fps.toFixed(1)} fps（${this.mode}）`,
+      `前處理 ${f(s.pre)} ms`, `推論   ${f(s.infer)} ms`, `後處理 ${f(s.post)} ms`,
+      `人臉   ${f(s.face)} ms（已登記 ${this.faceDb.count()} 人、${this.petDb.count()} 隻寵物）`,
+      s.pet ? `寵物   ${f(s.pet)} ms` : "",
+      s.nCustom ? `自訂   ${f(s.custom, s.nCustom)} ms（${this.parts.custom.obj?.ep === "webgpu" ? "GPU" : "CPU"}，${this.parts.custom.obj?.slots.length} 種，每 ${this.customEvery()} 幀）` : "",
+      s.nGesture ? `手勢   ${f(s.gesture, s.nGesture)} ms（${s.nGesture} 次）` : "",
+      this.alerts.paused ? "警報暫停中" : "",
+      settings.location ? `位置：${settings.location}` : "",
+      ...err,
+    ].filter(Boolean).join("\n");
+    // 太慢（< 3 fps，而且不是省電／閒置造成的）連續 5 秒：建議關閉最耗時的功能
+    if (fps < 3 && this.mode === "全速") {
+      if (++this.slowWindows === 5) this.ui.onSlow?.(this.heaviest(s));
+    } else this.slowWindows = 0;
+    this.lastFps = fps;
+    this.resetStats();
+    this.st.start = now;
+  }
+
+  heaviest(s) {
+    const cost = [
+      ["customItems", s.nCustom ? s.custom / this.customEvery() / s.nCustom : 0],
+      ["gestures", s.gesture / Math.max(s.frames, 1)],
+      ["faces", s.face / Math.max(s.frames, 1)],
+      ["pets", s.pet / Math.max(s.frames, 1)],
+    ].filter(([k, v]) => settings[k] && v > 0).sort((a, b) => b[1] - a[1]);
+    return cost.map(([k, v]) => ({ key: k, ms: v }));
+  }
+
+  // ---- 自訂物品：共用 320 輸入圖，每隔幾幀跑一次 ----
+  customEvery() { return 4 * (settings.powerSave ? 2 : 1); }
+
+  async runCustom(r, frame) {
+    if (!settings.customItems || !Vocab.names.length) {
+      if (this.customObjects.length) { this.customObjects = []; this.customTracker.clear(); }
+      return [];
+    }
+    const cd = this.part("custom", () => CustomDetector.open(this.detector.ep).then((c) => { this.customItemsChanged = true; return c; }));
+    if (!cd) return [];
+    if (this.customItemsChanged) {
+      this.customItemsChanged = false;
+      cd.setItems(Vocab.selected());
+      this.customTracker.clear();
+      this.customObjects = [];
+    }
+    if (!cd.slots.length) return [];
+    if (this.frameNo % this.customEvery() !== 0) {
+      return (this.customObjects = this.customObjects.map((o) => (o.isNew ? { ...o, isNew: false } : o)));
+    }
+    const t = performance.now();
+    const input = r?.input ?? preprocess(frame);
+    const dets = await cd.detect(input);
+    this.st.custom += performance.now() - t; this.st.nCustom++;
+    return (this.customObjects = this.customTracker.update(dets));
+  }
+
+  // ---- 手勢 ----
+  runGesture(frame, objects, faces, allObjects, petNames) {
+    if (!settings.gestures) return;
+    const now = performance.now();
+    const every = now - this.handSeenAt < 1500 ? 1 : objects.some((o) => o.cls === PERSON) ? 2 : 6;
+    if (this.frameNo % every !== 0) return;
+    const g = this.part("gesture", () => GestureControl.open(this.detector.ep !== "wasm"));
+    if (!g) return;
+    g.swapHands = settings.gestureSwapHands;
+    let res;
+    try { res = g.process(frame); } catch (e) {
+      console.error("手勢辨識失敗", e);
+      this.parts.gesture.error = String(e.message || e);
+      return;
+    }
+    this.st.gesture += res.ms; this.st.nGesture++;
+    if (res.handVisible) this.handSeenAt = now;
+    if (res.current !== this.lastGestureShown) {
+      this.lastGestureShown = res.current;
+      if (res.current) this.ui.onGesture?.(res.current);
+    }
+    const family = faces.filter((f) => f.state === "KNOWN").map((f) => f.name);
+    const blocked = settings.gestureFamilyOnly && !family.length;
+
+    if (res.pinchScale !== null) {
+      if (!settings.gesturePinchZoom) return;
+      if (res.pinchStarted) {
+        this.pinch.allowed = !blocked;
+        if (blocked) { this.ui.onGesture?.("手勢只接受登記的家人（設定可改）"); return; }
+        this.pinch.zoom0 = this.camera?.currentZoom() ?? 1;
+        this.pinch.shown = 0;
+      }
+      if (!this.pinch.allowed || Number.isNaN(res.pinchScale)) return;
+      const z = this.camera?.zoomTo(this.pinch.zoom0 * Math.pow(res.pinchScale, 1.5));
+      if (z !== undefined && Math.abs(z - this.pinch.shown) >= 0.1) {
+        this.pinch.shown = z;
+        this.ui.onGesture?.(`${PINCH_LABEL} ${z.toFixed(1)}×`);
+      }
+      return;
+    }
+    const fired = res.triggered;
+    if (!fired) return;
+    const name = `${handLabel(res.hand)} ${GESTURE_LABELS[fired] ?? fired}`;
+    if (blocked) { this.ui.onGesture?.("手勢只接受登記的家人（設定可改）"); return; }
+    const action = GestureMap.get(fired, res.hand);
+    Promise.resolve(this.gestureAction(action, faces, allObjects, petNames, family[0]))
+      .then((reply) => reply && this.ui.onGesture?.(`${name}：${reply}`));
+  }
+
+  async gestureAction(action, faces, objects, petNames, person) {
+    const say = (t, spoken = t) => { speaker.say(spoken); return t; };
+    switch (action) {
+      case "NONE": return null;
+      case "DESCRIBE": return say(this.describe(faces, objects, petNames));
+      case "PAUSE_ALERTS":
+        if (this.alerts.paused) { this.alerts.pausedUntil = 0; return say("警報恢復"); }
+        this.alerts.pausedUntil = performance.now() + PAUSE_MS;
+        return say("警報暫停十分鐘（再比一次恢復）", "警報暫停十分鐘");
+      case "PHOTO": return say(await this.camera.photo("photo"), "拍照");
+      case "STOP": speaker.stop(); this.searchCls = null; this.ui.onSearch?.(null); return "停止語音、取消找東西";
+      case "RECENT": {
+        const list = this.memory.all().slice(0, 3);
+        return say(list.length ? list.map((s) => `${labelName(s.cls)}${ago(s.time)}${s.location ? "在" + s.location : ""}看到`).join("；") : "還沒有找東西的紀錄");
+      }
+      case "RECORD": return say(this.camera.toggleRecord());
+      case "ZOOM_STEP": return say(this.camera.zoomStep());
+      case "ZOOM_IN": return say(this.camera.zoomBy(1));
+      case "ZOOM_OUT": return say(this.camera.zoomBy(-1));
+      case "ZOOM_RESET": this.camera.zoomTo(1); return say("回到 1 倍");
+      case "FLIP": return say(await this.camera.flip());
+      case "TIME": { const d = new Date(); return say(`現在 ${d.getHours()} 點 ${d.getMinutes()} 分`); }
+      case "BATTERY": {
+        if (!caps.battery) return say("這個瀏覽器無法讀取電量");
+        const b = await navigator.getBattery();
+        return say(`電量百分之 ${Math.round(b.level * 100)}${b.charging ? "，充電中" : ""}`);
+      }
+      case "CALL_FAMILY": {
+        const msg = `🤙 ${person || "有人"}比了打電話的手勢，可能需要幫忙`;
+        this.ui.onAlert?.(msg);
+        if (settings.pushEnabled) { push("VisionApp 警報", msg).catch(() => {}); return say("已通知家人"); }
+        return say("推播沒開，只有這支手機顯示", "已發出通知");
+      }
+      case "VOICE_TOGGLE":
+        if (settings.voice) { speaker.say("語音播報關閉"); settings.voice = false; return "語音播報關閉"; }
+        settings.voice = true;
+        return say("語音播報開啟");
+      default: return null;
+    }
+  }
+
+  describe(faces, objects, petNames) {
+    const parts = [...new Set(faces.filter((f) => f.state === "KNOWN").map((f) => f.name))];
+    const strangers = faces.filter((f) => f.state === "STRANGER").length;
+    if (strangers) parts.push(`${strangers}位陌生人`);
+    parts.push(...new Set([...petNames.values()].map((s) => s.replace(/ \d+%$/, ""))));
+    const counts = new Map();
+    for (const o of objects) {
+      if (o.cls === PERSON || petNames.has(o.id)) continue;
+      const n = labelName(o.cls);
+      counts.set(n, (counts.get(n) || 0) + 1);
+    }
+    for (const [n, c] of counts) parts.push(c > 1 ? `${c}個${n}` : n);
+    return parts.length ? "我看到：" + parts.join("、") : "畫面上沒有看到東西";
+  }
+}
+
+export const PART_NAMES = { face: "人臉模型", pet: "寵物模型", custom: "自訂物品模型", gesture: "手勢模型" };
+export const FEATURE_NAMES = { customItems: "自訂物品", gestures: "手勢控制", faces: "人臉辨識", pets: "寵物辨識" };
+export { BACKENDS };

@@ -1,0 +1,52 @@
+// 設定（存在 localStorage，只在這台裝置）。預設值和 Android 版相同。
+const DEFAULTS = {
+  // 警報
+  strangerAlert: true, dangerAlert: true, vibrate: true, sound: false, strangerPhoto: false,
+  // 效能
+  powerSave: false, idleSlowdown: true, showStats: true,
+  // 推播（預設關閉，只傳文字）
+  pushEnabled: false, pushServer: "https://ntfy.sh", pushTopic: "", location: "",
+  // 語音
+  voice: true, voiceFamily: true, voicePets: true, voiceAlerts: true,
+  // 功能開關（跑不動可以關掉）
+  objects: true, faces: true, pets: true, customItems: true, gestures: true, memory: true,
+  // 手勢
+  gestureFamilyOnly: true, gesturePinchZoom: true, gestureSwapHands: false,
+  // 網頁版專用
+  maxWidth: 640,          // 辨識用的畫面寬度（越小越快）
+  autoTuned: false,       // 第一次測速後已自動調整過
+};
+
+let cache = null;
+
+function load() {
+  if (!cache) {
+    try { cache = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("settings") || "{}") }; } catch { cache = { ...DEFAULTS }; }
+    if (!cache.pushTopic) {
+      const chars = "abcdefghijkmnpqrstuvwxyz23456789";
+      const r = crypto.getRandomValues(new Uint8Array(16));
+      cache.pushTopic = "vision-" + Array.from(r, (b) => chars[b % chars.length]).join("");
+      save();
+    }
+  }
+  return cache;
+}
+
+function save() { localStorage.setItem("settings", JSON.stringify(cache)); }
+
+export const settings = new Proxy({}, {
+  get: (_, k) => load()[k],
+  set: (_, k, v) => { load()[k] = v; save(); return true; },
+});
+
+/** 這個瀏覽器能做什麼（做不到的功能在設定裡顯示原因並停用） */
+export const caps = {
+  vibrate: "vibrate" in navigator,
+  battery: "getBattery" in navigator,
+  wakeLock: "wakeLock" in navigator,
+  share: !!navigator.canShare,
+  mediaRecorder: "MediaRecorder" in window,
+  notifications: "Notification" in window,
+  isIOS: /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1),
+  standalone: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
+};
