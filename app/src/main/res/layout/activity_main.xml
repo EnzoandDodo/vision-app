@@ -25,6 +25,21 @@
         android:textColor="#FFFFFF"
         android:textSize="12sp" />
 
+    <!-- 錄影中 -->
+    <TextView
+        android:id="@+id/recIndicator"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="12dp"
+        android:background="#E6FF3B30"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <!-- 警報橫幅 -->
     <TextView
         android:id="@+id/alertBanner"
@@ -108,6 +123,13 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="翻轉" />
+
+        <Button
+            android:id="@+id/btnRecord"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="錄影" />
 
         <Button
             android:id="@+id/btnSettings"

@@ -44,6 +44,9 @@ class VisionEngine(private val context: Context) : Closeable {
 
     @Volatile var listener: Listener? = null
 
+    /** 錄影中：每一幀的辨識結果寫進這裡（VisionService 設定） */
+    @Volatile var recordingLog: RecordingLog? = null
+
     val settings = Settings(context)
     val more = MoreSettings(context)
     val faceDb = FaceDatabase(context)
@@ -108,6 +111,7 @@ class VisionEngine(private val context: Context) : Closeable {
     }
 
     fun analyze(image: ImageProxy) {
+        val arrivedAt = SystemClock.elapsedRealtime()   // 錄影記錄用：這幀進來的時間
         image.use {
             val det = try {
                 ensureDetector(image)
@@ -189,6 +193,9 @@ class VisionEngine(private val context: Context) : Closeable {
                 )
                 resetStats()
                 windowStart = now
+            }
+            recordingLog?.let { log ->
+                runCatching { log.frame(arrivedAt, allObjects, faces.faces, petNames, r.frameWidth, r.frameHeight) }
             }
             listener?.onFrame(
                 Frame(allObjects, faces.faces, petNames, r.frameWidth, r.frameHeight,

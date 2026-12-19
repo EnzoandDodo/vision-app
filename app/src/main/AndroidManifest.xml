@@ -12,6 +12,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 檢查更新：下載新版後交給系統安裝（使用者要按「安裝」確認） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 錄影「存到相簿」：只有 Android 9 以下需要（10 以上用 MediaStore 不用權限） -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <!-- 語音播報：Android 11 以上要宣告才看得到手機的文字轉語音引擎 -->
     <queries>
@@ -39,6 +43,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:label="回放錄影"
+            android:screenOrientation="portrait" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

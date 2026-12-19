@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -46,12 +47,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var enrollStatus: TextView
     private lateinit var searchStatus: TextView
     private lateinit var gestureStatus: TextView
+    private lateinit var recIndicator: TextView
+    private lateinit var btnRecord: Button
 
     private var service: VisionService? = null
     private val engine: VisionEngine? get() = service?.engine
     private var bound = false
     private val hideBanner = Runnable { alertBanner.visibility = View.GONE }
     private val hideGesture = Runnable { gestureStatus.visibility = View.GONE }
+    private val recTick = object : Runnable {
+        override fun run() {
+            updateRecordingUi()
+            if (service?.isRecording == true) recIndicator.postDelayed(this, 1000)
+        }
+    }
+    /** 等使用者允許「儲存空間」權限後要存到相簿的錄影（Android 9 以下） */
+    private var pendingExport: RecordingStore.Item? = null
+    private val storagePermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            val item = pendingExport
+            pendingExport = null
+            if (ok && item != null) exportRecording(item)
+            else if (!ok) Toast.makeText(this, "需要儲存空間權限才能存到相簿", Toast.LENGTH_LONG).show()
+        }
 
     // 設定在服務還沒連上時也要能讀
     private lateinit var settings: Settings
@@ -94,7 +112,9 @@ class MainActivity : AppCompatActivity() {
             val s = (binder as VisionService.LocalBinder).service
             service = s
             s.engine.listener = uiListener
+            s.onRecordingChanged = { runOnUiThread { updateRecordingUi() } }
             s.attachPreview(previewView.surfaceProvider)
+            updateRecordingUi()
             overlay.mirror = s.useFrontCamera
             s.cameraError?.let { stats.text = "相機啟動失敗：$it" }
             updateSearchStatus()
@@ -115,6 +135,8 @@ class MainActivity : AppCompatActivity() {
         enrollStatus = findViewById(R.id.enrollStatus)
         searchStatus = findViewById(R.id.searchStatus)
         gestureStatus = findViewById(R.id.gestureStatus)
+        recIndicator = findViewById(R.id.recIndicator)
+        btnRecord = findViewById(R.id.btnRecord)
         stats.text = "載入模型中…"
 
         settings = Settings(this)
@@ -130,8 +152,15 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnLists).setOnClickListener { showLists() }
         findViewById<Button>(R.id.btnFind).setOnClickListener { showFind() }
         findViewById<Button>(R.id.btnFlip).setOnClickListener {
-            service?.let { it.flipCamera(); overlay.mirror = it.useFrontCamera }
+            service?.let {
+                if (it.isRecording) {
+                    Toast.makeText(this, "錄影中不能翻轉鏡頭，請先停止錄影", Toast.LENGTH_SHORT).show()
+                } else {
+                    it.flipCamera(); overlay.mirror = it.useFrontCamera
+                }
+            }
         }
+        btnRecord.setOnClickListener { onRecordButton() }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
     }
 
@@ -159,6 +188,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         service?.let {
+            it.onRecordingChanged = null
             it.engine.listener = null
             it.detachPreview()
         }
@@ -209,6 +239,104 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    // ---- 錄影 ----
+
+    private fun onRecordButton() {
+        val s = service ?: run { requireEngine(); return }
+        if (s.isRecording) {
+            s.stopRecording()
+            return
+        }
+        val count = RecordingStore.list(this).size
+        AlertDialog.Builder(this)
+            .setTitle("錄影")
+            .setItems(arrayOf("開始錄影", "查看錄影（$count 段）")) { _, which ->
+                if (which == 0) startRecording() else showRecordings()
+            }
+            .show()
+    }
+
+    private fun startRecording() {
+        val s = service ?: return
+        val err = s.startRecording()
+        if (err != null) Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+        else Toast.makeText(this, "開始錄影（不錄聲音；離開畫面會自動停止並存檔）", Toast.LENGTH_SHORT).show()
+        updateRecordingUi()
+    }
+
+    private fun updateRecordingUi() {
+        val s = service
+        val rec = s?.isRecording == true
+        btnRecord.text = if (rec) "■ 停止" else "錄影"
+        if (rec) {
+            val started = s!!.recordingStartedAt
+            recIndicator.text = if (started == 0L) "● 準備錄影…"
+            else "● 錄影中 " + RecordingStore.formatTime(SystemClock.elapsedRealtime() - started)
+            recIndicator.visibility = View.VISIBLE
+            recIndicator.removeCallbacks(recTick)
+            recIndicator.postDelayed(recTick, 1000)
+        } else {
+            recIndicator.visibility = View.GONE
+            recIndicator.removeCallbacks(recTick)
+        }
+    }
+
+    private fun showRecordings() {
+        val items = RecordingStore.list(this)
+        if (items.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("錄影").setMessage("還沒有錄影。按「錄影 → 開始錄影」就可以錄。")
+                .setPositiveButton("關閉", null).show()
+            return
+        }
+        val labels = items.map {
+            DateUtils.formatDateTime(this, it.time, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or
+                DateUtils.FORMAT_NUMERIC_DATE) + "　" + RecordingStore.formatTime(it.durationMs) +
+                "　%.1f MB".format(it.video.length() / 1048576f)
+        }
+        val total = items.sumOf { it.video.length() + it.log.length() } / 1048576f
+        AlertDialog.Builder(this)
+            .setTitle("錄影（%d 段，%.0f MB）".format(items.size, total))
+            .setItems(labels.toTypedArray()) { _, which -> showRecordingActions(items[which]) }
+            .setNeutralButton("全部刪除") { _, _ ->
+                confirmDelete("全部 ${items.size} 段錄影") { items.forEach { RecordingStore.delete(it) } }
+            }
+            .setNegativeButton("關閉", null)
+            .show()
+    }
+
+    private fun showRecordingActions(item: RecordingStore.Item) {
+        AlertDialog.Builder(this)
+            .setTitle(RecordingStore.formatTime(item.durationMs) + " 的錄影")
+            .setItems(arrayOf("播放（顯示辨識框）", "存到相簿（只有影片，沒有框）", "刪除")) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(this, PlayerActivity::class.java)
+                        .putExtra(PlayerActivity.EXTRA_VIDEO, item.video.path))
+                    1 -> exportRecording(item)
+                    else -> confirmDelete("這段錄影") { RecordingStore.delete(item) }
+                }
+            }
+            .setNegativeButton("返回") { _, _ -> showRecordings() }
+            .show()
+    }
+
+    private fun exportRecording(item: RecordingStore.Item) {
+        if (RecordingStore.exportNeedsPermission && ContextCompat.checkSelfPermission(
+                this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingExport = item
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        Toast.makeText(this, "存到相簿中…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val err = RecordingStore.exportToGallery(applicationContext, item)
+            runOnUiThread {
+                Toast.makeText(this, err?.let { "存到相簿失敗：$it" } ?: "已存到相簿（影片 / 即時辨識）",
+                    Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
 
     private fun requireEngine(): VisionEngine? = engine ?: run {
         Toast.makeText(this, "還在啟動中，請稍候", Toast.LENGTH_SHORT).show(); null

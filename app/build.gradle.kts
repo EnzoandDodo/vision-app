@@ -70,6 +70,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+    implementation("androidx.camera:camera-video:$camerax")
 
     val litert = "1.0.1"
     implementation("com.google.ai.edge.litert:litert:$litert")
