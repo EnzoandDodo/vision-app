@@ -1,13 +1,14 @@
 """產生網頁版（PWA）用的模型，放到 web/models/。
 
-要先跑過 export_custom_model.py（產生 custom_yoloe.onnx）、download_pet_model.py、download_gesture_model.py、download_audio_model.py。
+要先跑過 export_custom_model.py（產生 custom_yoloe.onnx）、download_pet_model.py、download_gesture_model.py、download_audio_model.py、export_clap.py。
 
   yolo11n.onnx         物體偵測   輸入 [1,3,320,320] RGB 0..1，輸出 [1,84,2100]（cx,cy,w,h 像素 + 80 類分數）
   yunet_256x320.onnx   人臉偵測   輸入 [1,3,256,320] BGR 0..255
   sface.onnx           人臉特徵   輸入 [1,3,112,112] RGB 0..255（OpenCV 的 SFace 先做 BGR→RGB），輸出 128 維
   custom_yoloe.onnx    自訂物品   輸入 images [1,3,320,320] + cls_pe [1,16,512]，輸出 [1,20,2100]
   pet_embedder.tflite  寵物特徵   （MediaPipe ImageEmbedder 直接讀 TFLite）
-  gesture_recognizer.task、custom_vocab.txt/.bin
+  gesture_recognizer.task、custom_vocab.txt/.bin、yamnet.tflite
+  clap_audio.onnx、clap_text.onnx、clap_vocab.json/.bin、clap_bpe.json（export_clap.py 產生）
 
 大模型的權重存成 FP16（檔案小一半），載入時轉回 FP32 計算，每個都和原本 FP32 結果比對。
 Cloudflare Pages 單檔上限 25 MiB：超過 24 MiB 的檔案切成好幾塊，網頁再接回來。
@@ -24,40 +25,12 @@ from onnx import helper, numpy_helper, TensorProto
 import onnxruntime as ort
 
 from download_face_models import download
+from onnx_fp16 import fp16_weights
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT.parent / "app" / "src" / "main" / "assets"
 OUT = ROOT.parent / "web" / "models"
 CHUNK = 24 * 1024 * 1024
-
-
-def fp16_weights(src: Path, dst: Path):
-    """把大的 float32 權重改存 FP16，後面接一個 Cast 轉回 FP32（ORT 載入時會先算好，計算仍是 FP32）。"""
-    m = onnx.load(str(src))
-    g = m.graph
-    new_inits, casts = [], []
-    for init in g.initializer:
-        if init.data_type == TensorProto.FLOAT and int(np.prod(init.dims)) >= 64:
-            arr = numpy_helper.to_array(init)
-            if np.abs(arr).max() < 65000:
-                h = numpy_helper.from_array(arr.astype(np.float16), init.name + "__fp16")
-                new_inits.append(h)
-                casts.append(helper.make_node("Cast", [h.name], [init.name], to=TensorProto.FLOAT,
-                                              name=init.name + "__cast"))
-                continue
-        new_inits.append(init)
-    del g.initializer[:]
-    g.initializer.extend(new_inits)
-    # 舊版 ONNX 檔（例如 SFace）把權重也列成圖的輸入；改成 Cast 產生後要從輸入移除，否則名稱重複
-    converted = {c.output[0] for c in casts}
-    keep_inputs = [i for i in g.input if i.name not in converted]
-    del g.input[:]
-    g.input.extend(keep_inputs)
-    nodes = list(g.node)
-    del g.node[:]
-    g.node.extend(casts + nodes)
-    onnx.checker.check_model(m)
-    onnx.save(m, str(dst))
 
 
 def run(path: Path, feeds: dict):
@@ -141,6 +114,9 @@ def yoloe():
 def copy_assets():
     for n in ["pet_embedder.tflite", "gesture_recognizer.task", "yamnet.tflite", "custom_vocab.txt", "custom_vocab.bin"]:
         shutil.copy(ASSETS / n, OUT / n)
+    # 聲音 CLAP（export_clap.py 產生）
+    for p in sorted((ROOT / "clap_out").iterdir()):
+        shutil.copy(p, OUT / p.name)
 
 
 def split_and_manifest():

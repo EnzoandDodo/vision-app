@@ -3,7 +3,8 @@ import * as ort from "../vendor/ort/ort.min.mjs";
 
 export { ort };
 
-const MODEL_DIR = "models/";
+// 用這個檔的位置算（在 Web Worker 裡也對）
+const MODEL_DIR = new URL("../models/", import.meta.url).href;
 let manifest = null;
 
 async function getManifest() {

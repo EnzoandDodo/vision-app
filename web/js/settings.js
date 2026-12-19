@@ -14,6 +14,7 @@ const DEFAULTS = {
   gestureFamilyOnly: true, gesturePinchZoom: true, gestureSwapHands: false,
   // 聲音辨識（麥克風預設關閉；不錄音、不存檔、不上傳）
   soundEnabled: false, soundShow: true, soundPetVoice: true, soundAlertKeys: null,
+  clapEnabled: null, clapCustom: [], clapAlerts: [],   // clapEnabled null：電腦預設開、手機預設關
   // 網頁版專用
   maxWidth: 640,          // 辨識用的畫面寬度（越小越快）
   autoTuned: false,       // 第一次測速後已自動調整過
@@ -45,6 +46,7 @@ export const settings = new Proxy({}, {
 
 /** 這個瀏覽器能做什麼（做不到的功能在設定裡顯示原因並停用） */
 export const caps = {
+  // CLAP 開放描述聲音辨識：模型約 150 MB，執行時要 1 GB 以上記憶體 → iPhone／iPad 的 Safari 會被系統關掉，所以停用
   vibrate: "vibrate" in navigator,
   mic: !!(navigator.mediaDevices?.getUserMedia && (window.AudioContext || window.webkitAudioContext)),
   battery: "getBattery" in navigator,
@@ -53,5 +55,10 @@ export const caps = {
   mediaRecorder: "MediaRecorder" in window,
   notifications: "Notification" in window,
   isIOS: /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1),
+  isMobile: /Android|Mobi|iP(hone|ad|od)/.test(navigator.userAgent),
   standalone: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
 };
+
+caps.clap = caps.mic && !caps.isIOS && typeof Worker !== "undefined";
+/** CLAP 是否開啟：沒設定過時，電腦預設開、Android 手機預設關 */
+export const clapOn = () => caps.clap && (settings.clapEnabled ?? !caps.isMobile);

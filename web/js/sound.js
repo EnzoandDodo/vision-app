@@ -4,6 +4,7 @@ import { fetchModel } from "./runtime.js";
 
 const WINDOW_S = 0.975;      // YAMNet 一次看 0.975 秒
 const HOP_MS = 500;          // 每 0.5 秒分析一次
+const LONG_S = 5;            // 另外留最近 5 秒給 CLAP（開放描述的聲音辨識）用
 
 let groupsP = null;
 /** {threshold, alertThreshold, groups:[{key,name,alert,classes}]} */
@@ -60,6 +61,9 @@ export class SoundMonitor {
       this.win = Math.round(WINDOW_S * rate);
       this.ring = new Float32Array(this.win);
       this.pos = 0; this.filled = 0;
+      this.longN = Math.round(LONG_S * rate);
+      this.long = new Float32Array(this.longN);
+      this.lpos = 0; this.lfilled = 0;
       const src = this.ctx.createMediaStreamSource(this.stream);
       const push = (data) => {
         for (let i = 0; i < data.length; i++) {
@@ -67,6 +71,11 @@ export class SoundMonitor {
           this.pos = (this.pos + 1) % this.win;
         }
         this.filled = Math.min(this.win, this.filled + data.length);
+        for (let i = 0; i < data.length; i++) {
+          this.long[this.lpos] = data[i];
+          this.lpos = (this.lpos + 1) % this.longN;
+        }
+        this.lfilled = Math.min(this.longN, this.lfilled + data.length);
       };
       if (this.ctx.audioWorklet) {
         const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
@@ -135,6 +144,19 @@ export class SoundMonitor {
     }
     out.sort((a, b) => b.score - a.score);
     this.onResult(out);
+  }
+
+  /** 最近 seconds 秒的聲音（按時間順序）與取樣率；還不夠長就回傳 null */
+  recent(seconds = LONG_S) {
+    if (!this.running || !this.long) return null;
+    const n = Math.min(this.longN, Math.round(seconds * this.ctx.sampleRate));
+    if (this.lfilled < n) return null;
+    const out = new Float32Array(n);
+    let start = (this.lpos - n + this.longN) % this.longN;
+    const first = Math.min(n, this.longN - start);
+    out.set(this.long.subarray(start, start + first));
+    if (first < n) out.set(this.long.subarray(0, n - first), first);
+    return { samples: out, rate: this.ctx.sampleRate };
   }
 
   stop() {

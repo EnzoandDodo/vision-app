@@ -1,6 +1,6 @@
 // 每一幀的辨識流程：物體 → 自訂物品 → 追蹤 → 人臉 → 寵物 → 手勢 → 找東西 → 警報 → 語音
 // （和 Android 版 VisionEngine.kt 相同的順序與規則）
-import { settings, caps } from "./settings.js";
+import { settings, caps, clapOn } from "./settings.js";
 import { PERSON, CAT, DOG, Vocab, labelName } from "./labels.js";
 import { ObjectTracker } from "./tracker.js";
 import { Detector, CustomDetector, benchmark, preprocess } from "./detector.js";
@@ -11,6 +11,7 @@ import { EmbeddingDB } from "./storage.js";
 import { AlertManager, ObjectMemory, speaker, push, ago } from "./alerts.js";
 import { fetchModelText, fetchModelBuffer, BACKENDS, gpuBroken } from "./runtime.js";
 import { SoundMonitor } from "./sound.js";
+import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 
 const PAUSE_MS = 10 * 60000;
 const IDLE_AFTER_MS = 5000;
@@ -48,6 +49,9 @@ export class Engine {
     this.sound = new SoundMonitor((r) => this.onSound(r));
     this.soundSeen = new Map(); this.soundHitAt = new Map(); this.soundLog = []; this.lastPetCall = 0;
     this.visiblePets = [];
+    this.clap = new ClapMonitor(this.sound, (r) => this.onClap(r));
+    this.clap.onStatus = (t) => { this.clapStatus = t; this.showSoundLabel(); };
+    this.yamText = null; this.clapText = null; this.clapStatus = null; this.clapHitAt = new Map();
   }
 
   async init() {
@@ -214,15 +218,55 @@ export class Engine {
   }
 
   // ---- 聲音辨識 ----
-  async startSound() { return this.sound.start(); }
-  stopSound() { this.sound.stop(); this.ui.onSound?.(null); }
+  async startSound() {
+    const ok = await this.sound.start();
+    if (ok && clapOn()) this.startClap();
+    return ok;
+  }
+  stopSound() { this.clap.stop(); this.sound.stop(); this.yamText = this.clapText = null; this.ui.onSound?.(null); }
+
+  /** CLAP 在背景下載、載入；失敗不影響 YAMNet */
+  async startClap() {
+    if (!this.sound.running) return false;
+    const ok = await this.clap.start();
+    if (!ok) { this.clapStatus = null; this.showSoundLabel(); this.ui.onToast?.("開放描述聲音辨識無法啟動：" + this.clap.error); }
+    return ok;
+  }
+  stopClap() { this.clap.stop(); }
+
+  showSoundLabel() {
+    const t = [this.yamText, this.clapStatus || this.clapText].filter(Boolean).join("　");
+    this.ui.onSound?.(settings.soundShow && t ? t : null);
+  }
+
+  /** CLAP 結果：{name, prob, sim, background, custom} 或 null */
+  onClap(r) {
+    const ok = r && !r.background && r.prob >= SHOW_PROB && r.sim >= SHOW_SIM;
+    this.clapText = ok ? `🎧 ${r.name}` : null;
+    this.showSoundLabel();
+    if (!ok) return;
+    const now = performance.now(), key = "clap:" + r.name;
+    const prev = this.soundSeen.get(key);
+    this.soundSeen.set(key, now);
+    if (prev === undefined || now - prev > 10000) {
+      this.soundLog.push([Date.now(), "🎧 " + r.name]);
+      if (this.soundLog.length > 50) this.soundLog.shift();
+      this.lastActivity = now;
+    }
+    // 自選警報：連續兩次（每 3 秒一次，所以 7 秒內）或一次就很確定
+    if ((settings.clapAlerts || []).includes(r.name) && r.prob >= 0.6 && r.sim >= 0.3) {
+      const last = this.clapHitAt.get(r.name);
+      this.clapHitAt.set(r.name, now);
+      if (r.prob >= 0.85 || (last !== undefined && now - last <= 7000)) this.alerts.sound(key, `🎧 聽到${r.name}`);
+    }
+  }
   recentSounds() { return [...this.soundLog].reverse(); }
 
   /** list: [{group, score}]（分數由高到低） */
   onSound(list) {
     const now = performance.now();
-    this.ui.onSound?.(settings.soundShow && list.length
-      ? list.slice(0, 2).map((r) => `🔊 ${r.group.name} ${Math.round(r.score * 100)}%`).join("　") : null);
+    this.yamText = list.length ? list.slice(0, 2).map((r) => `🔊 ${r.group.name} ${Math.round(r.score * 100)}%`).join("　") : null;
+    this.showSoundLabel();
     const groups = this.sound.groups;
     if (!groups) return;
     const keys = new Set(settings.soundAlertKeys || groups.groups.filter((g) => g.alert).map((g) => g.key));
@@ -269,6 +313,7 @@ export class Engine {
       s.nGesture ? `手勢   ${f(s.gesture, s.nGesture)} ms（${s.nGesture} 次）` : "",
       this.alerts.paused ? "警報暫停中" : "",
       this.sound.running ? `聲音   ${this.sound.lastMs.toFixed(1)} ms（每 0.5 秒）` : this.sound.error ? `聲音辨識錯誤：${this.sound.error}` : "",
+      this.clap.running && this.clap.ready ? `CLAP   ${Math.round(this.clap.lastMs)} ms（${this.clap.ep === "webgpu" ? "GPU" : "CPU"}，每 3 秒）` : "",
       settings.location ? `位置：${settings.location}` : "",
       ...err,
     ].filter(Boolean).join("\n");

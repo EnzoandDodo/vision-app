@@ -19,3 +19,5 @@ scripts/custom_yoloe_tf/
 .kotlin/
 scripts/yolo11n_gl_float16.tflite
 scripts/*.npz
+scripts/clap_work/
+scripts/clap_out/

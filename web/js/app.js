@@ -1,6 +1,6 @@
 // 主畫面：相機、每幀辨識、畫框、按鈕與選單
 import { Engine, FEATURE_NAMES, BACKENDS } from "./engine.js";
-import { settings, caps } from "./settings.js";
+import { settings, caps, clapOn } from "./settings.js";
 import { labelName, labelColor, FACE_COLORS, faceText, NAMES, CAT, DOG, Vocab } from "./labels.js";
 import { speaker, push, ago, FINDABLE } from "./alerts.js";
 import { Recorder, RecordingStore, formatTime, entryAt, exportVideo } from "./recorder.js";
@@ -696,6 +696,16 @@ function showSettings() {
       h("button", { class: "btn", onclick: showRecentSounds }, "最近聽到的"),
       h("button", { class: "btn", onclick: showSoundAlerts }, "選擇警報聲音")),
     engine.sound.error ? h("p", { class: "note" }, "⚠️ " + engine.sound.error) : null,
+    h("h3", {}, "開放描述聲音辨識（CLAP，電腦版）"),
+    caps.clap ? clapToggle() : toggleRow("聽懂更多聲音（CLAP）", caps.isIOS
+      ? "iPhone／iPad 記憶體不夠跑這個模型（約 150 MB，執行要 1 GB 以上），請在電腦上使用"
+      : "這個瀏覽器不支援", false, () => {}, true),
+    caps.clap ? h("p", { class: "note" }, `另外辨識 110 多種家裡常見的聲音（例如拉拉鍊、鑰匙開門、果汁機、垃圾車音樂），也能自己用英文描述新的聲音。要先打開上面的「聽聲音」。第一次要下載約 145 MB，每 3 秒分析一次最近 5 秒。${caps.isMobile ? "手機上比較耗電、耗記憶體，預設關閉。" : ""}`) : null,
+    caps.clap && engine.clap.ready ? h("p", { class: "note" }, `目前：${engine.clap.ep === "webgpu" ? "GPU" : "CPU"}${engine.clap.lastMs ? `，每次 ${Math.round(engine.clap.lastMs)} ms` : ""}${engine.clap.note ? "（" + engine.clap.note + "）" : ""}`) : null,
+    caps.clap ? h("div", { class: "buttons" },
+      h("button", { class: "btn", onclick: showClapCustom }, "自訂聲音描述"),
+      h("button", { class: "btn", onclick: showClapAlerts }, "選擇警報（CLAP）")) : null,
+    caps.clap && engine.clap.error ? h("p", { class: "note" }, "⚠️ " + engine.clap.error) : null,
 
     h("h3", {}, "位置"),
     h("p", { class: "note" }, "找東西和警報會附上這個位置（例如這台裝置放在客廳）"), loc,
@@ -740,6 +750,54 @@ function soundToggle() {
     else row.querySelector("input").checked = false;
   });
   return row;
+}
+
+function clapToggle() {
+  return toggleRow("聽懂更多聲音（CLAP）", caps.isMobile ? "手機預設關閉" : "電腦預設開啟", clapOn(), async (v) => {
+    settings.clapEnabled = v;
+    if (!v) { engine.stopClap(); return; }
+    if (!settings.soundEnabled || !engine.sound.running) { toast("打開「聽聲音」並按「開始」之後就會啟動"); return; }
+    toast("下載聲音模型中（約 145 MB，只有第一次）…", 4000);
+    if (await engine.startClap()) toast("CLAP 已啟動（" + (engine.clap.ep === "webgpu" ? "GPU" : "CPU") + "）");
+  });
+}
+
+function showClapCustom() {
+  const list = settings.clapCustom || [];
+  const name = h("input", { type: "text", placeholder: "顯示的名字，例如：貓抓沙發", maxlength: 20 });
+  const prompt = h("input", { type: "text", placeholder: "英文描述，例如：a cat scratching a sofa", maxlength: 120 });
+  sheet("自訂聲音描述", [
+    h("p", { class: "note" }, "用英文描述聲音（模型只懂英文），越具體越準，例如「a cat scratching a sofa」、「a dog drinking water from a bowl」。第一次新增要下載約 127 MB 的文字模型。"),
+    ...list.map((c) => h("div", { class: "row" }, h("div", { class: "label" }, c.name, h("span", { class: "sub" }, c.prompt)),
+      h("button", { class: "btn", onclick: () => { engine.clap.removeCustom(c.name); settings.clapAlerts = (settings.clapAlerts || []).filter((n) => n !== c.name); showClapCustom(); } }, "刪除"))),
+    list.length ? null : h("p", { class: "note" }, "還沒有自訂描述。"),
+    h("p", {}, "名字"), name, h("p", {}, "英文描述"), prompt,
+  ], [
+    { label: "關閉" },
+    { label: "新增", kind: "primary", keepOpen: true, onClick: async () => {
+      const n = name.value.trim(), p = prompt.value.trim();
+      if (!n || !p) { toast("請填名字和英文描述"); return; }
+      if (/[^\x20-\x7e]/.test(p)) { toast("描述請用英文"); return; }
+      toast("處理中（第一次要下載文字模型）…", 60000);
+      try { await engine.clap.addCustom(n, p); toast("已新增：" + n); showClapCustom(); }
+      catch (e) { toast("新增失敗：" + (e.message || e), 5000); }
+    } },
+  ]);
+}
+
+async function showClapAlerts() {
+  let names;
+  try { names = await engine.clap.names(); } catch (e) { toast("無法載入清單：" + e.message); return; }
+  const sel = new Set(settings.clapAlerts || []);
+  sheet("要警報的聲音（CLAP）", [
+    h("p", { class: "note" }, "CLAP 比較容易認錯相近的聲音（例如吸塵器和吹風機），預設不警報；需要時自己勾選。同一種聲音 30 秒內只警報一次。"),
+    ...names.map((n) => h("label", { class: "row" }, h("div", { class: "label" }, n),
+      h("input", { type: "checkbox", checked: sel.has(n), onchange: (e) => (e.target.checked ? sel.add(n) : sel.delete(n)) }))),
+  ], [
+    { label: "全部取消", onClick: () => { settings.clapAlerts = []; toast("已全部取消"); } },
+    { label: "取消" },
+    { label: "儲存", kind: "primary", onClick: () => { settings.clapAlerts = [...sel]; toast("已儲存"); } },
+  ]);
 }
 
 async function showRecentSounds() {
