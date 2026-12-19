@@ -89,7 +89,7 @@ class Detector(context: Context, val backend: Backend) : Closeable {
                 .setPrecisionLossAllowed(true)       // FP16 運算
                 .setInferencePreference(GpuDelegateFactory.Options.INFERENCE_PREFERENCE_SUSTAINED_SPEED)
                 // 把編譯好的 GPU 程式存起來，第二次開啟 App 會快很多
-                .setSerializationParams(context.codeCacheDir.absolutePath, "yolo11n_320_${backend.name}_v1")
+                .setSerializationParams(context.codeCacheDir.absolutePath, "yolo11n_320_${backend.name}_v2")
             val delegate = GpuDelegate(options)
             try {
                 interpreter = Interpreter(model, Interpreter.Options().addDelegate(delegate))
@@ -105,7 +105,7 @@ class Detector(context: Context, val backend: Backend) : Closeable {
                     .setAllowFp16(true)
                     .setUseNnapiCpu(false)   // 不要用 NNAPI 自己的 CPU 版本（通常比 XNNPACK 慢）
                     .setCacheDir(context.codeCacheDir.absolutePath)
-                    .setModelToken("yolo11n_320_${backend.name}_v1")
+                    .setModelToken("yolo11n_320_${backend.name}_v2")
             )
             try {
                 // NNAPI 不支援的運算由 CPU（XNNPACK）接手
