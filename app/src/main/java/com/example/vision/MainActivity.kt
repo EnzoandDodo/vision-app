@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var overlay: OverlayView
     private lateinit var stats: TextView
     private lateinit var alertBanner: TextView
+    private lateinit var updateBanner: TextView
     private lateinit var enrollStatus: TextView
     private lateinit var searchStatus: TextView
     private lateinit var gestureStatus: TextView
@@ -129,6 +130,8 @@ class MainActivity : AppCompatActivity() {
         overlay = findViewById(R.id.overlay)
         stats = findViewById(R.id.stats)
         alertBanner = findViewById(R.id.alertBanner)
+        updateBanner = findViewById(R.id.updateBanner)
+        updateBanner.setOnClickListener { updater.known?.let { showUpdate(it) } }
         enrollStatus = findViewById(R.id.enrollStatus)
         searchStatus = findViewById(R.id.searchStatus)
         gestureStatus = findViewById(R.id.gestureStatus)
@@ -172,8 +175,16 @@ class MainActivity : AppCompatActivity() {
             PackageManager.PERMISSION_GRANTED
         ) need.add(Manifest.permission.POST_NOTIFICATIONS)
         if (need.isEmpty()) startAndBind() else permissions.launch(need.toTypedArray())
+        refreshUpdateBanner()
         if (updater.shouldAutoCheck()) {
-            updater.check { r, _ -> if (r != null && r.versionCode != updater.skipped) showUpdate(r) }
+            updater.check { r, _ ->
+                refreshUpdateBanner()
+                // 新版本第一次發現時跳出說明；之後只留橫幅，不會每次開 App 都跳
+                if (r != null && r.versionCode != updater.skipped && r.versionCode != updater.prompted) {
+                    updater.prompted = r.versionCode
+                    showUpdate(r)
+                }
+            }
         }
     }
 
@@ -533,11 +544,23 @@ class MainActivity : AppCompatActivity() {
     private fun checkUpdateNow() {
         Toast.makeText(this, "檢查更新中…", Toast.LENGTH_SHORT).show()
         updater.check { r, err ->
+            refreshUpdateBanner()
             when {
                 err != null -> Toast.makeText(this, "檢查更新失敗：$err", Toast.LENGTH_LONG).show()
                 r == null -> Toast.makeText(this, "已經是最新版", Toast.LENGTH_SHORT).show()
                 else -> showUpdate(r)
             }
+        }
+    }
+
+    /** 上方的「有新版本」橫幅：按「略過這版」或已經更新就不顯示 */
+    private fun refreshUpdateBanner() {
+        val r = updater.known
+        if (r == null || r.versionCode == updater.skipped || !updater.autoCheck) {
+            updateBanner.visibility = View.GONE
+        } else {
+            updateBanner.text = "⬆ 有新版本 ${r.title.ifBlank { "v${r.versionCode}" }}　點這裡更新"
+            updateBanner.visibility = View.VISIBLE
         }
     }
 
@@ -548,7 +571,7 @@ class MainActivity : AppCompatActivity() {
         ui.info(r.notes.ifBlank { "（沒有更新說明）" })
         ui.note("大小 %.0f MB。設定和名單會保留。".format(r.size / 1e6))
         ui.show(
-            SheetUi.Btn("略過這版") { updater.skipped = r.versionCode },
+            SheetUi.Btn("略過這版") { updater.skipped = r.versionCode; refreshUpdateBanner() },
             SheetUi.Btn("稍後"),
             SheetUi.Btn("更新", SheetUi.Kind.PRIMARY) { startUpdate(r) },
         )
@@ -765,8 +788,15 @@ class MainActivity : AppCompatActivity() {
 
         ui.section("版本與更新")
         ui.info("目前版本：${BuildConfig.VERSION_NAME}（${updater.currentVersion}）")
-        ui.toggle("開 App 時自動檢查更新", "最多每 3 小時一次，只連 GitHub", { updater.autoCheck }) { updater.autoCheck = it }
-        ui.buttons(ui.button("檢查更新") { checkUpdateNow() })
+        val known = updater.known
+        if (known != null) ui.info("🆕 有新版本：${known.title.ifBlank { "v${known.versionCode}" }}")
+        ui.toggle("開 App 時自動檢查更新", "最多每小時一次，只連 GitHub；有新版本時上方會顯示提醒", { updater.autoCheck }) {
+            updater.autoCheck = it
+            refreshUpdateBanner()
+        }
+        if (known != null) ui.buttons(ui.button("檢查更新") { ui.dismiss(); checkUpdateNow() },
+            ui.button("更新到新版", SheetUi.Kind.PRIMARY) { ui.dismiss(); showUpdate(known) })
+        else ui.buttons(ui.button("檢查更新") { ui.dismiss(); checkUpdateNow() })
 
         ui.show(SheetUi.Btn("關閉"))
     }

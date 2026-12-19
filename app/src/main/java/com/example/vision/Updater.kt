@@ -27,7 +27,7 @@ class Updater(private val context: Context) {
     companion object {
         private const val TAG = "Updater"
         private const val PREFS = "updater"
-        private const val CHECK_EVERY_MS = 3 * 60 * 60_000L   // 自動檢查：最多每 3 小時一次
+        private const val CHECK_EVERY_MS = 60 * 60_000L   // 自動檢查：最多每小時一次
         private const val TIMEOUT_MS = 15_000
     }
 
@@ -50,6 +50,26 @@ class Updater(private val context: Context) {
     var skipped: Long
         get() = prefs.getLong("skipped", 0)
         set(v) = prefs.edit().putLong("skipped", v).apply()
+
+    /** 上次查到、還沒裝的新版本（存起來：沒網路時開 App 也看得到更新提醒） */
+    var known: Release?
+        get() {
+            val v = prefs.getLong("k_ver", 0)
+            if (v <= currentVersion) return null
+            return Release(v, prefs.getString("k_title", "") ?: "", prefs.getString("k_notes", "") ?: "",
+                prefs.getString("k_url", "") ?: "", prefs.getLong("k_size", 0))
+        }
+        set(r) {
+            val e = prefs.edit()
+            if (r == null) e.remove("k_ver") else e.putLong("k_ver", r.versionCode).putString("k_title", r.title)
+                .putString("k_notes", r.notes).putString("k_url", r.apkUrl).putLong("k_size", r.size)
+            e.apply()
+        }
+
+    /** 已經自動跳出過更新視窗的版本（同一版只自動跳一次，之後用橫幅提醒） */
+    var prompted: Long
+        get() = prefs.getLong("prompted", 0)
+        set(v) = prefs.edit().putLong("prompted", v).apply()
 
     /** 開 App 時呼叫：距離上次檢查夠久才真的檢查 */
     fun shouldAutoCheck(): Boolean =
@@ -93,6 +113,7 @@ class Updater(private val context: Context) {
                 Log.w(TAG, "檢查更新失敗", e)
                 Pair(null, e.message ?: e.javaClass.simpleName)
             }
+            if (result.second == null) known = result.first   // 查成功才更新記錄（查不到網路就保留上次的）
             main.post { done(result.first, result.second) }
         }
     }
