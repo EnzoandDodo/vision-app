@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -29,7 +28,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -710,159 +708,108 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSettings() {
         val e = requireEngine() ?: return
-        val pad = dp(16)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
+        val ui = SheetUi(this)
+        ui.title("設定")
+
+        ui.section("功能開關（跑不動可以關掉）")
+        ui.toggle("自訂物品（鑰匙、眼鏡…）",
+            "在「名單 → 自訂物品」選要偵測的東西（目前 ${CustomVocab.selected(this).size} 種）。比主模型慢約 3 倍，每 4 幀才跑一次",
+            { p7.customItems }) { p7.customItems = it; e.customItemsChanged = true }
+        ui.toggle("手勢控制", "比手勢拍照、錄影、縮放、唸時間…", { p7.gestures }) { p7.gestures = it }
+        ui.note("自訂物品準確度看東西而定：眼鏡、帽子、枕頭、平板比較準；手錶、筆、耳機、襪子這類小東西常常認不出來。")
+
+        ui.section("硬體與速度")
+        ui.info("目前：" + (e.currentBackend?.label ?: "載入中"))
+        ui.info(e.selector.lastResults ?: "尚未測速", mono = true)
+        ui.buttons(
+            ui.button("切換硬體") {
+                val list = e.selector.usable()
+                if (list.isNotEmpty()) {
+                    val cur = e.requestBackend ?: e.currentBackend
+                    val next = list[(list.indexOf(cur) + 1) % list.size]
+                    e.requestBackend = next
+                    Toast.makeText(this, "切換到 ${next.label}", Toast.LENGTH_SHORT).show()
+                }
+            },
+            ui.button("重新測速", SheetUi.Kind.PRIMARY) {
+                e.requestBenchmark = true
+                Toast.makeText(this, "開始測速…", Toast.LENGTH_SHORT).show()
+            },
+        )
+        ui.toggle("省電模式", "每秒最多 15 幀", { settings.powerSave }) { settings.powerSave = it }
+        ui.toggle("閒置降速", "5 秒沒看到東西就降到每秒 5 幀", { settings.idleSlowdown }) { settings.idleSlowdown = it }
+        ui.toggle("顯示速度統計", null, { settings.showStats }) {
+            settings.showStats = it
+            stats.visibility = if (it) View.VISIBLE else View.GONE
         }
-        fun section(title: String) = box.addView(TextView(this).apply {
-            text = title
-            setPadding(0, pad, 0, pad / 4)
-            setTypeface(typeface, Typeface.BOLD)
-        })
-        fun note(t: String) = box.addView(TextView(this).apply { text = t; setPadding(0, 0, 0, pad / 2) })
-        fun toggle(label: String, get: () -> Boolean, set: (Boolean) -> Unit) =
-            box.addView(CheckBox(this).apply {
-                text = label
-                isChecked = get()
-                setOnCheckedChangeListener { _, v -> set(v) }
-            })
-        fun field(hint: String, value: String, save: (String) -> Unit) =
-            box.addView(EditText(this).apply {
-                this.hint = hint
-                setText(value)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                addTextChangedListener(afterChange { save(text.toString()) })
-            })
+        ui.note("手機過熱時會自動降速，不需設定。")
 
-        section("版本與更新")
-        note("目前版本：${BuildConfig.VERSION_NAME}（${updater.currentVersion}）")
-        toggle("開 App 時自動檢查更新（最多每 3 小時一次，只連 GitHub）",
-            { updater.autoCheck }) { updater.autoCheck = it }
-        box.addView(Button(this).apply {
-            text = "檢查更新"
-            setOnClickListener { checkUpdateNow() }
-        })
-
-        section("背景監看")
-        toggle("離開 App 後繼續監看（狀態列會有常駐通知，可從通知停止）",
-            { more.background }) { more.background = it }
-        note("會比較耗電。關螢幕時也會繼續辨識、警報、推播。")
-
-        section("警報")
-        toggle("陌生人出現時警報", { settings.strangerAlert }) { settings.strangerAlert = it }
-        toggle("偵測到刀、剪刀時警報", { settings.dangerAlert }) { settings.dangerAlert = it }
-        toggle("震動", { settings.vibrate }) { settings.vibrate = it }
-        toggle("聲音", { settings.sound }) { settings.sound = it }
-        toggle("陌生人出現時拍照存證（存在這支手機的相簿 Pictures/VisionApp）",
+        ui.section("警報")
+        ui.toggle("陌生人出現時警報", null, { settings.strangerAlert }) { settings.strangerAlert = it }
+        ui.toggle("偵測到刀、剪刀時警報", null, { settings.dangerAlert }) { settings.dangerAlert = it }
+        ui.toggle("震動", null, { settings.vibrate }) { settings.vibrate = it }
+        ui.toggle("聲音", null, { settings.sound }) { settings.sound = it }
+        ui.toggle("陌生人出現時拍照存證", "存在這支手機的相簿 Pictures/VisionApp，不會上傳",
             { settings.strangerPhoto }) { settings.strangerPhoto = it }
 
-        section("推播到家人手機（ntfy）")
-        toggle("開啟推播（只傳文字，不傳照片）", { more.pushEnabled }) { more.pushEnabled = it }
-        note("家人在手機安裝「ntfy」App，訂閱下面的頻道名稱即可。頻道名稱等於密碼，請勿外流。" +
+        ui.section("推播到家人手機（ntfy）")
+        ui.toggle("開啟推播（只傳文字，不傳照片）", null, { more.pushEnabled }) { more.pushEnabled = it }
+        ui.note("家人在手機安裝「ntfy」App，訂閱下面的頻道名稱即可。頻道名稱等於密碼，請勿外流。" +
             "使用公開伺服器 ntfy.sh 時，訊息會經過它的伺服器；也可以填自己架設的伺服器。")
-        field("伺服器", more.pushServer) { more.pushServer = it }
-        field("頻道名稱", more.pushTopic) { more.pushTopic = it }
-        box.addView(Button(this).apply {
-            text = "傳送測試通知"
-            setOnClickListener {
-                e.notifier.push("VisionApp 測試", "這是測試通知，收到代表設定成功。") { ok, info ->
-                    runOnUiThread {
-                        Toast.makeText(this@MainActivity,
-                            if (ok) "已送出（$info）" else "失敗：$info", Toast.LENGTH_LONG).show()
-                    }
+        ui.field("伺服器", more.pushServer, watcher = afterChangeText { more.pushServer = it })
+        ui.field("頻道名稱", more.pushTopic, watcher = afterChangeText { more.pushTopic = it })
+        ui.buttons(ui.button("傳送測試通知") {
+            e.notifier.push("VisionApp 測試", "這是測試通知，收到代表設定成功。") { ok, info ->
+                runOnUiThread {
+                    Toast.makeText(this, if (ok) "已送出（$info）" else "失敗：$info", Toast.LENGTH_LONG).show()
                 }
             }
         })
 
-        section("語音播報")
-        toggle("語音播報", { voice.enabled }) { voice.enabled = it }
-        toggle("家人出現時打招呼（同一人 10 分鐘一次）", { voice.greetFamily }) { voice.greetFamily = it }
-        toggle("登記的寵物出現時唸名字", { voice.greetPets }) { voice.greetPets = it }
-        toggle("警報、找到東西時唸出來", { voice.alerts }) { voice.alerts = it }
-        note("語音引擎：" + e.speaker.status)
-        box.addView(Button(this).apply {
-            text = "試聽"
-            setOnClickListener {
-                if (!voice.enabled) Toast.makeText(this@MainActivity, "請先打開語音播報", Toast.LENGTH_SHORT).show()
-                else e.speaker.say("你好，我是 VisionApp", urgent = true)
-            }
+        ui.section("語音播報")
+        ui.toggle("語音播報", null, { voice.enabled }) { voice.enabled = it }
+        ui.toggle("家人出現時打招呼", "同一人 10 分鐘一次", { voice.greetFamily }) { voice.greetFamily = it }
+        ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
+        ui.toggle("警報、找到東西時唸出來", null, { voice.alerts }) { voice.alerts = it }
+        ui.note("語音引擎：" + e.speaker.status)
+        ui.buttons(ui.button("試聽") {
+            if (!voice.enabled) Toast.makeText(this, "請先打開語音播報", Toast.LENGTH_SHORT).show()
+            else e.speaker.say("你好，我是 VisionApp", urgent = true)
         })
 
-        section("自訂物品")
-        toggle("偵測自訂物品（在「名單 → 自訂物品」選要偵測的東西）", { p7.customItems }) {
-            p7.customItems = it
-            e.customItemsChanged = true
-        }
-        note("目前選了 ${CustomVocab.selected(this).size} 種：" +
-            CustomVocab.selected(this).joinToString("、") { CustomVocab.names[it] } +
-            "\n用的是「打字就能找」的模型，比主模型慢約 3 倍，所以每 4 幀才跑一次。" +
-            "準確度看東西而定：眼鏡、帽子、枕頭、平板比較準；手錶、筆、耳機、襪子這類小東西常常認不出來。")
-
-        section("手勢控制")
-        toggle("手勢控制", { p7.gestures }) { p7.gestures = it }
-        toggle("只接受登記家人的手勢（建議打開，避免陌生人用手勢暫停警報）",
+        ui.section("手勢控制")
+        ui.toggle("只接受登記的家人比手勢", "建議打開，避免陌生人用手勢暫停警報",
             { p7.gestureFamilyOnly }) { p7.gestureFamilyOnly = it }
-        toggle("把手勢用廣播送給機器人程式", { p7.gestureBroadcast }) { p7.gestureBroadcast = it }
-        toggle("🤏 捏合連續縮放（拇指和食指張開、其他三指收起，比住半秒後張開＝放大、靠近＝縮小）",
+        ui.toggle("🤏 捏合連續縮放", "拇指和食指張開、其他三指收起，比住半秒後張開＝放大、靠近＝縮小",
             { p7.gesturePinchZoom }) { p7.gesturePinchZoom = it }
-        toggle("左右手對調（手在鏡頭後面、背對鏡頭比手勢時打開）",
+        ui.toggle("左右手對調", "左右手認反時、或手在鏡頭後面比手勢時打開",
             { p7.gestureSwapHands }) { p7.gestureSwapHands = it }
-        box.addView(Button(this).apply {
-            text = "設定手勢動作（左右手可以不同）"
-            setOnClickListener { showGestureMap() }
-        })
-        note("靜態手勢要比住約半秒、手不要動；揮手要整隻手快速揮過畫面約三分之一。\n" +
-            "1、2、5 根手指就是 ☝️、✌️、✋。左右手是以面對鏡頭的人為準。\n" +
-            "螢幕上也可以兩指捏合縮放、點兩下回到 1×。\n" +
-            "廣播：com.example.vision.GESTURE（gesture＝手勢名稱、hand＝left/right、person＝家人名字）。" +
-            "其他 App 也收得到，所以預設關閉。")
+        ui.toggle("把手勢用廣播送給機器人程式",
+            "com.example.vision.GESTURE（gesture、hand＝left/right、person）。其他 App 也收得到，所以預設關閉",
+            { p7.gestureBroadcast }) { p7.gestureBroadcast = it }
+        ui.buttons(ui.button("設定手勢動作") { showGestureMap() })
+        ui.note("靜態手勢要比住約半秒、手不要動；揮手要整隻手快速揮過畫面約三分之一。" +
+            "1、2、5 根手指就是 ☝️、✌️、✋。螢幕上也可以兩指捏合縮放、點兩下回到 1×。")
 
-        section("位置（找東西用）")
-        note("機器人可以用廣播自動設定（見說明文件），也可以手動填，例如「客廳」。")
-        field("目前位置", more.location) { more.location = it }
+        ui.section("位置")
+        ui.note("找東西和警報會附上這個位置（例如這支手機放在客廳）。機器人也可以用廣播自動設定。")
+        ui.field("目前位置", more.location, "例如：客廳", afterChangeText { more.location = it })
 
-        section("省電")
-        toggle("省電模式（每秒最多 15 幀）", { settings.powerSave }) { settings.powerSave = it }
-        toggle("閒置降速（5 秒沒看到東西就降到每秒 5 幀）",
-            { settings.idleSlowdown }) { settings.idleSlowdown = it }
-        note("手機過熱時會自動降速，不需設定。")
+        ui.section("背景監看")
+        ui.toggle("離開 App 後繼續監看", "狀態列會有常駐通知，可從通知停止。比較耗電；關螢幕時也會繼續辨識、警報、推播",
+            { more.background }) { more.background = it }
 
-        section("顯示與硬體")
-        toggle("顯示效能數字", { settings.showStats }) {
-            settings.showStats = it
-            stats.visibility = if (it) View.VISIBLE else View.GONE
-        }
-        box.addView(TextView(this).apply {
-            text = (e.selector.lastResults ?: "尚未測速") + "\n目前：" + (e.currentBackend?.label ?: "載入中")
-            typeface = Typeface.MONOSPACE
-            setPadding(0, pad / 4, 0, pad / 4)
-        })
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Button(this).apply {
-            text = "切換硬體"
-            setOnClickListener {
-                val list = e.selector.usable()
-                if (list.isEmpty()) return@setOnClickListener
-                val cur = e.requestBackend ?: e.currentBackend
-                val next = list[(list.indexOf(cur) + 1) % list.size]
-                e.requestBackend = next
-                Toast.makeText(this@MainActivity, "切換到 ${next.label}", Toast.LENGTH_SHORT).show()
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(Button(this).apply {
-            text = "重新測速"
-            setOnClickListener {
-                e.requestBenchmark = true
-                Toast.makeText(this@MainActivity, "開始測速…", Toast.LENGTH_SHORT).show()
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        box.addView(row)
+        ui.section("版本與更新")
+        ui.info("目前版本：${BuildConfig.VERSION_NAME}（${updater.currentVersion}）")
+        ui.toggle("開 App 時自動檢查更新", "最多每 3 小時一次，只連 GitHub", { updater.autoCheck }) { updater.autoCheck = it }
+        ui.buttons(ui.button("檢查更新") { checkUpdateNow() })
 
-        AlertDialog.Builder(this)
-            .setTitle("設定")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("完成", null)
-            .show()
+        ui.show("關閉" to SheetUi.Kind.NORMAL)
+    }
+
+    private fun afterChangeText(save: (String) -> Unit) = object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        override fun afterTextChanged(s: Editable?) { save(s?.toString() ?: "") }
     }
 }
