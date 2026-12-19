@@ -202,6 +202,7 @@ class VisionEngine(private val context: Context) : Closeable {
         if (requestBenchmark) {
             requestBenchmark = false
             requestBackend = null
+            selector.clearDisabled()   // 使用者按「重新測速」：之前停用的也重新試
             detector?.close()
             detector = null
             return runBenchmark(image)
@@ -215,7 +216,7 @@ class VisionEngine(private val context: Context) : Closeable {
                     return selector.open(want).also { detector = it; selector.choose(want) }
                 } catch (e: Throwable) {
                     Log.w(TAG, "${want.label} 無法使用", e)
-                    selector.markBad(want)
+                    selector.markBad(want, "手動切換時無法開啟")
                     listener?.onToast("${want.label} 無法使用")
                 }
             }
@@ -226,7 +227,7 @@ class VisionEngine(private val context: Context) : Closeable {
                 return selector.open(saved).also { detector = it }
             } catch (e: Throwable) {
                 Log.w(TAG, "${saved.label} 無法使用，重新測速", e)
-                selector.markBad(saved)
+                selector.markBad(saved, "開啟時失敗")
             }
         }
         return runBenchmark(image)
