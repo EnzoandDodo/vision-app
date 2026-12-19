@@ -62,6 +62,12 @@ stamp("js/version.js", /VERSION = ".*?"/, `VERSION = "${version}"`);
 stamp("sw.js", /const VERSION = ".*?"/, `const VERSION = "${version}"`);
 stamp("sw.js", /const VENDOR = ".*?"/, `const VENDOR = "${vendorId}"`);
 
+// 給已開著的網頁檢查有沒有新版本（js/update.js 讀這個檔）
+const notesFile = path.join(WEB, "..", "app", "release-notes.txt");
+fs.writeFileSync(path.join(DIST, "version.json"), JSON.stringify({
+  version, notes: fs.existsSync(notesFile) ? fs.readFileSync(notesFile, "utf8").trim() : "",
+}));
+
 // 檢查：每個檔案都要小於 Cloudflare Pages 的 25 MiB 上限
 let total = 0;
 const files = walk(DIST);

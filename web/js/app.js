@@ -10,6 +10,7 @@ import { progress } from "./runtime.js";
 import { idb } from "./storage.js";
 import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
 import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
+import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./update.js";
 import { VERSION } from "./version.js";
 
 const $ = (id) => document.getElementById(id);
@@ -622,9 +623,12 @@ function showSettings() {
 
     h("h3", {}, "版本與資料"),
     h("p", {}, `目前版本：${VERSION}`),
+    updateInfo() ? h("p", {}, `🆕 有新版本：${updateInfo().version}`) : null,
+    h("p", { class: "note" }, "開著的時候每 30 分鐘、回到畫面時都會檢查；有新版本時上方會出現藍色提醒。"),
     h("div", { class: "buttons" },
+      updateInfo() ? h("button", { class: "btn primary", onclick: () => { closeSheet(); showUpdateSheet(); } }, "更新到新版") : null,
       isStandalone() ? null : h("button", { class: "btn primary", onclick: showInstallGuide }, "安裝到主畫面"),
-      h("button", { class: "btn", onclick: checkUpdate }, "檢查更新"),
+      h("button", { class: "btn", onclick: () => { closeSheet(); checkUpdateNow($("updateBanner")); } }, "檢查更新"),
       h("button", { class: "btn", onclick: () => confirmSheet("重新下載模型？", "會刪除已下載的模型快取，下次開啟時重新下載（名單和設定會保留）。", "刪除快取", async () => {
         for (const k of await caches.keys()) await caches.delete(k);
         localStorage.removeItem("backend");
@@ -664,11 +668,15 @@ function chooseAction(g, label, hands) {
     [{ label: "返回", onClick: gestureMap }]);
 }
 
-async function checkUpdate() {
-  const reg = await navigator.serviceWorker?.getRegistration();
-  if (!reg) { toast("這個瀏覽器沒有離線功能，重新整理就是最新版"); return; }
-  await reg.update();
-  if (reg.installing || reg.waiting) { toast("有新版本，重新載入中…"); setTimeout(() => location.reload(), 1500); } else toast("已經是最新版");
+/** 更新前：錄影中就先停止並存檔 */
+function stopRecordingAndWait() {
+  if (!recorder.active) return Promise.resolve();
+  return new Promise((res) => {
+    const prev = recorder.onChange;
+    recorder.onChange = (on, id) => { prev?.(on, id); if (!on) { recorder.onChange = prev; res(); } };
+    recorder.stop();
+    setTimeout(res, 5000);
+  });
 }
 
 // ---------------- 啟動 ----------------
@@ -718,6 +726,7 @@ if (!navigator.mediaDevices?.getUserMedia) {
   $("startNote").textContent = "這個瀏覽器不能使用相機（需要 HTTPS 和較新的瀏覽器）。";
 }
 mountInstallHint($("installHintBox"));
+initUpdateCheck({ banner: $("updateBanner"), onBeforeReload: stopRecordingAndWait });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => console.warn("service worker", e));
 
 // 除錯用：網址加上 ?debug 才會開放
