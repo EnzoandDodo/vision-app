@@ -9,6 +9,7 @@ import { petSpecies, petName } from "./pet.js";
 import { progress } from "./runtime.js";
 import { idb } from "./storage.js";
 import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
+import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
 import { VERSION } from "./version.js";
 
 const $ = (id) => document.getElementById(id);
@@ -622,6 +623,7 @@ function showSettings() {
     h("h3", {}, "版本與資料"),
     h("p", {}, `目前版本：${VERSION}`),
     h("div", { class: "buttons" },
+      isStandalone() ? null : h("button", { class: "btn primary", onclick: showInstallGuide }, "安裝到主畫面"),
       h("button", { class: "btn", onclick: checkUpdate }, "檢查更新"),
       h("button", { class: "btn", onclick: () => confirmSheet("重新下載模型？", "會刪除已下載的模型快取，下次開啟時重新下載（名單和設定會保留）。", "刪除快取", async () => {
         for (const k of await caches.keys()) await caches.delete(k);
@@ -714,9 +716,8 @@ document.addEventListener("click", () => speaker.unlock(), { once: true });
 if (!navigator.mediaDevices?.getUserMedia) {
   $("btnStart").disabled = true;
   $("startNote").textContent = "這個瀏覽器不能使用相機（需要 HTTPS 和較新的瀏覽器）。";
-} else if (caps.isIOS && !caps.standalone) {
-  $("startNote").textContent = "建議：按 Safari 的「分享 → 加入主畫面」，之後從主畫面開啟，就像 App 一樣全螢幕。";
 }
+mountInstallHint($("installHintBox"));
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => console.warn("service worker", e));
 
 // 除錯用：網址加上 ?debug 才會開放
