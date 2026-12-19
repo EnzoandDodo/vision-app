@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stats: TextView
     private lateinit var alertBanner: TextView
     private lateinit var updateBanner: TextView
+    private lateinit var soundStatus: TextView
     private lateinit var enrollStatus: TextView
     private lateinit var searchStatus: TextView
     private lateinit var gestureStatus: TextView
@@ -64,6 +65,13 @@ class MainActivity : AppCompatActivity() {
             pendingExport = null
             if (ok && item != null) exportRecording(item)
             else if (!ok) Toast.makeText(this, "需要儲存空間權限才能存到相簿", Toast.LENGTH_LONG).show()
+        }
+
+    /** 打開聲音辨識時要麥克風權限；拒絕就保持關閉 */
+    private var onMicResult: ((Boolean) -> Unit)? = null
+    private val micPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            onMicResult?.invoke(ok); onMicResult = null
         }
 
     // 設定在服務還沒連上時也要能讀
@@ -94,6 +102,10 @@ class MainActivity : AppCompatActivity() {
         }
         override fun onEnrollStatus(text: String, done: Boolean) = runOnUiThread { showEnrollStatus(text, done) }
         override fun onAlert(text: String) = runOnUiThread { showAlert(text) }
+        override fun onSound(text: String?) = runOnUiThread {
+            soundStatus.text = text ?: ""
+            soundStatus.visibility = if (text == null) View.GONE else View.VISIBLE
+        }
         override fun onGesture(text: String) = runOnUiThread {
             gestureStatus.text = text
             gestureStatus.visibility = View.VISIBLE
@@ -131,6 +143,7 @@ class MainActivity : AppCompatActivity() {
         stats = findViewById(R.id.stats)
         alertBanner = findViewById(R.id.alertBanner)
         updateBanner = findViewById(R.id.updateBanner)
+        soundStatus = findViewById(R.id.soundStatus)
         updateBanner.setOnClickListener { updater.known?.let { showUpdate(it) } }
         enrollStatus = findViewById(R.id.enrollStatus)
         searchStatus = findViewById(R.id.searchStatus)
@@ -786,6 +799,20 @@ class MainActivity : AppCompatActivity() {
         ui.note("找東西和警報會附上這個位置（例如這支手機放在客廳）。機器人也可以用廣播自動設定。")
         ui.field("目前位置", more.location, "例如：客廳", afterChangeText { more.location = it })
 
+        ui.section("聲音辨識")
+        val sound = SoundSettings(this)
+        lateinit var soundSwitch: androidx.appcompat.widget.SwitchCompat
+        soundSwitch = ui.toggle("聽聲音（麥克風）", "辨識狗叫、貓叫、玻璃破碎、煙霧警報、嬰兒哭、敲門、門鈴等 40 多種聲音",
+            { sound.enabled }) { on -> setSound(on) { ok -> if (!ok) soundSwitch.isChecked = false } }
+        ui.note("聲音只在這支手機的記憶體裡即時分析：不錄音、不存檔、不上傳，也不辨識說話內容（只知道「有人說話」）。")
+        ui.toggle("畫面上顯示聽到的聲音", null, { sound.showLabel }) { sound.showLabel = it }
+        ui.toggle("寵物叫時唸名字", "聽到狗叫或貓叫、畫面上也看到登記的寵物時唸「○○在叫」", { sound.petVoice }) { sound.petVoice = it }
+        ui.buttons(
+            ui.button("最近聽到的") { ui.dismiss(); showRecentSounds() },
+            ui.button("選擇警報聲音") { ui.dismiss(); showSoundAlerts() },
+        )
+        engine?.soundError?.let { ui.note("⚠️ $it") }
+
         ui.section("背景監看")
         ui.toggle("離開 App 後繼續監看", "狀態列會有常駐通知，可從通知停止。比較耗電；關螢幕時也會繼續辨識、警報、推播",
             { more.background }) { more.background = it }
@@ -803,6 +830,58 @@ class MainActivity : AppCompatActivity() {
         else ui.buttons(ui.button("檢查更新") { ui.dismiss(); checkUpdateNow() })
 
         ui.show(SheetUi.Btn("關閉"))
+    }
+
+    // ---- 聲音辨識 ----
+
+    /** 打開／關掉聲音辨識；打開時先要麥克風權限。done(是否正在聽) */
+    private fun setSound(on: Boolean, done: (Boolean) -> Unit = {}) {
+        val apply = {
+            val s = service
+            val ok = if (s != null) s.setSoundEnabled(on) else { SoundSettings(this).enabled = on; on }
+            if (on && !ok) toast("麥克風無法開啟：${engine?.soundError ?: "可能被其他 App 使用中"}", long = true)
+            else if (on) toast("開始聽聲音（不錄音）")
+            done(ok || !on)
+        }
+        if (!on || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            apply(); return
+        }
+        onMicResult = { granted ->
+            if (granted) apply()
+            else { SoundSettings(this).enabled = false; toast("需要麥克風權限才能辨識聲音", long = true); done(false) }
+        }
+        micPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    private fun showRecentSounds() {
+        val e = requireEngine() ?: return
+        val list = e.recentSounds()
+        val ui = SheetUi(this)
+        ui.title("最近聽到的聲音")
+        if (list.isEmpty()) ui.note(if (e.soundRunning) "還沒聽到可辨識的聲音。" else "聲音辨識沒有開。到 設定 → 聲音辨識 打開。")
+        val now = System.currentTimeMillis()
+        for ((t, name) in list) {
+            ui.item(name, DateUtils.getRelativeTimeSpanString(t, now, DateUtils.SECOND_IN_MILLIS).toString())
+        }
+        ui.note("只記類別和時間，存在記憶體裡，關掉 App 就清除。")
+        ui.show(SheetUi.Btn("關閉"))
+    }
+
+    private fun showSoundAlerts() {
+        val groups = (engine?.soundGroups ?: SoundGroups(this)).groups
+        val sound = SoundSettings(this)
+        val selected = (sound.alertKeys ?: groups.filter { it.alertDefault }.map { it.key }.toSet()).toMutableSet()
+        val ui = SheetUi(this)
+        ui.title("要警報的聲音")
+        ui.note("勾選的聲音出現時會像陌生人警報一樣：橫幅、震動、語音，推播有開也會通知家人（只傳文字）。同一種聲音 30 秒內只警報一次。")
+        for (g in groups) {
+            ui.check(g.name, g.key in selected) { _, on -> if (on) selected += g.key else selected -= g.key }
+        }
+        ui.show(
+            SheetUi.Btn("恢復預設") { sound.alertKeys = null; toast("已恢復預設") },
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { sound.alertKeys = selected.toSet(); toast("已儲存") },
+        )
     }
 
     private fun afterChangeText(save: (String) -> Unit) = object : TextWatcher {

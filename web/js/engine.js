@@ -1,7 +1,7 @@
 // 每一幀的辨識流程：物體 → 自訂物品 → 追蹤 → 人臉 → 寵物 → 手勢 → 找東西 → 警報 → 語音
 // （和 Android 版 VisionEngine.kt 相同的順序與規則）
 import { settings, caps } from "./settings.js";
-import { PERSON, Vocab, labelName } from "./labels.js";
+import { PERSON, CAT, DOG, Vocab, labelName } from "./labels.js";
 import { ObjectTracker } from "./tracker.js";
 import { Detector, CustomDetector, benchmark, preprocess } from "./detector.js";
 import { FacePipeline, MATCH_THRESHOLD } from "./face.js";
@@ -10,6 +10,7 @@ import { GestureControl, GestureMap, GESTURE_LABELS, PINCH_LABEL, handLabel } fr
 import { EmbeddingDB } from "./storage.js";
 import { AlertManager, ObjectMemory, speaker, push, ago } from "./alerts.js";
 import { fetchModelText, fetchModelBuffer, BACKENDS, gpuBroken } from "./runtime.js";
+import { SoundMonitor } from "./sound.js";
 
 const PAUSE_MS = 10 * 60000;
 const IDLE_AFTER_MS = 5000;
@@ -43,6 +44,10 @@ export class Engine {
     this.resetStats();
     this.statsText = "";
     this.slowWindows = 0;
+    // 聲音辨識
+    this.sound = new SoundMonitor((r) => this.onSound(r));
+    this.soundSeen = new Map(); this.soundHitAt = new Map(); this.soundLog = []; this.lastPetCall = 0;
+    this.visiblePets = [];
   }
 
   async init() {
@@ -197,6 +202,7 @@ export class Engine {
       this.ui.onSearch?.(null);
       this.alerts.found(`🔍 找到了：${labelName(c)}${settings.location ? `（${settings.location}）` : ""}`);
     }
+    this.visiblePets = allObjects.filter((o) => petNames.has(o.id)).map((o) => [o.cls, petNames.get(o.id).replace(/ \d+%$/, "")]);
     this.alerts.check(objects, faces.faces);
     speaker.greet(faces.faces, [...petNames.values()].map((s) => s.replace(/ \d+%$/, "")));
 
@@ -205,6 +211,42 @@ export class Engine {
     this.updateStats(r, faces, now);
     this.recorder?.frame(shownObjects, faces.faces, petNames);
     return { objects: shownObjects, faces: faces.faces, petNames, stats: this.statsText || det.label };
+  }
+
+  // ---- 聲音辨識 ----
+  async startSound() { return this.sound.start(); }
+  stopSound() { this.sound.stop(); this.ui.onSound?.(null); }
+  recentSounds() { return [...this.soundLog].reverse(); }
+
+  /** list: [{group, score}]（分數由高到低） */
+  onSound(list) {
+    const now = performance.now();
+    this.ui.onSound?.(settings.soundShow && list.length
+      ? list.slice(0, 2).map((r) => `🔊 ${r.group.name} ${Math.round(r.score * 100)}%`).join("　") : null);
+    const groups = this.sound.groups;
+    if (!groups) return;
+    const keys = new Set(settings.soundAlertKeys || groups.groups.filter((g) => g.alert).map((g) => g.key));
+    const th = groups.alertThreshold;
+    for (const { group: g, score } of list) {
+      const prev = this.soundSeen.get(g.key);
+      this.soundSeen.set(g.key, now);
+      if (prev === undefined || now - prev > 10000) {
+        this.soundLog.push([Date.now(), g.name]);
+        if (this.soundLog.length > 50) this.soundLog.shift();
+        this.lastActivity = now;
+      }
+      // 警報：連續兩次（1.5 秒內）超過門檻，或一次就很確定，避免誤報
+      if (keys.has(g.key) && score >= th) {
+        const last = this.soundHitAt.get(g.key);
+        this.soundHitAt.set(g.key, now);
+        if (score >= 0.7 || (last !== undefined && now - last <= 1500)) this.alerts.sound(g.key, `🔊 聽到${g.name}`);
+      }
+      if ((g.key === "dog" || g.key === "cat") && score >= th && settings.soundPetVoice && settings.voicePets) {
+        const cls = g.key === "dog" ? DOG : CAT;
+        const names = [...new Set(this.visiblePets.filter(([c]) => c === cls).map(([, n]) => n))];
+        if (names.length && now - this.lastPetCall > 30000) { this.lastPetCall = now; speaker.say(`${names.join("和")}在叫`); }
+      }
+    }
   }
 
   updateStats(r, faces, now) {
@@ -226,6 +268,7 @@ export class Engine {
       s.nCustom ? `自訂   ${f(s.custom, s.nCustom)} ms（${this.parts.custom.obj?.ep === "webgpu" ? "GPU" : "CPU"}，${this.parts.custom.obj?.slots.length} 種，每 ${this.customEvery()} 幀）` : "",
       s.nGesture ? `手勢   ${f(s.gesture, s.nGesture)} ms（${s.nGesture} 次）` : "",
       this.alerts.paused ? "警報暫停中" : "",
+      this.sound.running ? `聲音   ${this.sound.lastMs.toFixed(1)} ms（每 0.5 秒）` : this.sound.error ? `聲音辨識錯誤：${this.sound.error}` : "",
       settings.location ? `位置：${settings.location}` : "",
       ...err,
     ].filter(Boolean).join("\n");

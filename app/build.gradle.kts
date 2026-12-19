@@ -58,6 +58,8 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    // 聲音類別對照表（和網頁版共用）
+    sourceSets["main"].assets.srcDir("../shared")
     androidResources {
         // 模型不要壓縮，才能直接 memory-map 載入
         noCompress += listOf("tflite", "task")

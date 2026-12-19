@@ -140,6 +140,7 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
         Notifier.createChannels(this)
         engine = VisionEngine(applicationContext)
         engine.cameraActions = this
+        if (engine.sound.enabled) engine.startSound()
         startInForeground()
         ContextCompat.registerReceiver(
             this, locationReceiver, IntentFilter(ACTION_SET_LOCATION), ContextCompat.RECEIVER_EXPORTED,
@@ -528,18 +529,33 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
             this, 1, Intent(this, VisionService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val listening = engine.soundRunning
         val n = NotificationCompat.Builder(this, Notifier.CHANNEL_SERVICE)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentTitle("VisionApp 監看中")
-            .setContentText("正在辨識物體、人臉和寵物")
+            .setContentText(if (listening) "正在辨識物體、人臉、寵物，並聆聽聲音（不錄音）" else "正在辨識物體、人臉和寵物")
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", stop)
             .build()
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, n,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0,
-        )
+        val camType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+        // 聲音辨識開著：加上麥克風類型，離開 App（背景監看）時才能繼續聽
+        val micType = if (listening && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, n, camType or micType)
+        } catch (e: Exception) {
+            if (micType == 0) throw e
+            Log.w(TAG, "無法用麥克風類型啟動前景服務，改成只有相機", e)
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, n, camType)
+        }
+    }
+
+    /** 設定裡打開／關掉聲音辨識（主執行緒）。回傳是否正在聽 */
+    fun setSoundEnabled(on: Boolean): Boolean {
+        engine.sound.enabled = on
+        if (on) engine.startSound() else engine.stopSound()
+        startInForeground()   // 更新通知文字和前景服務類型
+        return engine.soundRunning
     }
 
     override fun onDestroy() {

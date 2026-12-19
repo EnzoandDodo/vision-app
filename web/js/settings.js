@@ -12,6 +12,8 @@ const DEFAULTS = {
   objects: true, faces: true, pets: true, customItems: true, gestures: true, memory: true,
   // 手勢
   gestureFamilyOnly: true, gesturePinchZoom: true, gestureSwapHands: false,
+  // 聲音辨識（麥克風預設關閉；不錄音、不存檔、不上傳）
+  soundEnabled: false, soundShow: true, soundPetVoice: true, soundAlertKeys: null,
   // 網頁版專用
   maxWidth: 640,          // 辨識用的畫面寬度（越小越快）
   autoTuned: false,       // 第一次測速後已自動調整過
@@ -44,6 +46,7 @@ export const settings = new Proxy({}, {
 /** 這個瀏覽器能做什麼（做不到的功能在設定裡顯示原因並停用） */
 export const caps = {
   vibrate: "vibrate" in navigator,
+  mic: !!(navigator.mediaDevices?.getUserMedia && (window.AudioContext || window.webkitAudioContext)),
   battery: "getBattery" in navigator,
   wakeLock: "wakeLock" in navigator,
   share: !!navigator.canShare,

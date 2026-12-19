@@ -89,10 +89,17 @@ class AlertManager(private val context: Context, private val settings: Settings)
         fire("found", message, SystemClock.elapsedRealtime())
     }
 
+    /** 聲音警報（聲音執行緒呼叫）：同一種聲音 30 秒內只警報一次；手勢暫停警報時不發 */
+    @Synchronized fun sound(key: String, message: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now < pausedUntil) return
+        fire("sound_$key", message, now, cooldown = 30_000L)
+    }
+
     /** @return 是否真的發出警報（冷卻中就不發） */
-    private fun fire(kind: String, message: String, now: Long): Boolean {
+    @Synchronized private fun fire(kind: String, message: String, now: Long, cooldown: Long = COOLDOWN_MS): Boolean {
         val last = lastAlert[kind]
-        if (last != null && now - last < COOLDOWN_MS) return false
+        if (last != null && now - last < cooldown) return false
         lastAlert[kind] = now
         if (settings.vibrate) vibrate()
         if (settings.sound) beep()

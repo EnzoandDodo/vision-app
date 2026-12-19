@@ -7,6 +7,9 @@
     <!-- 背景監看：前景服務（相機類型） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- 聲音辨識（預設關閉；只在記憶體分析，不錄音） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 連網：推播到家人手機（預設關）、檢查更新 -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -63,6 +66,6 @@
         <service
             android:name=".VisionService"
             android:exported="false"
-            android:foregroundServiceType="camera" />
+            android:foregroundServiceType="camera|microphone" />
     </application>
 </manifest>

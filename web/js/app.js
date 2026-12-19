@@ -12,6 +12,7 @@ import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, to
 import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
 import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./update.js";
 import { VERSION } from "./version.js";
+import { loadSoundGroups } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
 const video = $("video"), overlay = $("overlay"), octx = overlay.getContext("2d");
@@ -258,6 +259,7 @@ engine.ui = {
   onEnrollStatus: enrollStatus,
   onAlert: showAlert,
   onGesture: showGesture,
+  onSound: (t) => { $("soundLabel").textContent = t || ""; $("soundLabel").hidden = !t; },
   onSearch: showSearch,
   onBenchmark: (results, det) => {
     toast(`測速完成，使用 ${det.label}`, 3500);
@@ -685,6 +687,16 @@ function showSettings() {
     tg("gestureSwapHands", "左右手對調（左右手認反時打開）"),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: gestureMap }, "設定手勢動作")),
 
+    h("h3", {}, "聲音辨識"),
+    caps.mic ? soundToggle() : toggleRow("聽聲音（麥克風）", "這個瀏覽器不能使用麥克風", false, () => {}, true),
+    h("p", { class: "note" }, "聲音只在這台裝置的記憶體裡即時分析：不錄音、不存檔、不上傳，也不辨識說話內容（只知道「有人說話」）。第一次打開要下載約 27 MB。"),
+    tg("soundShow", "畫面上顯示聽到的聲音", null, (v) => { if (!v) $("soundLabel").hidden = true; }),
+    tg("soundPetVoice", "寵物叫時唸名字", "聽到狗叫或貓叫、畫面上也看到登記的寵物時唸「○○在叫」"),
+    h("div", { class: "buttons" },
+      h("button", { class: "btn", onclick: showRecentSounds }, "最近聽到的"),
+      h("button", { class: "btn", onclick: showSoundAlerts }, "選擇警報聲音")),
+    engine.sound.error ? h("p", { class: "note" }, "⚠️ " + engine.sound.error) : null,
+
     h("h3", {}, "位置"),
     h("p", { class: "note" }, "找東西和警報會附上這個位置（例如這台裝置放在客廳）"), loc,
 
@@ -713,6 +725,43 @@ function showSettings() {
         for (const k of await caches.keys()) await caches.delete(k);
         location.reload();
       }) }, "刪除所有資料")),
+  ]);
+}
+
+// ---------------- 聲音辨識 ----------------
+function soundToggle() {
+  const row = toggleRow("聽聲音（麥克風）", "辨識狗叫、貓叫、玻璃破碎、煙霧警報、嬰兒哭、敲門、門鈴等 40 多種聲音", settings.soundEnabled, async (v) => {
+    settings.soundEnabled = v;
+    if (!v) { engine.stopSound(); return; }
+    engine.sound.prepare();            // 在點擊當下（iPhone 需要）
+    if (!running) { toast("按「開始」之後就會開始聽"); return; }
+    toast("載入聲音模型中…");
+    if (await startSound()) toast("開始聽聲音（不錄音）");
+    else row.querySelector("input").checked = false;
+  });
+  return row;
+}
+
+async function showRecentSounds() {
+  const list = engine.recentSounds();
+  sheet("最近聽到的聲音", [
+    list.length ? null : h("p", { class: "note" }, engine.sound.running ? "還沒聽到可辨識的聲音。" : "聲音辨識沒有開。"),
+    ...list.map(([t, name]) => h("div", { class: "row" }, h("div", { class: "label" }, name, h("span", { class: "sub" }, ago(t))))),
+    h("p", { class: "note" }, "只記類別和時間，存在記憶體裡，關掉網頁就清除。"),
+  ]);
+}
+
+async function showSoundAlerts() {
+  const groups = (await loadSoundGroups()).groups;
+  const sel = new Set(settings.soundAlertKeys || groups.filter((g) => g.alert).map((g) => g.key));
+  sheet("要警報的聲音", [
+    h("p", { class: "note" }, "勾選的聲音出現時會像陌生人警報一樣：橫幅、震動、語音，推播有開也會通知家人（只傳文字）。同一種聲音 30 秒內只警報一次。"),
+    ...groups.map((g) => h("label", { class: "row" }, h("div", { class: "label" }, g.name),
+      h("input", { type: "checkbox", checked: sel.has(g.key), onchange: (e) => (e.target.checked ? sel.add(g.key) : sel.delete(g.key)) }))),
+  ], [
+    { label: "恢復預設", onClick: () => { settings.soundAlertKeys = null; toast("已恢復預設"); } },
+    { label: "取消" },
+    { label: "儲存", kind: "primary", onClick: () => { settings.soundAlertKeys = [...sel]; toast("已儲存"); } },
   ]);
 }
 
@@ -761,6 +810,7 @@ progress.onProgress = (got, total, name) => {
 async function start() {
   $("btnStart").disabled = true;
   speaker.unlock();
+  if (settings.soundEnabled && caps.mic) engine.sound.prepare();   // iPhone：要在點擊當下準備聲音
   try {
     await startCamera();
   } catch (e) {
@@ -774,6 +824,17 @@ async function start() {
   running = true;
   schedule();
   keepAwake();
+  if (settings.soundEnabled && caps.mic) startSound();
+}
+
+/** 開始聽聲音；失敗時關掉設定並說明原因 */
+async function startSound() {
+  const ok = await engine.startSound();
+  if (!ok) {
+    settings.soundEnabled = false;
+    toast("聲音辨識無法啟動：" + (engine.sound.error || "未知原因"), 5000);
+  }
+  return ok;
 }
 
 async function keepAwake() {
@@ -786,6 +847,10 @@ document.addEventListener("visibilitychange", async () => {
     return;
   }
   keepAwake();
+  // 回到畫面：麥克風被系統停掉了（例如 iPhone 切到背景）就重新開始聽
+  if (running && settings.soundEnabled && engine.sound.stream?.getAudioTracks()[0]?.readyState !== "live") {
+    engine.stopSound(); engine.sound.prepare(); startSound();
+  }
   if (running && (!cam.track || cam.track.readyState === "ended")) {
     try { await startCamera(); } catch (e) { showMessage("相機啟動失敗：" + e.message); }
   }

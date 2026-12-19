@@ -143,3 +143,27 @@ class P7Settings(context: Context) {
         get() = prefs.getBoolean("gesture_broadcast", false)
         set(v) = prefs.edit().putBoolean("gesture_broadcast", v).apply()
 }
+
+/** 聲音辨識（YAMNet）。麥克風預設關閉；聲音只在記憶體分析，不錄音、不存檔、不上傳 */
+class SoundSettings(context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    var enabled: Boolean
+        get() = prefs.getBoolean("sound_enabled", false)
+        set(v) = prefs.edit().putBoolean("sound_enabled", v).apply()
+
+    /** 畫面上顯示聽到的聲音 */
+    var showLabel: Boolean
+        get() = prefs.getBoolean("sound_show", true)
+        set(v) = prefs.edit().putBoolean("sound_show", v).apply()
+
+    /** 聽到寵物叫、畫面上也看到登記的寵物時唸「○○在叫」 */
+    var petVoice: Boolean
+        get() = prefs.getBoolean("sound_pet_voice", true)
+        set(v) = prefs.edit().putBoolean("sound_pet_voice", v).apply()
+
+    /** 要發出警報的聲音類別（null = 用預設） */
+    var alertKeys: Set<String>?
+        get() = prefs.getStringSet("sound_alert_keys", null)
+        set(v) = prefs.edit().putStringSet("sound_alert_keys", v).apply()
+}

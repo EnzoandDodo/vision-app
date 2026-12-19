@@ -40,6 +40,7 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onEnrollStatus(text: String, done: Boolean)
         fun onAlert(text: String)
         fun onGesture(text: String)                       // 看到的手勢、手勢的動作
+        fun onSound(text: String?) {}                     // 聽到的聲音（null = 沒有）
     }
 
     @Volatile var listener: Listener? = null
@@ -82,6 +83,18 @@ class VisionEngine(private val context: Context) : Closeable {
     private val tracker = ObjectTracker()
     private val customTracker = ObjectTracker(startId = 1_000_000)
     private val alerts = AlertManager(context, settings)
+
+    // ---- 聲音辨識（YAMNet）----
+    val sound = SoundSettings(context)
+    val soundGroups by lazy { SoundGroups(context) }
+    private var soundMonitor: SoundMonitor? = null
+    private val soundSeen = HashMap<String, Long>()
+    private val soundHitAt = HashMap<String, Long>()
+    private var lastPetCall = 0L
+    /** 最近聽到的聲音（只存時間和類別名稱，在記憶體裡，關掉 App 就消失） */
+    private val soundLog = ArrayDeque<Pair<Long, String>>()
+    /** 畫面上看到的已登記寵物（類別, 名字），給「○○在叫」用 */
+    @Volatile private var visiblePets: List<Pair<Int, String>> = emptyList()
 
     private var detector: Detector? = null
     private var facePipeline: FacePipeline? = null
@@ -191,6 +204,7 @@ class VisionEngine(private val context: Context) : Closeable {
                 }
             }
 
+            visiblePets = allObjects.mapNotNull { o -> petNames[o.id]?.let { o.cls to it } }
             alerts.check(objects, faces.faces, bitmap, rotation)
             speaker.greet(faces.faces, petNames.values)
 
@@ -213,6 +227,7 @@ class VisionEngine(private val context: Context) : Closeable {
                         (petError?.let { "寵物模型錯誤：$it\n" } ?: "") +
                         (customError?.let { "自訂物品模型錯誤：$it\n" } ?: "") +
                         (gestureError?.let { "手勢模型錯誤：$it\n" } ?: "") +
+                        soundStats() +
                         (if (more.location.isNotEmpty()) "位置：${more.location}\n" else "") +
                         powerMonitor.read(),
                 )
@@ -543,7 +558,74 @@ class VisionEngine(private val context: Context) : Closeable {
     }
 
     /** 只能在分析執行緒上呼叫 */
+    // ---- 聲音辨識 ----
+
+    val soundRunning: Boolean get() = soundMonitor?.isRunning == true
+    val soundError: String? get() = soundMonitor?.error
+
+    /** 開始聽（需要麥克風權限）。回傳是否成功開始 */
+    @Synchronized fun startSound(): Boolean {
+        val m = soundMonitor ?: SoundMonitor(context, soundGroups) { onSound(it) }.also { soundMonitor = it }
+        return m.start()
+    }
+
+    @Synchronized fun stopSound() {
+        soundMonitor?.stop()
+        listener?.onSound(null)
+    }
+
+    private fun soundStats(): String {
+        val m = soundMonitor ?: return ""
+        return when {
+            m.isRunning -> "聲音   %.1f ms（每 0.5 秒）\n".format(m.lastMs)
+            m.error != null -> "聲音辨識錯誤：${m.error}\n"
+            else -> ""
+        }
+    }
+
+    fun recentSounds(): List<Pair<Long, String>> = synchronized(soundLog) { soundLog.toList().reversed() }
+
+    /** 聲音辨識結果（聲音執行緒） */
+    private fun onSound(res: List<Pair<SoundGroups.Group, Float>>) {
+        val now = SystemClock.elapsedRealtime()
+        listener?.onSound(
+            if (sound.showLabel && res.isNotEmpty())
+                res.take(2).joinToString("　") { "🔊 ${it.first.name} ${(it.second * 100).toInt()}%" }
+            else null
+        )
+        val alertKeys = sound.alertKeys ?: soundGroups.defaultAlertKeys
+        val th = soundGroups.alertThreshold
+        for ((g, score) in res) {
+            val prev = soundSeen[g.key]
+            soundSeen[g.key] = now
+            if (prev == null || now - prev > 10_000) {
+                synchronized(soundLog) {
+                    soundLog.addLast(System.currentTimeMillis() to g.name)
+                    while (soundLog.size > 50) soundLog.removeFirst()
+                }
+                governor.reportActivity(now)
+            }
+            // 警報：連續兩次（1.5 秒內）超過門檻，或一次就很確定，避免誤報
+            if (g.key in alertKeys && score >= th) {
+                val last = soundHitAt[g.key]
+                soundHitAt[g.key] = now
+                if (score >= 0.7f || (last != null && now - last <= 1500)) {
+                    alerts.sound(g.key, "🔊 聽到${g.name}")
+                }
+            }
+            if ((g.key == "dog" || g.key == "cat") && score >= th && sound.petVoice && voice.greetPets) {
+                val cls = if (g.key == "dog") Labels.DOG else Labels.CAT
+                val names = visiblePets.filter { it.first == cls }.map { it.second }.distinct()
+                if (names.isNotEmpty() && now - lastPetCall > 30_000) {
+                    lastPetCall = now
+                    speaker.say("${names.joinToString("和")}在叫")
+                }
+            }
+        }
+    }
+
     override fun close() {
+        stopSound()
         detector?.close(); detector = null
         facePipeline?.close(); facePipeline = null
         petPipeline?.close(); petPipeline = null

@@ -110,9 +110,16 @@ export class AlertManager {
 
   found(message) { this.lastAlert.delete("found"); this.fire("found", message, performance.now()); }
 
-  fire(kind, message, now) {
+  /** 聲音警報：同一種聲音 30 秒內只警報一次；手勢暫停警報時不發 */
+  sound(key, message) {
+    const now = performance.now();
+    if (now < this.pausedUntil) return false;
+    return this.fire("sound_" + key, message, now, 30000);
+  }
+
+  fire(kind, message, now, cooldown = COOLDOWN_MS) {
     const last = this.lastAlert.get(kind);
-    if (last !== undefined && now - last < COOLDOWN_MS) return false;
+    if (last !== undefined && now - last < cooldown) return false;
     this.lastAlert.set(kind, now);
     if (settings.vibrate && caps.vibrate) navigator.vibrate([250, 120, 250]);
     if (settings.sound) beep();

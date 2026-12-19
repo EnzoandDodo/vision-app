@@ -1,6 +1,6 @@
 """產生網頁版（PWA）用的模型，放到 web/models/。
 
-要先跑過 export_custom_model.py（產生 custom_yoloe.onnx）、download_pet_model.py、download_gesture_model.py。
+要先跑過 export_custom_model.py（產生 custom_yoloe.onnx）、download_pet_model.py、download_gesture_model.py、download_audio_model.py。
 
   yolo11n.onnx         物體偵測   輸入 [1,3,320,320] RGB 0..1，輸出 [1,84,2100]（cx,cy,w,h 像素 + 80 類分數）
   yunet_256x320.onnx   人臉偵測   輸入 [1,3,256,320] BGR 0..255
@@ -139,7 +139,7 @@ def yoloe():
 
 
 def copy_assets():
-    for n in ["pet_embedder.tflite", "gesture_recognizer.task", "custom_vocab.txt", "custom_vocab.bin"]:
+    for n in ["pet_embedder.tflite", "gesture_recognizer.task", "yamnet.tflite", "custom_vocab.txt", "custom_vocab.bin"]:
         shutil.copy(ASSETS / n, OUT / n)
 
 

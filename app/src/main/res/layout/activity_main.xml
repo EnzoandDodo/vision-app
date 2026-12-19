@@ -88,6 +88,22 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- 聽到的聲音 -->
+    <TextView
+        android:id="@+id/soundStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="12dp"
+        android:layout_marginBottom="132dp"
+        android:background="@drawable/sound_label"
+        android:maxWidth="300dp"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:textColor="#FFFFFF"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
     <!-- 手勢 -->
     <TextView
         android:id="@+id/gestureStatus"

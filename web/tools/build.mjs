@@ -50,8 +50,17 @@ for (const f of ["vision_wasm_internal.js", "vision_wasm_internal.wasm"]) copy(p
 for (const f of ["LICENSE"]) copy(path.join(MP, f), path.join(VENDOR, "mediapipe", f));
 // onnxruntime-web 是 MIT 授權（套件裡沒有附 LICENSE 檔）
 
+// MediaPipe Tasks Audio（聲音辨識 YAMNet；只在打開聲音辨識時才下載）
+const MPA = path.join(NM, "@mediapipe", "tasks-audio");
+copy(path.join(MPA, "audio_bundle.mjs"), path.join(VENDOR, "mediapipe-audio", "audio_bundle.mjs"));
+for (const f of ["audio_wasm_internal.js", "audio_wasm_internal.wasm"]) copy(path.join(MPA, "wasm", f), path.join(VENDOR, "mediapipe-audio", "wasm", f));
+copy(path.join(MPA, "LICENSE"), path.join(VENDOR, "mediapipe-audio", "LICENSE"));
+
+// 聲音類別對照表（和 Android 版共用）
+copy(path.join(WEB, "..", "shared", "sound_groups.json"), path.join(DIST, "sound_groups.json"));
+
 // 版本號
-const vendorId = `ort-${pkgVersion("onnxruntime-web")}_mp-${pkgVersion("@mediapipe/tasks-vision")}`;
+const vendorId = `ort-${pkgVersion("onnxruntime-web")}_mp-${pkgVersion("@mediapipe/tasks-vision")}_mpa-${pkgVersion("@mediapipe/tasks-audio")}`;
 const stamp = (file, re, value) => {
   const p = path.join(DIST, file);
   const s = fs.readFileSync(p, "utf8");
