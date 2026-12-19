@@ -12,6 +12,7 @@ import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, to
 import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
 import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./update.js";
 import { VERSION } from "./version.js";
+import { REMIND_NIGHT, REMIND_UNATTENDED } from "./robot.js";
 import { loadSoundGroups } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
@@ -208,7 +209,9 @@ function draw() {
   };
   for (const o of last.objects) {
     const pet = last.petNames.get(o.id);
-    box(o.left, o.top, o.right, o.bottom, labelColor(o.cls), pet ? `${labelName(o.cls)}：${pet}` : `${labelName(o.cls)} ${Math.round(o.score * 100)}%`);
+    const d = last.distances?.get(o.id);
+    const text = pet ? `${labelName(o.cls)}：${pet}` : `${labelName(o.cls)} ${Math.round(o.score * 100)}%`;
+    box(o.left, o.top, o.right, o.bottom, labelColor(o.cls), d != null ? `${text} · ${d.toFixed(1)} m` : text);
   }
   for (const f of last.faces) box(f.left, f.top, f.right, f.bottom, FACE_COLORS[f.state], faceText(f));
 }
@@ -243,6 +246,7 @@ $("message").addEventListener("click", () => {
   engine.parts.face?.obj?.cancelEnroll();
   engine.parts.pet?.obj?.cancelEnroll();
   engine.pendingFaceEnroll = null; engine.pendingPetEnroll = null;
+  engine.cancelTeach();
   enrolling = false;
   showMessage(null);
 });
@@ -260,6 +264,7 @@ engine.ui = {
   onAlert: showAlert,
   onGesture: showGesture,
   onSound: (t) => { $("soundLabel").textContent = t || ""; $("soundLabel").hidden = !t; },
+  onRobot: (t) => { $("robotLabel").textContent = t || ""; $("robotLabel").hidden = !t; },
   onSearch: showSearch,
   onBenchmark: (results, det) => {
     toast(`測速完成，使用 ${det.label}`, 3500);
@@ -487,7 +492,119 @@ $("btnList").addEventListener("click", () => listSheet("名單", [
   { label: "人臉名單", sub: `已登記 ${engine.faceDb.count()} 人`, onClick: faceList },
   { label: "寵物名單", sub: `已登記 ${engine.petDb.count()} 隻`, onClick: petList },
   { label: "自訂物品（要偵測的東西）", sub: `已選 ${Vocab.selected().length} 種`, onClick: customItems },
+  { label: "房間", sub: "認得自己在哪個房間", onClick: showRooms },
+  { label: "居家檢查", sub: "門、窗、燈、瓦斯爐有沒有關", onClick: showHomeCheck },
 ]));
+
+// ---------------- 居家機器人：房間、居家檢查 ----------------
+async function loadPlaces() { await engine.places.load(); return engine.places; }
+const sceneOffNote = () => (settings.robotScene ? null : h("p", { class: "note" }, "⚠️ 場景辨識沒有開（設定 → 居家機器人）"));
+const pick = (options, value, onChange) => h("select", { style: "width:auto;max-width:60%", onchange: (e) => onChange(options[e.target.selectedIndex][0]) },
+  options.map(([v, label]) => h("option", { selected: v === value }, label)));
+
+async function showRooms() {
+  const places = await loadPlaces();
+  const sm = engine.scene;
+  listSheet("房間", places.rooms.map((r) => ({ label: r.name, sub: `${r.vecs.length} 個畫面；點一下可以多教或刪除`, onClick: () => roomActions(r.name) })), [
+    { label: "關閉" }, { label: "新增", kind: "primary", onClick: addRoom },
+  ], h("div", {},
+    h("p", {}, "現在：" + (sm?.room ? sm.room + (sm.roomTaught ? "（教過的）" : "（推測）") : "不確定")),
+    h("p", { class: "note" }, "沒教過也會猜常見的房間（客廳、廚房、臥室、浴室…），但教過的最準，也能取自己的名字（例如「小明的房間」）。教的方法：站在房間中間按「新增」，然後慢慢轉一圈（約 10 秒）。只存影像特徵，不存照片。"),
+    sceneOffNote()));
+}
+
+function addRoom() {
+  const sm = engine.scene;
+  const name = h("input", { type: "text", placeholder: "例如：客廳、主臥室、小明的房間", maxlength: 20, value: sm?.room && !sm.roomTaught ? sm.room : "" });
+  sheet("這裡是哪個房間？", [name, h("p", { class: "note" }, "按「開始」後慢慢轉一圈，讓鏡頭看到房間各個方向。")],
+    [{ label: "取消" }, { label: "開始", kind: "primary", keepOpen: true, onClick: () => {
+      const n = name.value.trim();
+      if (!n) { toast("請輸入房間名稱"); return; }
+      closeSheet();
+      startTeach({ room: n });
+    } }]);
+}
+
+function startTeach(t) {
+  if (!running) toast("按「開始」之後就會開始收集畫面", 3500);
+  enrolling = true;
+  engine.teach(t);
+}
+
+function roomActions(n) {
+  listSheet(n, [
+    { label: "再多教一些角度", sub: "在這個房間裡換個位置，再轉一圈", onClick: () => startTeach({ room: n }) },
+    { label: "刪除", onClick: () => confirmSheet(`刪除房間「${n}」？`, "刪除後無法復原。", "刪除", async () => { await engine.places.removeRoom(n); toast("已刪除"); }) },
+  ], [{ label: "返回", onClick: showRooms }]);
+}
+
+const CHECK_TEMPLATES = [
+  ["大門", "關著", "開著", "開著", REMIND_NIGHT],
+  ["窗戶", "關著", "開著", "開著", REMIND_NIGHT],
+  ["燈", "關著", "開著", "開著", REMIND_NIGHT],
+  ["瓦斯爐", "關著", "開著", "開著", REMIND_UNATTENDED],
+];
+
+async function showHomeCheck() {
+  const places = await loadPlaces();
+  listSheet("居家檢查", places.checkpoints.map((c) => ({
+    label: c.name + (c.room ? ` · ${c.room}` : ""),
+    sub: c.lastState ? `${c.lastState}（${ago(c.lastSeen)}）` : c.states.length < 2 ? "還要教至少兩種狀態" : "還沒看到",
+    onClick: () => checkpointActions(c.name),
+  })), [{ label: "關閉" }, { label: "新增", kind: "primary", onClick: addCheckpoint }], h("div", {},
+    h("p", { class: "note" }, `教它看門、窗、燈、瓦斯爐等的不同狀態（例如「關著」「開著」）。鏡頭看到時會記下狀態；可以設定晚上 ${settings.robotNightHour} 點後還開著就提醒，或「爐火開著但一段時間沒看到人」就提醒。`),
+    sceneOffNote(),
+    places.checkpoints.length ? null : h("p", { class: "note" }, "還沒有檢查點。"),
+    h("div", { class: "row" }, h("div", { class: "label" }, "晚上提醒從幾點開始"),
+      pick([[21, "21 點"], [22, "22 點"], [23, "23 點"], [0, "0 點"]], settings.robotNightHour, (v) => { settings.robotNightHour = v; })),
+    h("div", { class: "row" }, h("div", { class: "label" }, "沒人在旁邊多久要提醒"),
+      pick([[5, "5 分"], [10, "10 分"], [20, "20 分"], [30, "30 分"]], settings.robotUnattendedMinutes, (v) => { settings.robotUnattendedMinutes = v; }))));
+}
+
+async function addCheckpoint() {
+  const places = await loadPlaces();
+  const name = h("input", { type: "text", placeholder: "名稱，例如：大門、客廳窗戶", maxlength: 20 });
+  const tpl = h("select", { onchange: () => { if (!name.value.trim()) name.value = CHECK_TEMPLATES[tpl.selectedIndex][0]; } },
+    CHECK_TEMPLATES.map((t) => h("option", {}, t[0])));
+  sheet("新增檢查點", [
+    h("p", { class: "note" }, "選一個範本，或自己取名字（同一種東西有好幾個時，例如「客廳窗戶」「臥室窗戶」，要分開教）。"),
+    h("p", {}, "範本"), tpl, h("p", {}, "名稱"), name,
+  ], [{ label: "取消" }, { label: "下一步", kind: "primary", keepOpen: true, onClick: () => {
+    const t = CHECK_TEMPLATES[tpl.selectedIndex];
+    const n = name.value.trim() || t[0];
+    if (places.checkpoint(n)) { toast(`已經有「${n}」了`); return; }
+    const cp = places.checkpointFor(n, engine.scene?.room || "");
+    places.stateFor(cp, t[1]); places.stateFor(cp, t[2]);
+    cp.remindState = t[3]; cp.remindMode = t[4];
+    places.save();
+    closeSheet();
+    checkpointActions(n);
+  } }]);
+}
+
+function checkpointActions(n) {
+  const places = engine.places, cp = places.checkpoint(n);
+  if (!cp) return;
+  const names = ["不提醒", ...cp.states.map((s) => s.name)];
+  let remind = cp.remindState ?? "不提醒", mode = cp.remindMode;
+  sheet(n + (cp.room ? `（${cp.room}）` : ""), [
+    h("p", { class: "note" }, "把鏡頭對著它，在它是那個狀態時按「教」，約 5 秒、稍微移動一點角度。每種狀態都要教。"),
+    ...cp.states.map((st) => h("button", { class: "item", onclick: () => { closeSheet(); startTeach({ checkpoint: n, cpRoom: cp.room || engine.scene?.room || "", state: st.name }); } },
+      `教「${st.name}」`, h("span", { style: "display:block;color:#9a9aa0;font-size:12px" }, `${st.vecs.length} 個畫面`))),
+    h("h3", {}, "提醒"),
+    h("div", { class: "row" }, h("div", { class: "label" }, "什麼狀態要提醒"), pick(names.map((x) => [x, x]), remind, (v) => { remind = v; })),
+    h("div", { class: "row" }, h("div", { class: "label" }, "什麼時候提醒"), pick([[REMIND_NIGHT, `晚上 ${settings.robotNightHour} 點後`], [REMIND_UNATTENDED, `沒人在旁邊 ${settings.robotUnattendedMinutes} 分鐘`]], mode, (v) => { mode = v; })),
+  ], [
+    { label: "刪除", kind: "danger", onClick: () => confirmSheet(`刪除檢查點「${n}」？`, "刪除後無法復原。", "刪除", async () => { await places.removeCheckpoint(n); toast("已刪除"); }) },
+    { label: "返回", onClick: showHomeCheck },
+    { label: "儲存", kind: "primary", onClick: () => {
+      cp.remindState = remind === "不提醒" ? null : remind;
+      cp.remindMode = mode === REMIND_UNATTENDED ? REMIND_UNATTENDED : REMIND_NIGHT;
+      places.save();
+      toast("已儲存");
+    } },
+  ]);
+}
 
 function faceList() {
   const names = engine.faceDb.names();
@@ -707,12 +824,28 @@ function showSettings() {
       h("button", { class: "btn", onclick: showClapAlerts }, "選擇警報（CLAP）")) : null,
     caps.clap && engine.clap.error ? h("p", { class: "note" }, "⚠️ " + engine.clap.error) : null,
 
+    h("h3", {}, "居家機器人"),
+    tg("robotFall", "跌倒／躺在地上偵測", "有人時才跑姿勢模型（下載約 6 MB）；跌倒、或躺在地上（不是床或沙發）不動太久就警報"),
+    h("div", { class: "row" }, h("div", { class: "label" }, "躺著不動多久要警報"),
+      pick([[30, "30 秒"], [60, "1 分"], [120, "2 分"], [300, "5 分"]], settings.robotLyingSeconds, (v) => { settings.robotLyingSeconds = v; })),
+    tg("robotScene", "場景辨識", "約每秒一次：認房間、火焰／濃煙、地上有水、居家檢查點（第一次下載約 23 MB）", () => engine.stopRobotModels()),
+    tg("robotFireAlert", "火焰／濃煙警報", "輔助用，不能取代煙霧偵測器"),
+    tg("robotWaterAlert", "地上有水提醒"),
+    tg("robotObstacles", "地上障礙物", "畫面下方、前方的襪子、電線、玩具、寵物大便…（和自訂物品輪流偵測，會比較慢）", (v) => { engine.customItemsChanged = true; if (!v) engine.stopRobotModels(); }),
+    tg("robotDepth", "估距離", "框上顯示幾公尺（單鏡頭推估，誤差約 1～2 成；超廣角更不準；第一次下載約 49 MB，手機上較慢）", () => engine.stopRobotModels()),
+    h("div", { class: "buttons" },
+      h("button", { class: "btn", onclick: () => { closeSheet(); showRooms(); } }, "房間"),
+      h("button", { class: "btn", onclick: () => { closeSheet(); showHomeCheck(); } }, "居家檢查")),
+    engine.scene?.error ? h("p", { class: "note" }, "⚠️ 場景辨識：" + engine.scene.error) : null,
+    engine.depth?.error ? h("p", { class: "note" }, "⚠️ 估距離：" + engine.depth.error) : null,
+    engine.parts.fall?.error ? h("p", { class: "note" }, "⚠️ 姿勢模型：" + engine.parts.fall.error) : null,
+
     h("h3", {}, "位置"),
-    h("p", { class: "note" }, "找東西和警報會附上這個位置（例如這台裝置放在客廳）"), loc,
+    h("p", { class: "note" }, "找東西和警報會附上這個位置（例如這台裝置放在客廳）。打開場景辨識時，認得出房間就用房間。"), loc,
 
     h("h3", {}, "網頁版做不到的功能"),
     toggleRow("背景監看", "瀏覽器在背景或關螢幕時會停止相機，無法繼續辨識。需要背景監看請用 Android App。", false, () => {}, true),
-    toggleRow("手勢廣播給機器人程式", "網頁不能發送 Android 系統廣播。", false, () => {}, true),
+    toggleRow("手勢、居家事件廣播給機器人程式", "網頁不能發送 Android 系統廣播。", false, () => {}, true),
     caps.battery ? null : toggleRow("手勢唸出電量", "這個瀏覽器不提供電量資訊。", false, () => {}, true),
     toggleRow("App 內下載更新", "網頁版不用下載：每次開啟會自動更新到最新版。", false, () => {}, true),
 

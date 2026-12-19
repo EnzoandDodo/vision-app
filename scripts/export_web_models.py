@@ -112,10 +112,14 @@ def yoloe():
 
 
 def copy_assets():
-    for n in ["pet_embedder.tflite", "gesture_recognizer.task", "yamnet.tflite", "custom_vocab.txt", "custom_vocab.bin"]:
+    for n in ["pet_embedder.tflite", "gesture_recognizer.task", "yamnet.tflite", "custom_vocab.txt", "custom_vocab.bin",
+              "pose_landmarker_lite.task"]:
         shutil.copy(ASSETS / n, OUT / n)
     # 聲音 CLAP（export_clap.py 產生）
     for p in sorted((ROOT / "clap_out").iterdir()):
+        shutil.copy(p, OUT / p.name)
+    # 居家機器人（export_robot_models.py 產生）：場景、距離的 ONNX 和場景文字特徵
+    for p in sorted((ROOT / "robot_out").iterdir()):
         shutil.copy(p, OUT / p.name)
 
 

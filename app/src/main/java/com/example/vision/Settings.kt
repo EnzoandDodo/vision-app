@@ -167,3 +167,35 @@ class SoundSettings(context: Context) {
         get() = prefs.getStringSet("sound_alert_keys", null)
         set(v) = prefs.edit().putStringSet("sound_alert_keys", v).apply()
 }
+
+/** 居家機器人功能（跌倒、房間、居家檢查、障礙物、距離） */
+class RobotSettings(context: Context) {
+    private val prefs = context.getSharedPreferences("robot", Context.MODE_PRIVATE)
+    private fun b(k: String, d: Boolean) = prefs.getBoolean(k, d)
+    private fun setB(k: String, v: Boolean) = prefs.edit().putBoolean(k, v).apply()
+
+    /** 跌倒／躺在地上（有人時才跑姿勢模型） */
+    var fall: Boolean get() = b("fall", true); set(v) = setB("fall", v)
+    /** 躺著不動多久（秒）要警報 */
+    var lyingSeconds: Int
+        get() = prefs.getInt("lying_seconds", 60)
+        set(v) = prefs.edit().putInt("lying_seconds", v).apply()
+    /** 場景辨識（約每秒一次）：認房間、火焰／濃煙、地上有水、檢查點 */
+    var scene: Boolean get() = b("scene", true); set(v) = setB("scene", v)
+    var fireAlert: Boolean get() = b("fire_alert", true); set(v) = setB("fire_alert", v)
+    var waterAlert: Boolean get() = b("water_alert", true); set(v) = setB("water_alert", v)
+    /** 檢查點的「晚上提醒」從幾點開始（到早上 6 點） */
+    var nightHour: Int
+        get() = prefs.getInt("night_hour", 22)
+        set(v) = prefs.edit().putInt("night_hour", v).apply()
+    /** 爐火等「沒人在旁邊」多久（分鐘）要提醒 */
+    var unattendedMinutes: Int
+        get() = prefs.getInt("unattended_minutes", 10)
+        set(v) = prefs.edit().putInt("unattended_minutes", v).apply()
+    /** 地上障礙物（YOLOE 居家詞彙，畫面下方、前方的東西） */
+    var obstacles: Boolean get() = b("obstacles", false); set(v) = setB("obstacles", v)
+    /** 單鏡頭估距離（標籤顯示公尺） */
+    var depth: Boolean get() = b("depth", false); set(v) = setB("depth", v)
+    /** 把房間、障礙物、跌倒用廣播送給機器人程式 */
+    var broadcast: Boolean get() = b("broadcast", false); set(v) = setB("broadcast", v)
+}

@@ -19,6 +19,15 @@ class VisionEngine(private val context: Context) : Closeable {
         private const val TAG = "VisionEngine"
         /** 給機器人程式的手勢廣播（設定裡打開才會送） */
         const val ACTION_GESTURE = "com.example.vision.GESTURE"
+        /** 給機器人程式的居家事件（設定裡打開才會送）：type = room／obstacles／fall／alert，json = 內容 */
+        const val ACTION_ROBOT = "com.example.vision.ROBOT"
+        /** 地上障礙物：YOLOE 居家詞彙（一次最多 16 種，和使用者選的自訂物品輪流跑） */
+        val HOME_SET = listOf("襪子", "鞋子", "拖鞋", "電線", "延長線", "玩具", "積木", "寵物大便",
+            "紙箱", "塑膠袋", "衣服", "毛巾", "購物袋", "積水", "寵物碗", "包裹")
+        /** 也算障礙物的 COCO 類別：背包、手提包、行李箱、球、瓶子、杯子、碗、書、泰迪熊、貓、狗、椅子 */
+        val OBSTACLE_COCO = setOf(24, 26, 28, 32, 39, 41, 45, 73, 77, 15, 16, 56)
+        private const val BED = 59
+        private const val COUCH = 57
         private const val PAUSE_MS = 10 * 60_000L
     }
 
@@ -30,6 +39,8 @@ class VisionEngine(private val context: Context) : Closeable {
         val frameWidth: Int,
         val frameHeight: Int,
         val stats: String,
+        /** 物體 id → 距離（公尺），有開距離估計才有 */
+        val distances: Map<Int, Float> = emptyMap(),
     )
 
     /** 畫面在前景時才會設定；所有回呼都在分析執行緒上 */
@@ -41,6 +52,7 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onAlert(text: String)
         fun onGesture(text: String)                       // 看到的手勢、手勢的動作
         fun onSound(text: String?) {}                     // 聽到的聲音（null = 沒有）
+        fun onRobot(text: String?) {}                     // 房間、前方障礙物（null = 沒有）
     }
 
     @Volatile var listener: Listener? = null
@@ -95,6 +107,25 @@ class VisionEngine(private val context: Context) : Closeable {
     private val soundLog = ArrayDeque<Pair<Long, String>>()
     /** 畫面上看到的已登記寵物（類別, 名字），給「○○在叫」用 */
     @Volatile private var visiblePets: List<Pair<Int, String>> = emptyList()
+
+    // ---- 居家機器人 ----
+    val robot = RobotSettings(context)
+    val places = HomePlaces(context)
+    private var sceneMonitor: SceneMonitor? = null
+    private var fallDetector: FallDetector? = null
+    private var fallError: String? = null
+    private var depthEstimator: DepthEstimator? = null
+    private val homeTracker = ObjectTracker(startId = 2_000_000)
+    private var homeObjects: List<TrackedObject> = emptyList()
+    private var userItems: List<Int> = emptyList()
+    private var homeItems: List<Int> = emptyList()
+    private var customRun = 0L
+    private var sumPose = 0f; private var nPose = 0
+    private var lastRobotText: String? = null
+    private var lastObstacleCast = 0L
+    private var lastObstacleKey = ""
+    /** 這一幀前方的障礙物（名稱, 距離） */
+    @Volatile var obstacles: List<Pair<String, Float?>> = emptyList(); private set
 
     private var detector: Detector? = null
     private var facePipeline: FacePipeline? = null
@@ -194,12 +225,15 @@ class VisionEngine(private val context: Context) : Closeable {
             // 手勢：有人在畫面上時每 2 幀辨識一次，沒人時每 6 幀（手很靠近鏡頭時可能認不出人）
             runGesture(bitmap, rotation, objects, faces.faces, allObjects, petNames)
 
+            // 居家機器人：場景（房間、火煙水、檢查點）、距離、跌倒、障礙物
+            val distances = runRobot(bitmap, rotation, objects, allObjects, faces.faces)
+
             // 找東西：記住位置；搜尋中的東西出現就通知
-            memory.update(allObjects, bitmap, rotation, more.location, System.currentTimeMillis())
+            memory.update(allObjects, bitmap, rotation, location(), System.currentTimeMillis())
             searchCls?.let { c ->
                 if (allObjects.any { it.cls == c }) {
                     searchCls = null
-                    val where = more.location.takeIf { it.isNotEmpty() }?.let { "（$it）" } ?: ""
+                    val where = location().takeIf { it.isNotEmpty() }?.let { "（$it）" } ?: ""
                     alerts.found("🔍 找到了：${Labels.name(c)}$where")
                 }
             }
@@ -227,8 +261,8 @@ class VisionEngine(private val context: Context) : Closeable {
                         (petError?.let { "寵物模型錯誤：$it\n" } ?: "") +
                         (customError?.let { "自訂物品模型錯誤：$it\n" } ?: "") +
                         (gestureError?.let { "手勢模型錯誤：$it\n" } ?: "") +
-                        soundStats() +
-                        (if (more.location.isNotEmpty()) "位置：${more.location}\n" else "") +
+                        soundStats() + robotStats() +
+                        (if (location().isNotEmpty()) "位置：${location()}\n" else "") +
                         powerMonitor.read(),
                 )
                 resetStats()
@@ -239,7 +273,7 @@ class VisionEngine(private val context: Context) : Closeable {
             }
             listener?.onFrame(
                 Frame(allObjects, faces.faces, petNames, r.frameWidth, r.frameHeight,
-                    if (statsText.isEmpty()) det.backend.label else statsText)
+                    if (statsText.isEmpty()) det.backend.label else statsText, distances)
             )
         }
     }
@@ -326,6 +360,7 @@ class VisionEngine(private val context: Context) : Closeable {
         frames = 0
         sumPre = 0f; sumInfer = 0f; sumPost = 0f; sumFace = 0f
         sumCustom = 0f; nCustom = 0; sumGesture = 0f; nGesture = 0
+        sumPose = 0f; nPose = 0
     }
 
     private fun customStats(): String {
@@ -340,21 +375,32 @@ class VisionEngine(private val context: Context) : Closeable {
     private fun customEvery() = p7.customEvery * if (settings.powerSave) 2 else 1
 
     private fun runCustom(det: Detector, r: DetectResult): List<TrackedObject> {
-        if (!p7.customItems) {
-            if (customObjects.isNotEmpty()) { customObjects = emptyList(); customTracker.clear() }
-            return emptyList()
-        }
+        val wantUser = p7.customItems
+        val wantHome = robot.obstacles
+        if (!wantUser && customObjects.isNotEmpty()) { customObjects = emptyList(); customTracker.clear() }
+        if (!wantHome && homeObjects.isNotEmpty()) { homeObjects = emptyList(); homeTracker.clear() }
+        if (!wantUser && !wantHome) return emptyList()
         val cd = ensureCustomDetector(det) ?: return emptyList()
         if (customItemsChanged) {
             customItemsChanged = false
-            cd.setItems(CustomVocab.selected(context))
-            customTracker.clear()
-            customObjects = emptyList()
+            userItems = CustomVocab.selected(context)
+            // 居家詞彙裡已經是使用者自訂物品的就不重複
+            homeItems = HOME_SET.map { CustomVocab.indexOf(it) }.filter { it >= 0 && it !in userItems }
+            customTracker.clear(); homeTracker.clear()
+            customObjects = emptyList(); homeObjects = emptyList()
         }
-        if (cd.itemCount == 0) return emptyList()
+        // 兩組詞彙（使用者的自訂物品、居家障礙物）輪流跑
+        val sets = ArrayList<Int>(2)
+        if (wantUser && userItems.isNotEmpty()) sets += 0
+        if (wantHome && homeItems.isNotEmpty()) sets += 1
+        if (sets.isEmpty()) return emptyList()
         if (frameNo % customEvery() != 0L) {
-            return customObjects.map { if (it.isNew) it.copy(isNew = false) else it }.also { customObjects = it }
+            customObjects = customObjects.map { if (it.isNew) it.copy(isNew = false) else it }
+            homeObjects = homeObjects.map { if (it.isNew) it.copy(isNew = false) else it }
+            return customObjects + homeObjects
         }
+        val which = sets[(customRun++ % sets.size).toInt()]
+        cd.setItems(if (which == 0) userItems else homeItems)
         val t = System.nanoTime()
         val dets = try {
             cd.detect(det.input, r.letterbox)
@@ -365,13 +411,13 @@ class VisionEngine(private val context: Context) : Closeable {
             return emptyList()
         }
         sumCustom += (System.nanoTime() - t) / 1e6f; nCustom++
-        customObjects = customTracker.update(dets)
-        return customObjects
+        if (which == 0) customObjects = customTracker.update(dets) else homeObjects = homeTracker.update(dets)
+        return customObjects + homeObjects
     }
 
     private fun ensureCustomDetector(det: Detector): CustomDetector? {
         customDetector?.let { return it }
-        if (customError != null || CustomVocab.names.isEmpty()) return null
+        if (customError != null || CustomVocab.names.isEmpty()) return null   // 自訂物品和障礙物共用
         return try {
             // 自訂物品模型只能用 OpenCL（OpenGL 沒有它需要的 BATCH_MATMUL / TRANSPOSE），其他情況用 CPU
             CustomDetector(context, det.backend.gpu.takeIf { it == GpuDelegateFactory.Options.GpuBackend.OPENCL }).also { customDetector = it; customItemsChanged = true }
@@ -624,6 +670,141 @@ class VisionEngine(private val context: Context) : Closeable {
         }
     }
 
+    // ---- 居家機器人 ----
+
+    /** 目前位置：認出的房間優先，否則用設定（或機器人廣播）的位置 */
+    fun location(): String = (if (robot.scene) sceneMonitor?.room else null) ?: more.location
+
+    val currentRoom: String? get() = sceneMonitor?.room
+    val roomTaught: Boolean get() = sceneMonitor?.roomTaught == true
+    val sceneError: String? get() = sceneMonitor?.error
+    val depthError: String? get() = depthEstimator?.error
+    val fallErrorText: String? get() = fallError
+    val lastCheckpoint: Pair<String, String>? get() = sceneMonitor?.lastCheckpoint
+
+    private fun scene(): SceneMonitor = sceneMonitor ?: SceneMonitor(context, places, robot, object : SceneMonitor.Events {
+        override fun onAlert(key: String, message: String, cooldownMs: Long) {
+            if (alerts.event(key, message, cooldownMs)) robotCast("alert", org.json.JSONObject().put("key", key).put("message", message))
+        }
+        override fun onRoomChanged(room: String?) {
+            robotCast("room", org.json.JSONObject().put("room", room ?: ""))
+        }
+        override fun onTeach(text: String, done: Boolean) { listener?.onEnrollStatus(text, done) }
+        override fun onCheckpoint(cp: HomePlaces.Checkpoint, state: String) {}
+    }).also { sceneMonitor = it }
+
+    /** 開始教（房間、檢查點的狀態）；結果用 onEnrollStatus 顯示 */
+    fun teach(t: SceneMonitor.Teach) = scene().startTeach(t)
+    fun cancelTeach() = sceneMonitor?.cancelTeach()
+
+    private fun runRobot(
+        bitmap: Bitmap, rotation: Int, objects: List<TrackedObject>, allObjects: List<TrackedObject>, faces: List<FaceLabel>,
+    ): Map<Int, Float> {
+        val now = SystemClock.elapsedRealtime()
+        val personSeen = objects.any { it.cls == Labels.PERSON }
+
+        // 場景：約每秒一次（教的時候每 0.5 秒）
+        if (robot.scene || sceneMonitor?.isTeaching == true) {
+            val sm = scene()
+            if (personSeen) sm.personSeenAt = now
+            sm.offer(bitmap, rotation)
+        }
+
+        // 距離：約每秒一次
+        var distances: Map<Int, Float> = emptyMap()
+        if (robot.depth || robot.obstacles) {
+            val de = depthEstimator ?: DepthEstimator(context).also { depthEstimator = it }
+            de.offer(bitmap, rotation)
+            if (de.map != null) distances = allObjects.mapNotNull { o -> de.distance(o.left, o.top, o.right, o.bottom)?.let { o.id to it } }.toMap()
+        }
+
+        // 跌倒：有人時每 3 幀，沒人時每 10 幀（躺著的人主模型常常認不出來）
+        if (robot.fall && fallError == null && frameNo % (if (personSeen) 3 else 10) == 0L) runFall(bitmap, rotation, objects, faces)
+
+        // 障礙物：畫面下方、前方，而且 1.5 公尺內（沒有距離時只看位置）
+        val obs = if (robot.obstacles) allObjects.filter { o ->
+            (o.cls in OBSTACLE_COCO || (CustomVocab.isCustom(o.cls) && CustomVocab.nameOf(o.cls) in HOME_SET)) &&
+                o.bottom >= 0.55f && (o.left + o.right) / 2 in 0.15f..0.85f &&
+                (distances[o.id]?.let { it <= 1.5f } ?: true)
+        }.sortedBy { distances[it.id] ?: (2f - it.bottom) }.map { Labels.name(it.cls) to distances[it.id] } else emptyList()
+        obstacles = obs
+        if (robot.obstacles) {
+            val key = obs.joinToString { it.first }
+            if (key != lastObstacleKey || (obs.isNotEmpty() && now - lastObstacleCast > 500)) {
+                lastObstacleKey = key; lastObstacleCast = now
+                robotCast("obstacles", org.json.JSONObject().put("items", org.json.JSONArray().apply {
+                    obs.forEach { (n, d) -> put(org.json.JSONObject().put("name", n).put("distance", d?.toDouble() ?: -1.0)) }
+                }))
+            }
+        }
+
+        // 狀態列：📍 房間、🚧 障礙物
+        val parts = ArrayList<String>()
+        if (robot.scene) sceneMonitor?.room?.let { parts += "📍 $it" + if (sceneMonitor?.roomTaught == true) "" else "？" }
+        if (obs.isNotEmpty()) parts += "🚧 " + obs.take(3).joinToString("、") { (n, d) -> if (d != null) "$n %.1f m".format(d) else n }
+        val text = parts.joinToString("　").ifEmpty { null }
+        if (text != lastRobotText) { lastRobotText = text; listener?.onRobot(text) }
+        return distances
+    }
+
+    private fun runFall(bitmap: Bitmap, rotation: Int, objects: List<TrackedObject>, faces: List<FaceLabel>) {
+        val fd = fallDetector ?: try {
+            FallDetector(context).also { fallDetector = it }
+        } catch (e: Throwable) {
+            Log.e(TAG, "姿勢模型載入失敗", e)
+            fallError = e.message ?: e.javaClass.simpleName
+            return
+        }
+        val r = try { fd.process(bitmap, rotation) } catch (e: Throwable) {
+            Log.e(TAG, "姿勢辨識失敗", e)
+            fallError = e.message ?: e.javaClass.simpleName
+            return
+        }
+        sumPose += r.ms; nPose++
+        val where = location().takeIf { it.isNotEmpty() }?.let { "（$it）" } ?: ""
+        fun who(p: FallDetector.Person): String {
+            val b = p.box
+            val f = faces.firstOrNull { it.state == FaceLabel.State.KNOWN &&
+                (it.left + it.right) / 2 in (b.left - 0.05f)..(b.right + 0.05f) && (it.top + it.bottom) / 2 in (b.top - 0.05f)..(b.bottom + 0.05f) }
+            return f?.name ?: "有人"
+        }
+        fun onFurniture(p: FallDetector.Person) = objects.any { o ->
+            (o.cls == BED || o.cls == COUCH) && p.hipX in o.left..o.right && p.hipY in o.top..o.bottom
+        }
+        r.fall?.let { p ->
+            if (!onFurniture(p)) {
+                val msg = "🆘 ${who(p)}跌倒了$where"
+                if (alerts.event("fall", msg, 120_000L)) robotCast("fall", org.json.JSONObject().put("message", msg).put("x", p.hipX).put("y", p.hipY))
+            }
+        }
+        r.lying?.let { p ->
+            if (r.lyingMs >= robot.lyingSeconds * 1000L && !onFurniture(p)) {
+                val msg = "🆘 ${who(p)}躺在地上超過 ${robot.lyingSeconds} 秒沒有動$where"
+                if (alerts.event("lying", msg, 300_000L)) robotCast("fall", org.json.JSONObject().put("message", msg).put("x", p.hipX).put("y", p.hipY))
+            }
+        }
+    }
+
+    private fun robotCast(type: String, json: org.json.JSONObject) {
+        if (!robot.broadcast) return
+        context.sendBroadcast(Intent(ACTION_ROBOT).putExtra("type", type).putExtra("json", json.toString()))
+    }
+
+    private fun robotStats(): String {
+        val sb = StringBuilder()
+        sceneMonitor?.let { sm ->
+            if (sm.error != null) sb.append("場景辨識錯誤：${sm.error}\n")
+            else if (robot.scene) sb.append("場景   %.0f ms（每秒，%s）\n".format(sm.lastMs, sm.room ?: "房間不確定"))
+        }
+        depthEstimator?.let { de ->
+            if (de.error != null) sb.append("距離估計錯誤：${de.error}\n")
+            else if (robot.depth || robot.obstacles) sb.append("距離   %.0f ms（每秒，CPU）\n".format(de.lastMs))
+        }
+        if (nPose > 0) sb.append("姿勢   %.1f ms（%d 次）\n".format(sumPose / nPose, nPose))
+        fallError?.let { sb.append("姿勢模型錯誤：$it\n") }
+        return sb.toString()
+    }
+
     override fun close() {
         stopSound()
         detector?.close(); detector = null
@@ -631,6 +812,9 @@ class VisionEngine(private val context: Context) : Closeable {
         petPipeline?.close(); petPipeline = null
         customDetector?.close(); customDetector = null
         gesture?.close(); gesture = null
+        sceneMonitor?.close(); sceneMonitor = null
+        fallDetector?.close(); fallDetector = null
+        depthEstimator?.close(); depthEstimator = null
         speaker.close()
         alerts.close()
         notifier.close()

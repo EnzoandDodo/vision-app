@@ -90,6 +90,10 @@ class AlertManager(private val context: Context, private val settings: Settings)
     }
 
     /** 聲音警報（聲音執行緒呼叫）：同一種聲音 30 秒內只警報一次；手勢暫停警報時不發 */
+    /** 居家機器人的事件（跌倒、火焰、檢查點…）：每種事件有自己的冷卻時間 */
+    @Synchronized fun event(key: String, message: String, cooldown: Long): Boolean =
+        fire("event_$key", message, SystemClock.elapsedRealtime(), cooldown = cooldown)
+
     @Synchronized fun sound(key: String, message: String) {
         val now = SystemClock.elapsedRealtime()
         if (now < pausedUntil) return

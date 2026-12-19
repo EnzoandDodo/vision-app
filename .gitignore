@@ -21,3 +21,6 @@ scripts/yolo11n_gl_float16.tflite
 scripts/*.npz
 scripts/clap_work/
 scripts/clap_out/
+scripts/robot_work/
+scripts/robot_out/
+app/src/main/assets/scene_vocab.*

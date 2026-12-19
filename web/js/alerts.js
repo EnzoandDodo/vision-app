@@ -117,6 +117,9 @@ export class AlertManager {
     return this.fire("sound_" + key, message, now, 30000);
   }
 
+  /** 居家事件（跌倒、火焰、檢查點…）：各自的冷卻時間；手勢暫停警報時也照發（安全相關） */
+  event(key, message, cooldown) { return this.fire("event_" + key, message, performance.now(), cooldown); }
+
   fire(kind, message, now, cooldown = COOLDOWN_MS) {
     const last = this.lastAlert.get(kind);
     if (last !== undefined && now - last < cooldown) return false;
@@ -144,7 +147,7 @@ export class ObjectMemory {
     return FINDABLE.has(c) ? c : null;
   }
 
-  update(objects, frame) {
+  update(objects, frame, location = settings.location) {
     const now = Date.now();
     for (const o of objects) {
       const custom = Vocab.isCustom(o.cls);
@@ -152,7 +155,7 @@ export class ObjectMemory {
       if (now - (this.lastSaved.get(o.cls) ?? 0) < 20000) continue;
       this.lastSaved.set(o.cls, now);
       const k = this.key(o.cls);
-      this.index[k] = { time: now, location: settings.location };
+      this.index[k] = { time: now, location };
       this.saveThumb(k, o, frame);
       idb.set("kv", "sightings", this.index);
     }

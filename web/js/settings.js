@@ -15,6 +15,9 @@ const DEFAULTS = {
   // 聲音辨識（麥克風預設關閉；不錄音、不存檔、不上傳）
   soundEnabled: false, soundShow: true, soundPetVoice: true, soundAlertKeys: null,
   clapEnabled: null, clapCustom: [], clapAlerts: [],   // clapEnabled null：電腦預設開、手機預設關
+  // 居家機器人（跌倒、房間、危險、檢查點預設開；障礙物、距離預設關）
+  robotFall: true, robotLyingSeconds: 60, robotScene: true, robotFireAlert: true, robotWaterAlert: true,
+  robotNightHour: 22, robotUnattendedMinutes: 10, robotObstacles: false, robotDepth: false,
   // 網頁版專用
   maxWidth: 640,          // 辨識用的畫面寬度（越小越快）
   autoTuned: false,       // 第一次測速後已自動調整過

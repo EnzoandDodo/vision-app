@@ -12,9 +12,15 @@ import { AlertManager, ObjectMemory, speaker, push, ago } from "./alerts.js";
 import { fetchModelText, fetchModelBuffer, BACKENDS, gpuBroken } from "./runtime.js";
 import { SoundMonitor } from "./sound.js";
 import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
+import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels } from "./robot.js";
 
 const PAUSE_MS = 10 * 60000;
 const IDLE_AFTER_MS = 5000;
+// 居家障礙物：自訂物品詞彙裡的這些（和使用者自選的自訂物品輪流偵測），加上主模型的 COCO 類別
+export const HOME_SET = ["襪子", "鞋子", "拖鞋", "電線", "延長線", "玩具", "積木", "寵物大便", "紙箱", "塑膠袋",
+  "衣服", "毛巾", "購物袋", "積水", "寵物碗", "包裹"];
+const OBSTACLE_COCO = new Set([24, 26, 28, 32, 39, 41, 45, 73, 77, 15, 16, 56]);
+const BED = 59, COUCH = 57;
 
 export class Engine {
   constructor() {
@@ -23,6 +29,10 @@ export class Engine {
     this.recorder = null;
     this.tracker = new ObjectTracker();
     this.customTracker = new ObjectTracker(1_000_000);
+    this.homeTracker = new ObjectTracker(2_000_000);
+    this.homeObjects = []; this.userItems = []; this.homeItems = []; this.customRun = 0;
+    // 居家機器人
+    this.scene = null; this.depth = null; this.obstacles = []; this.lastRobotText = null; this.personSeenAt = 0;
     this.alerts = new AlertManager();
     this.memory = new ObjectMemory();
     this.faceDb = new EmbeddingDB("faces", MATCH_THRESHOLD);
@@ -67,7 +77,7 @@ export class Engine {
   }
 
   resetStats() {
-    this.st = { start: 0, frames: 0, pre: 0, infer: 0, post: 0, face: 0, pet: 0, custom: 0, nCustom: 0, gesture: 0, nGesture: 0 };
+    this.st = { start: 0, frames: 0, pre: 0, infer: 0, post: 0, face: 0, pet: 0, custom: 0, nCustom: 0, gesture: 0, nGesture: 0, pose: 0, nPose: 0 };
   }
 
   // ---- 載入模型（背景載入，載好之前那一段先跳過）----
@@ -198,13 +208,15 @@ export class Engine {
     }
 
     this.runGesture(frame, objects, faces.faces, allObjects, petNames);
+    const distances = this.runRobot(frame, objects, allObjects, faces.faces);
+    const loc = this.location();
 
-    if (settings.memory) this.memory.update(allObjects, frame);
+    if (settings.memory) this.memory.update(allObjects, frame, loc);
     if (this.searchCls !== null && allObjects.some((o) => o.cls === this.searchCls)) {
       const c = this.searchCls;
       this.searchCls = null;
       this.ui.onSearch?.(null);
-      this.alerts.found(`🔍 找到了：${labelName(c)}${settings.location ? `（${settings.location}）` : ""}`);
+      this.alerts.found(`🔍 找到了：${labelName(c)}${loc ? `（${loc}）` : ""}`);
     }
     this.visiblePets = allObjects.filter((o) => petNames.has(o.id)).map((o) => [o.cls, petNames.get(o.id).replace(/ \d+%$/, "")]);
     this.alerts.check(objects, faces.faces);
@@ -214,7 +226,7 @@ export class Engine {
     if (allObjects.length || faces.faces.length) this.lastActivity = now;
     this.updateStats(r, faces, now);
     this.recorder?.frame(shownObjects, faces.faces, petNames);
-    return { objects: shownObjects, faces: faces.faces, petNames, stats: this.statsText || det.label };
+    return { objects: shownObjects, faces: faces.faces, petNames, distances, stats: this.statsText || det.label };
   }
 
   // ---- 聲音辨識 ----
@@ -314,7 +326,8 @@ export class Engine {
       this.alerts.paused ? "警報暫停中" : "",
       this.sound.running ? `聲音   ${this.sound.lastMs.toFixed(1)} ms（每 0.5 秒）` : this.sound.error ? `聲音辨識錯誤：${this.sound.error}` : "",
       this.clap.running && this.clap.ready ? `CLAP   ${Math.round(this.clap.lastMs)} ms（${this.clap.ep === "webgpu" ? "GPU" : "CPU"}，每 3 秒）` : "",
-      settings.location ? `位置：${settings.location}` : "",
+      ...this.robotStats(s),
+      this.location() ? `位置：${this.location()}` : "",
       ...err,
     ].filter(Boolean).join("\n");
     // 太慢（< 3 fps，而且不是省電／閒置造成的）連續 5 秒：建議關閉最耗時的功能
@@ -340,27 +353,136 @@ export class Engine {
   customEvery() { return 4 * (settings.powerSave ? 2 : 1); }
 
   async runCustom(r, frame) {
-    if (!settings.customItems || !Vocab.names.length) {
-      if (this.customObjects.length) { this.customObjects = []; this.customTracker.clear(); }
-      return [];
-    }
+    const wantUser = settings.customItems, wantHome = settings.robotObstacles;
+    if (!wantUser && this.customObjects.length) { this.customObjects = []; this.customTracker.clear(); }
+    if (!wantHome && this.homeObjects.length) { this.homeObjects = []; this.homeTracker.clear(); }
+    if ((!wantUser && !wantHome) || !Vocab.names.length) return [];
     const cd = this.part("custom", () => CustomDetector.open(this.detector.ep).then((c) => { this.customItemsChanged = true; return c; }));
     if (!cd) return [];
     if (this.customItemsChanged) {
       this.customItemsChanged = false;
-      cd.setItems(Vocab.selected());
-      this.customTracker.clear();
-      this.customObjects = [];
+      this.userItems = Vocab.selected();
+      // 居家詞彙裡已經是使用者自訂物品的就不重複
+      this.homeItems = HOME_SET.map((n) => Vocab.names.indexOf(n)).filter((i) => i >= 0 && !this.userItems.includes(i));
+      this.customTracker.clear(); this.homeTracker.clear();
+      this.customObjects = []; this.homeObjects = [];
     }
-    if (!cd.slots.length) return [];
+    // 兩組詞彙（使用者的自訂物品、居家障礙物）輪流跑
+    const sets = [];
+    if (wantUser && this.userItems.length) sets.push(0);
+    if (wantHome && this.homeItems.length) sets.push(1);
+    if (!sets.length) return [];
+    const unNew = (list) => list.map((o) => (o.isNew ? { ...o, isNew: false } : o));
     if (this.frameNo % this.customEvery() !== 0) {
-      return (this.customObjects = this.customObjects.map((o) => (o.isNew ? { ...o, isNew: false } : o)));
+      this.customObjects = unNew(this.customObjects); this.homeObjects = unNew(this.homeObjects);
+      return [...this.customObjects, ...this.homeObjects];
     }
+    const which = sets[this.customRun++ % sets.length];
+    cd.setItems(which === 0 ? this.userItems : this.homeItems);
     const t = performance.now();
     const input = r?.input ?? preprocess(frame);
     const dets = await cd.detect(input);
     this.st.custom += performance.now() - t; this.st.nCustom++;
-    return (this.customObjects = this.customTracker.update(dets));
+    if (which === 0) this.customObjects = this.customTracker.update(dets); else this.homeObjects = this.homeTracker.update(dets);
+    return [...this.customObjects, ...this.homeObjects];
+  }
+
+  // ---- 居家機器人：房間、危險、檢查點、距離、障礙物、跌倒 ----
+  /** 目前位置：開了認房間就用認出來的房間，否則用設定裡手動填的位置 */
+  location() { return (settings.robotScene && this.scene?.room) || settings.location || ""; }
+
+  sceneMonitor() {
+    return (this.scene ??= new SceneMonitor(this.detector?.ep !== "wasm", {
+      onAlert: (key, msg, cd) => this.alerts.event(key, msg, cd),
+      onRoomChanged: () => {},
+      onTeach: (t, done) => this.ui.onEnrollStatus?.(t, done),
+    }));
+  }
+
+  /** 教房間 {room} 或檢查點狀態 {checkpoint, cpRoom, state} */
+  teach(t) { this.sceneMonitor().startTeach(t); this.ui.onEnrollStatus?.("準備中…（第一次要下載場景模型約 23 MB）", false); }
+  cancelTeach() { this.scene?.cancelTeach(); }
+  get places() { return places; }
+
+  runRobot(frame, objects, allObjects, faces) {
+    const now = performance.now();
+    const personSeen = objects.some((o) => o.cls === PERSON);
+    if (personSeen) this.personSeenAt = now;
+
+    if (settings.robotScene || this.scene?.isTeaching) {
+      const sm = this.sceneMonitor();
+      if (personSeen) sm.personSeenAt = now;
+      sm.offer(frame);
+    }
+
+    const distances = new Map();
+    if (settings.robotDepth || settings.robotObstacles) {
+      this.depth ??= new DepthEstimator(this.detector?.ep !== "wasm");
+      this.depth.offer(frame);
+      for (const o of allObjects) { const d = this.depth.distance(o); if (d != null) distances.set(o.id, d); }
+    }
+
+    if (settings.robotFall && this.frameNo % (personSeen ? 3 : 10) === 0) this.runFall(frame, objects, faces);
+
+    let obs = [];
+    if (settings.robotObstacles) {
+      obs = allObjects.filter((o) => (OBSTACLE_COCO.has(o.cls) || (Vocab.isCustom(o.cls) && HOME_SET.includes(Vocab.nameOf(o.cls)))) &&
+        o.bottom >= 0.55 && (o.left + o.right) / 2 >= 0.15 && (o.left + o.right) / 2 <= 0.85 &&
+        (!distances.has(o.id) || distances.get(o.id) <= 1.5))
+        .sort((a, b) => (distances.get(a.id) ?? 2 - a.bottom) - (distances.get(b.id) ?? 2 - b.bottom))
+        .map((o) => [labelName(o.cls), distances.get(o.id) ?? null]);
+    }
+    this.obstacles = obs;
+
+    const parts = [];
+    if (settings.robotScene && this.scene?.room) parts.push(`📍 ${this.scene.room}${this.scene.roomTaught ? "" : "？"}`);
+    if (obs.length) parts.push("🚧 " + obs.slice(0, 3).map(([n, d]) => (d != null ? `${n} ${d.toFixed(1)} m` : n)).join("、"));
+    const text = parts.join("　") || null;
+    if (text !== this.lastRobotText) { this.lastRobotText = text; this.ui.onRobot?.(text); }
+    return distances;
+  }
+
+  runFall(frame, objects, faces) {
+    const fd = this.part("fall", () => FallDetector.open(this.detector.ep !== "wasm"));
+    if (!fd) return;
+    let r;
+    try { r = fd.process(frame); } catch (e) {
+      console.error("姿勢辨識失敗", e);
+      this.parts.fall.error = String(e.message || e);
+      return;
+    }
+    this.st.pose += r.ms; this.st.nPose++;
+    const loc = this.location(), where = loc ? `（${loc}）` : "";
+    const who = (p) => {
+      const b = p.box;
+      const f = faces.find((f) => f.state === "KNOWN" && (f.left + f.right) / 2 >= b.left - 0.05 && (f.left + f.right) / 2 <= b.right + 0.05 &&
+        (f.top + f.bottom) / 2 >= b.top - 0.05 && (f.top + f.bottom) / 2 <= b.bottom + 0.05);
+      return f?.name ?? "有人";
+    };
+    const onFurniture = (p) => objects.some((o) => (o.cls === BED || o.cls === COUCH) &&
+      p.hipX >= o.left && p.hipX <= o.right && p.hipY >= o.top && p.hipY <= o.bottom);
+    if (r.fall && !onFurniture(r.fall)) this.alerts.event("fall", `🆘 ${who(r.fall)}跌倒了${where}`, 120000);
+    const sec = settings.robotLyingSeconds;
+    if (r.lying && r.lyingMs >= sec * 1000 && !onFurniture(r.lying)) {
+      this.alerts.event("lying", `🆘 ${who(r.lying)}躺在地上超過 ${sec} 秒沒有動${where}`, 300000);
+    }
+  }
+
+  robotStats(s) {
+    const out = [];
+    const sm = this.scene, de = this.depth;
+    if (sm?.error) out.push(`場景辨識錯誤：${sm.error}`);
+    else if (sm && settings.robotScene) out.push(`場景   ${Math.round(sm.lastMs)} ms（每秒，${sm.models.ep.scene === "webgpu" ? "GPU" : "CPU"}，${sm.room ?? "房間不確定"}）`);
+    if (de?.error) out.push(`距離估計錯誤：${de.error}`);
+    else if (de && (settings.robotDepth || settings.robotObstacles)) out.push(`距離   ${Math.round(de.lastMs)} ms（每秒，${de.ep === "webgpu" ? "GPU" : "CPU"}）`);
+    if (s.nPose) out.push(`姿勢   ${(s.pose / s.nPose).toFixed(1)} ms（${s.nPose} 次）`);
+    return out;
+  }
+
+  /** 關掉場景／距離時釋放背景執行緒 */
+  stopRobotModels() {
+    if (settings.robotScene || settings.robotDepth || settings.robotObstacles || this.scene?.isTeaching) return;
+    releaseRobotModels(); this.scene = null; this.depth = null; this.ui.onRobot?.(null); this.lastRobotText = null;
   }
 
   // ---- 手勢 ----
@@ -469,6 +591,6 @@ export class Engine {
   }
 }
 
-export const PART_NAMES = { face: "人臉模型", pet: "寵物模型", custom: "自訂物品模型", gesture: "手勢模型" };
+export const PART_NAMES = { face: "人臉模型", pet: "寵物模型", custom: "自訂物品模型", gesture: "手勢模型", fall: "姿勢模型（跌倒）" };
 export const FEATURE_NAMES = { customItems: "自訂物品", gestures: "手勢控制", faces: "人臉辨識", pets: "寵物辨識" };
 export { BACKENDS };

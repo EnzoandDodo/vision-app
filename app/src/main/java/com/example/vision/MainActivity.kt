@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var alertBanner: TextView
     private lateinit var updateBanner: TextView
     private lateinit var soundStatus: TextView
+    private lateinit var robotStatus: TextView
     private lateinit var enrollStatus: TextView
     private lateinit var searchStatus: TextView
     private lateinit var gestureStatus: TextView
@@ -91,7 +92,7 @@ class MainActivity : AppCompatActivity() {
 
     private val uiListener = object : VisionEngine.Listener {
         override fun onFrame(frame: VisionEngine.Frame) = runOnUiThread {
-            overlay.setResults(frame.objects, frame.faces, frame.petNames, frame.frameWidth, frame.frameHeight)
+            overlay.setResults(frame.objects, frame.faces, frame.petNames, frame.frameWidth, frame.frameHeight, frame.distances)
             stats.text = frame.stats
             val s = engine?.searchCls
             if (s == null) searchStatus.visibility = View.GONE
@@ -105,6 +106,10 @@ class MainActivity : AppCompatActivity() {
         override fun onSound(text: String?) = runOnUiThread {
             soundStatus.text = text ?: ""
             soundStatus.visibility = if (text == null) View.GONE else View.VISIBLE
+        }
+        override fun onRobot(text: String?) = runOnUiThread {
+            robotStatus.text = text ?: ""
+            robotStatus.visibility = if (text == null) View.GONE else View.VISIBLE
         }
         override fun onGesture(text: String) = runOnUiThread {
             gestureStatus.text = text
@@ -144,6 +149,7 @@ class MainActivity : AppCompatActivity() {
         alertBanner = findViewById(R.id.alertBanner)
         updateBanner = findViewById(R.id.updateBanner)
         soundStatus = findViewById(R.id.soundStatus)
+        robotStatus = findViewById(R.id.robotStatus)
         updateBanner.setOnClickListener { updater.known?.let { showUpdate(it) } }
         enrollStatus = findViewById(R.id.enrollStatus)
         searchStatus = findViewById(R.id.searchStatus)
@@ -162,7 +168,7 @@ class MainActivity : AppCompatActivity() {
         CustomVocab.load(this)
         stats.visibility = if (settings.showStats) View.VISIBLE else View.GONE
 
-        enrollStatus.setOnClickListener { engine?.pendingCancel = true }       // 點一下取消登記
+        enrollStatus.setOnClickListener { engine?.pendingCancel = true; engine?.cancelTeach() }   // 點一下取消登記／教學
         searchStatus.setOnClickListener { engine?.searchCls = null; updateSearchStatus() }
         findViewById<Button>(R.id.btnLists).setOnClickListener { showLists() }
         findViewById<Button>(R.id.btnFind).setOnClickListener { showFind() }
@@ -456,6 +462,8 @@ class MainActivity : AppCompatActivity() {
         ui.item("人臉名單", "登記的家人朋友；其他人一律顯示「陌生人」") { showFaceList() }
         ui.item("寵物名單", "登記的貓狗名字") { showPetList() }
         ui.item("自訂物品", "要偵測的東西") { showCustomItems() }
+        ui.item("房間", "教它認得家裡的每個房間") { showRooms() }
+        ui.item("居家檢查", "門窗、燈、爐火的狀態") { showHomeCheck() }
         ui.show(SheetUi.Btn("關閉"))
     }
 
@@ -795,8 +803,32 @@ class MainActivity : AppCompatActivity() {
         ui.note("靜態手勢要比住約半秒、手不要動；揮手要整隻手快速揮過畫面約三分之一。" +
             "1、2、5 根手指就是 ☝️、✌️、✋。螢幕上也可以兩指捏合縮放、點兩下回到 1×。")
 
+        ui.section("居家機器人")
+        ui.toggle("跌倒／躺在地上偵測", "有人時才跑姿勢模型；跌倒、或躺在地上（不是床或沙發）不動太久就警報",
+            { robot.fall }) { robot.fall = it }
+        ui.note("躺著不動多久要警報：")
+        val lyingOpts = intArrayOf(30, 60, 120, 300)
+        ui.choice("30 秒", "1 分", "2 分", "5 分", selected = lyingOpts.indexOf(robot.lyingSeconds).coerceAtLeast(0))
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) robot.lyingSeconds = lyingOpts[i] } }
+        ui.toggle("場景辨識", "約每秒一次：認房間、火焰／濃煙、地上有水、居家檢查點（下載不用，已內建）",
+            { robot.scene }) { robot.scene = it; if (!it) robotStatus.visibility = View.GONE }
+        ui.toggle("火焰／濃煙警報", "輔助用，不能取代煙霧偵測器", { robot.fireAlert }) { robot.fireAlert = it }
+        ui.toggle("地上有水提醒", null, { robot.waterAlert }) { robot.waterAlert = it }
+        ui.toggle("地上障礙物", "畫面下方、前方的襪子、電線、玩具、寵物大便…（和自訂物品輪流偵測，會比較慢）",
+            { robot.obstacles }) { robot.obstacles = it; e.customItemsChanged = true }
+        ui.toggle("估距離", "框上顯示幾公尺（單鏡頭推估，誤差約 1～2 成；超廣角更不準）", { robot.depth }) { robot.depth = it }
+        ui.toggle("廣播給機器人程式", "com.example.vision.ROBOT（type＝room／obstacles／fall／alert，json）。其他 App 也收得到，所以預設關閉",
+            { robot.broadcast }) { robot.broadcast = it }
+        ui.buttons(
+            ui.button("房間") { ui.dismiss(); showRooms() },
+            ui.button("居家檢查") { ui.dismiss(); showHomeCheck() },
+        )
+        e.sceneError?.let { ui.note("⚠️ 場景辨識：$it") }
+        e.depthError?.let { ui.note("⚠️ 估距離：$it") }
+        e.fallErrorText?.let { ui.note("⚠️ 姿勢模型：$it") }
+
         ui.section("位置")
-        ui.note("找東西和警報會附上這個位置（例如這支手機放在客廳）。機器人也可以用廣播自動設定。")
+        ui.note("找東西和警報會附上這個位置（例如這支手機放在客廳）。打開場景辨識時，認得出房間就用房間。機器人也可以用廣播自動設定。")
         ui.field("目前位置", more.location, "例如：客廳", afterChangeText { more.location = it })
 
         ui.section("聲音辨識")
@@ -830,6 +862,128 @@ class MainActivity : AppCompatActivity() {
         else ui.buttons(ui.button("檢查更新") { ui.dismiss(); checkUpdateNow() })
 
         ui.show(SheetUi.Btn("關閉"))
+    }
+
+    // ---- 居家機器人：房間、居家檢查 ----
+
+    private val robot by lazy { RobotSettings(this) }
+
+    private fun showRooms() {
+        val e = requireEngine() ?: return
+        val ui = SheetUi(this)
+        ui.title("房間")
+        ui.info("現在：" + (e.currentRoom?.let { it + if (e.roomTaught) "（教過的）" else "（推測）" } ?: "不確定"))
+        ui.note("沒教過也會猜常見的房間（客廳、廚房、臥室、浴室…），但教過的最準，也能取自己的名字（例如「小明的房間」）。" +
+            "教的方法：站在房間中間按「新增」，然後慢慢轉一圈（約 10 秒）。只存影像特徵，不存照片。")
+        if (!robot.scene) ui.note("⚠️ 場景辨識沒有開（設定 → 居家機器人）")
+        val rooms = synchronized(e.places) { e.places.rooms.map { it.name to it.vecs.size } }
+        for ((n, c) in rooms) ui.item(n, "$c 個畫面；點一下可以多教或刪除") { roomActions(n) }
+        ui.show(SheetUi.Btn("關閉"), SheetUi.Btn("新增", SheetUi.Kind.PRIMARY) { addRoom() })
+    }
+
+    private fun addRoom() {
+        val ui = SheetUi(this)
+        ui.title("這裡是哪個房間？")
+        val name = ui.input("例如：客廳、主臥室、小明的房間", engine?.currentRoom.takeIf { engine?.roomTaught == false } ?: "")
+        ui.note("按「開始」後慢慢轉一圈，讓鏡頭看到房間各個方向。")
+        ui.show(SheetUi.Btn("取消"), SheetUi.Btn("開始", SheetUi.Kind.PRIMARY, keepOpen = true) {
+            val n = name.text.toString().trim()
+            if (n.isEmpty()) { toast("請輸入房間名稱"); return@Btn }
+            ui.dismiss()
+            engine?.teach(SceneMonitor.Teach.Room(n))
+        })
+    }
+
+    private fun roomActions(n: String) {
+        val e = requireEngine() ?: return
+        val ui = SheetUi(this)
+        ui.title(n)
+        ui.item("再多教一些角度", "在這個房間裡換個位置，再轉一圈") { e.teach(SceneMonitor.Teach.Room(n)) }
+        ui.item("刪除") { confirmDelete("房間「$n」") { e.places.removeRoom(n) } }
+        ui.show(SheetUi.Btn("返回") { showRooms() })
+    }
+
+    private fun showHomeCheck() {
+        val e = requireEngine() ?: return
+        val ui = SheetUi(this)
+        ui.title("居家檢查")
+        ui.note("教它看門、窗、燈、瓦斯爐等的不同狀態（例如「關著」「開著」）。機器人經過、鏡頭看到時會記下狀態；" +
+            "可以設定晚上 ${robot.nightHour} 點後還開著就提醒，或「爐火開著但一段時間沒看到人」就提醒。")
+        if (!robot.scene) ui.note("⚠️ 場景辨識沒有開（設定 → 居家機器人）")
+        val now = System.currentTimeMillis()
+        val cps = synchronized(e.places) { e.places.checkpoints.toList() }
+        if (cps.isEmpty()) ui.note("還沒有檢查點。")
+        for (c in cps) {
+            val st = c.lastState?.let { s ->
+                val ago = DateUtils.getRelativeTimeSpanString(c.lastSeen, now, DateUtils.MINUTE_IN_MILLIS)
+                "$s（$ago）"
+            } ?: if (c.states.size < 2) "還要教至少兩種狀態" else "還沒看到"
+            ui.item("${c.name}" + (c.room.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""), st) { checkpointActions(c.name) }
+        }
+        ui.note("晚上提醒從幾點開始：")
+        val hours = intArrayOf(21, 22, 23, 0)
+        ui.choice("21 點", "22 點", "23 點", "0 點", selected = hours.indexOf(robot.nightHour).coerceAtLeast(0))
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) robot.nightHour = hours[i] } }
+        ui.show(SheetUi.Btn("關閉"), SheetUi.Btn("新增", SheetUi.Kind.PRIMARY) { addCheckpoint() })
+    }
+
+    /** 範本：名稱、狀態、要提醒的狀態、提醒方式 */
+    private val checkTemplates = listOf(
+        listOf("大門", "關著", "開著", "開著", HomePlaces.REMIND_NIGHT),
+        listOf("窗戶", "關著", "開著", "開著", HomePlaces.REMIND_NIGHT),
+        listOf("燈", "關著", "開著", "開著", HomePlaces.REMIND_NIGHT),
+        listOf("瓦斯爐", "關著", "開著", "開著", HomePlaces.REMIND_UNATTENDED),
+    )
+
+    private fun addCheckpoint() {
+        val e = requireEngine() ?: return
+        val ui = SheetUi(this)
+        ui.title("新增檢查點")
+        ui.note("選一個範本，或自己取名字（同一種東西有好幾個時，例如「客廳窗戶」「臥室窗戶」，要分開教）。")
+        val name = ui.input("名稱，例如：大門、客廳窗戶")
+        val radios = ui.choice(*checkTemplates.map { it[0] as String }.toTypedArray(), selected = 0)
+        radios.forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on && name.text.isBlank()) name.setText(checkTemplates[i][0] as String) } }
+        ui.show(SheetUi.Btn("取消"), SheetUi.Btn("下一步", SheetUi.Kind.PRIMARY, keepOpen = true) {
+            val t = checkTemplates[radios.indexOfFirst { it.isChecked }.coerceAtLeast(0)]
+            val n = name.text.toString().trim().ifEmpty { t[0] as String }
+            if (e.places.checkpoint(n) != null) { toast("已經有「$n」了"); return@Btn }
+            val cp = e.places.checkpointFor(n, e.currentRoom ?: "")
+            e.places.stateFor(cp, t[1] as String); e.places.stateFor(cp, t[2] as String)
+            cp.remindState = t[3] as String
+            cp.remindMode = t[4] as Int
+            e.places.save()
+            ui.dismiss()
+            checkpointActions(n)
+        })
+    }
+
+    private fun checkpointActions(n: String) {
+        val e = requireEngine() ?: return
+        val cp = e.places.checkpoint(n) ?: return
+        val ui = SheetUi(this)
+        ui.title(n + (cp.room.takeIf { it.isNotEmpty() }?.let { "（$it）" } ?: ""))
+        ui.note("把鏡頭對著它，在它是那個狀態時按「教」，約 5 秒、稍微移動一點角度。每種狀態都要教。")
+        for (st in cp.states.toList()) {
+            ui.item("教「${st.name}」", "${st.vecs.size} 個畫面") {
+                e.teach(SceneMonitor.Teach.State(n, cp.room.ifEmpty { e.currentRoom ?: "" }, st.name))
+            }
+        }
+        ui.section("提醒")
+        val names = listOf("不提醒") + cp.states.map { it.name }
+        val sel = ui.choice(*names.toTypedArray(), selected = names.indexOf(cp.remindState ?: "不提醒").coerceAtLeast(0))
+        val mode = ui.choice("晚上 ${robot.nightHour} 點後", "沒人在旁邊 ${robot.unattendedMinutes} 分鐘",
+            selected = if (cp.remindMode == HomePlaces.REMIND_UNATTENDED) 1 else 0)
+        ui.show(
+            SheetUi.Btn("刪除", SheetUi.Kind.DANGER) { confirmDelete("檢查點「$n」") { e.places.removeCheckpoint(n) } },
+            SheetUi.Btn("返回") { showHomeCheck() },
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) {
+                val i = sel.indexOfFirst { it.isChecked }
+                cp.remindState = if (i <= 0) null else names[i]
+                cp.remindMode = if (mode[1].isChecked) HomePlaces.REMIND_UNATTENDED else HomePlaces.REMIND_NIGHT
+                e.places.save()
+                toast("已儲存")
+            },
+        )
     }
 
     // ---- 聲音辨識 ----

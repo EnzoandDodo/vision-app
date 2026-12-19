@@ -115,4 +115,7 @@ table.bench td { padding: 6px 4px; border-bottom: 1px solid var(--line); }
 /* 聽到的聲音（左下角） */
 #soundLabel { position: fixed; left: 10px; bottom: calc(132px + var(--safe-b)); max-width: 80vw; padding: 6px 12px;
   border-radius: 16px; background: rgba(94,92,230,.8); font-size: 14px; pointer-events: none; }
+#robotLabel { position: fixed; left: 10px; bottom: calc(172px + var(--safe-b)); max-width: 80vw; padding: 6px 12px;
+  border-radius: 16px; background: rgba(94,92,230,.8); font-size: 14px; pointer-events: none; }
+#robotLabel[hidden] { display: none; }
 #soundLabel[hidden] { display: none; }

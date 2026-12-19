@@ -104,6 +104,22 @@
         android:textSize="14sp"
         android:visibility="gone" />
 
+    <!-- 居家機器人：目前房間、前方障礙物 -->
+    <TextView
+        android:id="@+id/robotStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="12dp"
+        android:layout_marginBottom="172dp"
+        android:background="@drawable/sound_label"
+        android:maxWidth="320dp"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:textColor="#FFFFFF"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
     <!-- 手勢 -->
     <TextView
         android:id="@+id/gestureStatus"

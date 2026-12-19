@@ -21,6 +21,7 @@
 鞋子|shoes
 襪子|socks
 外套|jacket
+衣服|clothes
 毛巾|towel
 枕頭|pillow
 毯子|blanket
@@ -55,12 +56,14 @@
 玩具|toy
 積木|toy blocks
 貓砂盆|litter box
+寵物大便|dog poop
 寵物碗|pet bowl
 狗繩|dog leash
 寵物外出籠|pet carrier
 雨衣|raincoat
 購物袋|shopping bag
 紙箱|cardboard box
+塑膠袋|plastic bag
 包裹|package
 信封|envelope
 報紙|newspaper
@@ -71,6 +74,7 @@
 鐵鎚|hammer
 扳手|wrench
 延長線|power strip
+電線|power cord
 插座|power outlet
 電燈開關|light switch
 檯燈|lamp
@@ -88,6 +92,7 @@
 蠟燭|candle
 火焰|fire
 煙|smoke
+積水|puddle of water
 瓦斯爐|gas stove
 電鍋|rice cooker
 熱水壺|electric kettle
