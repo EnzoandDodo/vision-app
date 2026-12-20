@@ -875,12 +875,11 @@ class MainActivity : AppCompatActivity() {
         }
         parrotSwitchRef = parrotSwitch
         ui.toggle("🤖 鸚鵡改成 AI 回覆（免費 AI）",
-            "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲。要連網、要填免費的 API 金鑰",
+            "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲；也聽得懂指令（放大、拍照、開始錄影…）。要連網",
             { sound.parrotAi }) { on ->
             sound.parrotAi = on
             engine?.responder?.reset()
-            if (on && sound.aiKeyFor(sound.aiProvider).isBlank()) toast("請在下面填免費的 API 金鑰")
-            else if (on && !sound.parrot) toast("也要打開上面的「鸚鵡模式」")
+            if (on && !sound.parrot) toast("也要打開上面的「鸚鵡模式」")
         }
         ui.choice("Google Gemini", "Groq", selected = if (sound.aiProvider == Responder.GROQ) 1 else 0)
             .forEachIndexed { i, rb ->
@@ -889,14 +888,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         for ((p, name) in listOf(Responder.GEMINI to "Gemini", Responder.GROQ to "Groq")) {
-            ui.field("$name API 金鑰", sound.aiKeyFor(p), if (p == Responder.GROQ) "gsk_…" else "AIza…", afterChangeText {
+            ui.field("$name API 金鑰（空白＝用內建的）", sound.aiKeyFor(p), if (p == Responder.GROQ) "gsk_…" else "AIza…", afterChangeText {
                 if (it.trim() != sound.aiKeyFor(p)) { sound.setAiKey(p, it); engine?.responder?.reset() }
             }, secret = true)
             ui.field("$name 模型（空白＝預設）", sound.aiModelFor(p).takeIf { it != (if (p == Responder.GROQ) Responder.GROQ_MODEL else Responder.GEMINI_MODEL) } ?: "",
                 if (p == Responder.GROQ) Responder.GROQ_MODEL else Responder.GEMINI_MODEL,
                 afterChangeText { sound.setAiModel(p, it) })
         }
-        ui.note("免費金鑰：Gemini 到 aistudio.google.com 按「Get API key」；Groq 到 console.groq.com 的 API Keys。" +
+        ui.note("金鑰空白時用內建的（不用設定，但大家共用免費額度，可能用完）。想用自己的額度再填自己的免費金鑰：Gemini 到 aistudio.google.com 按「Get API key」；Groq 到 console.groq.com 的 API Keys。" +
             "免費版有每分鐘、每天的次數限制，用完會暫停到隔天；模型名稱改了的話在上面改。" +
             "⚠️ 打開後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面、人臉或家人名字。" +
             "Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。金鑰只存在這支手機的 App 裡；對話只在記憶體，安靜 5 分鐘就忘掉。")

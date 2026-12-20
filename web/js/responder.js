@@ -27,6 +27,8 @@ export const COMMANDS = {
   CALL_FAMILY: "通知家人過來（需要幫忙、叫家人）",
   VOICE_TOGGLE: "開／關語音播報",
 };
+/** 內建金鑰：沒填自己的金鑰時經這個網站的伺服器轉接（金鑰只在 Cloudflare，不在網頁裡） */
+const BUILTIN = "/api/ai";
 const IDLE_RESET_MS = 5 * 60000;
 const MAX_MESSAGES = 20;
 
@@ -81,7 +83,6 @@ export class Responder {
   heard(text) {
     const t = (text || "").trim();
     if (!t) return;
-    if (!aiKey(settings.aiProvider)) { this.status = "還沒填 API 金鑰"; return; }
     this.pending.push(t);
     if (this.inFlight) return;
     this.inFlight = true;
@@ -121,18 +122,19 @@ export class Responder {
     const name = provider === GROQ ? "Groq" : "Gemini";
     const t0 = performance.now();
     const r = provider === GROQ
-      ? await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      ? await fetch(key ? "https://api.groq.com/openai/v1/chat/completions" : BUILTIN + "/groq", {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: "Bearer " + key },
+        headers: { "content-type": "application/json", ...(key ? { authorization: "Bearer " + key } : {}) },
         body: JSON.stringify({
           model, max_tokens: 2048, response_format: { type: "json_object" },
           ...(model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {}),
           messages: [{ role: "system", content: SYSTEM }, ...convo.map((m) => ({ role: m.user ? "user" : "assistant", content: m.text }))],
         }),
       })
-      : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      : await fetch(key ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+        : `${BUILTIN}/gemini/${encodeURIComponent(model)}`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": key },
+        headers: { "content-type": "application/json", ...(key ? { "x-goog-api-key": key } : {}) },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: SYSTEM }] },
           contents: convo.map((m) => ({ role: m.user ? "user" : "model", parts: [{ text: m.text }] })),
@@ -150,7 +152,8 @@ export class Responder {
     const res = await r.json().catch(() => ({}));
     if (!r.ok) {
       const msg = res.error?.message || "";
-      this.status = r.status === 404 ? `${name} 找不到模型「${model}」，請到設定改模型名稱`
+      this.status = r.status === 503 ? `內建的 ${name} 金鑰還沒設定，請自己填金鑰或改用另一個 AI`
+        : r.status === 404 ? `${name} 找不到模型「${model}」，請到設定改模型名稱`
         : r.status === 429 ? `${name} 免費額度用完或太頻繁，請晚點再試（HTTP 429）`
         : r.status === 401 || r.status === 403 || /key/i.test(msg) ? `${name} 金鑰不對（HTTP ${r.status}）`
         : `${name} HTTP ${r.status}${msg ? "：" + msg : ""}`;

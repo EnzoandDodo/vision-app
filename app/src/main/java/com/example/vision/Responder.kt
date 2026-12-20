@@ -35,6 +35,8 @@ class Responder(
         /** 預設模型（免費版的模型常換，設定裡可以改） */
         const val GEMINI_MODEL = "gemini-flash-lite-latest"
         const val GROQ_MODEL = "openai/gpt-oss-120b"
+        /** 內建金鑰：沒填自己的金鑰時經網頁版的伺服器轉接（金鑰只在 Cloudflare，不在 App 裡） */
+        private const val BUILTIN = "https://vision-app-pwa.pages.dev/api/ai"
         /** 說話可以下的指令：和手勢的動作相同，另外把錄影分成開始／停止 */
         val COMMANDS = linkedMapOf(
             "ZOOM_IN" to "放大（zoom in、拉近）",
@@ -109,7 +111,6 @@ class Responder(
     fun heard(text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
-        if (sound.aiKeyFor(sound.aiProvider).isBlank()) { status = "還沒填 API 金鑰"; return }
         synchronized(lock) {
             pending += t
             if (inFlight) return
@@ -157,12 +158,13 @@ class Responder(
         val key = sound.aiKeyFor(provider)
         val model = sound.aiModelFor(provider)
         val t0 = SystemClock.elapsedRealtime()
+        val own = key.isNotBlank()
         val (code, text) = if (provider == GROQ) post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            mapOf("Authorization" to "Bearer $key"), groqBody(model, convo),
+            if (own) "https://api.groq.com/openai/v1/chat/completions" else "$BUILTIN/groq",
+            if (own) mapOf("Authorization" to "Bearer $key") else emptyMap(), groqBody(model, convo),
         ) else post(
-            "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
-            mapOf("x-goog-api-key" to key), geminiBody(convo),
+            if (own) "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent" else "$BUILTIN/gemini/$model",
+            if (own) mapOf("x-goog-api-key" to key) else emptyMap(), geminiBody(convo),
         )
         lastMs = SystemClock.elapsedRealtime() - t0
         val name = if (provider == GROQ) "Groq" else "Gemini"
@@ -172,6 +174,7 @@ class Responder(
             status = when (code) {
                 400, 401, 403 -> if (msg?.contains("key", true) == true || code != 400) "$name 金鑰不對（HTTP $code）" else "HTTP $code：$msg"
                 404 -> "$name 找不到模型「$model」，請到設定改模型名稱"
+                503 -> "內建的 $name 金鑰還沒設定，請自己填金鑰或改用另一個 AI"
                 429 -> "$name 免費額度用完或太頻繁，請晚點再試（HTTP 429）"
                 else -> "$name HTTP $code${msg?.let { "：$it" } ?: ""}"
             } + "（重複聽到的話）"

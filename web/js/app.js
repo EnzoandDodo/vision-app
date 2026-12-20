@@ -924,24 +924,23 @@ function aiReplyRows() {
   const r = engine.responder;
   const setIn = (field, p, v) => { settings[field] = { ...(settings[field] || {}), [p]: v }; };
   const providerRows = [[GEMINI, "Gemini", "AIza…"], [GROQ, "Groq", "gsk_…"]].map(([p, name, hint]) => h("div", {},
-    h("div", { class: "row" }, h("div", { class: "label" }, `${name} API 金鑰`),
+    h("div", { class: "row" }, h("div", { class: "label" }, `${name} API 金鑰（空白＝用內建的）`),
       h("input", { type: "password", value: aiKey(p), placeholder: hint, autocomplete: "off",
         onchange: (e) => { const v = e.target.value.trim(); if (v !== aiKey(p)) { setIn("aiKeys", p, v); r.reset(); } } })),
     h("div", { class: "row" }, h("div", { class: "label" }, `${name} 模型（空白＝預設）`),
       h("input", { type: "text", value: (settings.aiModels || {})[p] || "", placeholder: DEFAULT_MODEL[p],
         onchange: (e) => setIn("aiModels", p, e.target.value.trim()) }))));
   return h("div", {},
-    toggleRow("🤖 鸚鵡改成 AI 回覆（免費 AI）", "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲。要連網、要填免費的 API 金鑰", settings.parrotAi, (v) => {
+    toggleRow("🤖 鸚鵡改成 AI 回覆（免費 AI）", "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲；也聽得懂指令（放大、拍照、開始錄影…）。要連網", settings.parrotAi, (v) => {
       settings.parrotAi = v;
       r.reset();
-      if (v && !aiKey(settings.aiProvider)) toast("請在下面填免費的 API 金鑰");
-      else if (v && !settings.parrot) toast("也要打開上面的「鸚鵡模式」");
+      if (v && !settings.parrot) toast("也要打開上面的「鸚鵡模式」");
     }),
     h("div", { class: "row" }, h("div", { class: "label" }, "用哪個 AI"),
       h("select", { style: "width:auto", onchange: (e) => { settings.aiProvider = e.target.value; r.reset(); } },
         [[GEMINI, "Google Gemini"], [GROQ, "Groq"]].map(([v, t]) => h("option", { value: v, selected: settings.aiProvider === v }, t)))),
     ...providerRows,
-    h("p", { class: "note" }, "免費金鑰：Gemini 到 aistudio.google.com 按「Get API key」；Groq 到 console.groq.com 的 API Keys。免費版有每分鐘、每天的次數限制，用完會暫停到隔天；模型名稱改了的話在上面改。⚠️ 打開後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面、人臉或家人名字。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。金鑰只存在這個瀏覽器裡（請勿在共用電腦上填）；對話只在記憶體，安靜 5 分鐘就忘掉。"),
+    h("p", { class: "note" }, "金鑰空白時用內建的（不用設定，但大家共用免費額度，可能用完）。想用自己的額度再填自己的免費金鑰：Gemini 到 aistudio.google.com 按「Get API key」；Groq 到 console.groq.com 的 API Keys。免費版有每分鐘、每天的次數限制，用完會暫停到隔天；模型名稱改了的話在上面改。⚠️ 打開後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面、人臉或家人名字。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。金鑰只存在這個瀏覽器裡（請勿在共用電腦上填）；對話只在記憶體，安靜 5 分鐘就忘掉。"),
     r.status ? h("p", { class: "note" }, `AI 回覆狀態：${r.status}${r.lastMs ? `（${Math.round(r.lastMs)} ms）` : ""}`) : null,
   );
 }

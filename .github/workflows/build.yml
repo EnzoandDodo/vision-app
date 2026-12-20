@@ -144,6 +144,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PROJECT: vision-app-pwa
+          # 鸚鵡「AI 回覆」的內建金鑰（選用）：放到 Cloudflare 的環境變數，App 和網頁經 /api/ai 使用，金鑰不會進程式
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        working-directory: web
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::warning::沒有設定 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID，網頁版不部署"
@@ -152,7 +156,13 @@ jobs:
           W="npx --yes wrangler@4.176.0"
           # 第一次部署要先建立專案（已經有了會失敗，忽略）
           $W pages project create "$PROJECT" --production-branch main || true
-          $W pages deploy web/dist --project-name "$PROJECT" --branch main --commit-dirty=true | tee deploy.log
+          for k in GEMINI_API_KEY GROQ_API_KEY; do
+            v="${!k}"
+            if [ -n "$v" ]; then printf '%s' "$v" | $W pages secret put "$k" --project-name "$PROJECT" >/dev/null && echo "已設定 $k"
+            else echo "::notice::沒有設定 $k，內建的這個 AI 不能用（使用者要自己填金鑰）"; fi
+          done
+          # 在 web/ 裡部署：functions/（/api/ai 轉接）才會一起上傳
+          $W pages deploy dist --project-name "$PROJECT" --branch main --commit-dirty=true | tee deploy.log
           url=$(grep -o 'https://[a-z0-9.-]*\.pages\.dev' deploy.log | tail -1)
           echo "### 網頁版已部署" >> "$GITHUB_STEP_SUMMARY"
           echo "正式網址：https://$PROJECT.pages.dev（若名稱被占用，看 Cloudflare 後台）　這次部署：$url" >> "$GITHUB_STEP_SUMMARY"
