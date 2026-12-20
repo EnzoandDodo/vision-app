@@ -62,7 +62,7 @@ android {
     sourceSets["main"].assets.srcDir("../shared")
     androidResources {
         // 模型不要壓縮，才能直接 memory-map 載入
-        noCompress += listOf("tflite", "task")
+        noCompress += listOf("tflite", "task", "onnx")
     }
 }
 
@@ -85,4 +85,6 @@ dependencies {
 
     // 手勢辨識（Google MediaPipe，Apache-2.0）
     implementation("com.google.mediapipe:tasks-vision:1.0.0")
+    // 說話字幕：sherpa-onnx（Apache-2.0，含 ONNX Runtime）；AAR 由 scripts/download_sherpa_aar.sh 下載
+    implementation(files("libs/sherpa-onnx-1.12.40.aar"))
 }

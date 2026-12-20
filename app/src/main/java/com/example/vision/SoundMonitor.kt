@@ -41,7 +41,8 @@ class SoundGroups(context: Context) {
  * 聽麥克風、用 YAMNet 判斷聲音類別。
  *
  * - 16 kHz 單聲道；每 0.5 秒分析最近 0.975 秒（15600 個樣本）
- * - 聲音只在記憶體裡：不錄音、不存檔、不上傳；不辨識說話內容（只知道「有人說話」）
+ * - 聲音只在記憶體裡：不錄音、不存檔、不上傳；這裡不辨識說話內容（只知道「有人說話」）。
+ *   使用者打開「說話字幕」時，同一段聲音另外交給 Captioner（也在手機上，文字只顯示在畫面）
  * - 結果在背景執行緒回呼：每個類別的分數（只回傳超過門檻的，由高到低）
  */
 class SoundMonitor(
@@ -66,6 +67,9 @@ class SoundMonitor(
         private set
 
     val isRunning: Boolean get() = running
+
+    /** 每 0.5 秒的聲音也交給這裡（說話字幕用；只在記憶體） */
+    @Volatile var tap: ((FloatArray) -> Unit)? = null
 
     fun hasPermission() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
@@ -112,6 +116,7 @@ class SoundMonitor(
                     got += n
                 }
                 if (!running) break
+                tap?.invoke(chunk.copyOf())
                 // 視窗往前移 0.5 秒，新的放後面
                 System.arraycopy(window, HOP, window, 0, WINDOW - HOP)
                 System.arraycopy(chunk, 0, window, WINDOW - HOP, HOP)

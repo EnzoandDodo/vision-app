@@ -14,7 +14,8 @@ const DEFAULTS = {
   gestureFamilyOnly: true, gesturePinchZoom: true, gestureSwapHands: false,
   // 聲音辨識（麥克風預設關閉；不錄音、不存檔、不上傳）
   soundEnabled: false, soundShow: true, soundPetVoice: true, soundAlertKeys: null,
-  clapEnabled: null, clapCustom: [], clapAlerts: [],   // clapEnabled null：電腦預設開、手機預設關
+  clapEnabled: null, clapCustom: [], clapAlerts: [],
+  captions: false,        // 說話字幕（語音轉文字，只顯示在畫面上）   // clapEnabled null：電腦預設開、手機預設關
   // 居家機器人（跌倒、房間、危險、檢查點預設開；障礙物、距離預設關）
   robotFall: true, robotLyingSeconds: 60, robotScene: true, robotFireAlert: true, robotWaterAlert: true,
   robotNightHour: 22, robotUnattendedMinutes: 10, robotObstacles: false, robotDepth: false,
@@ -63,5 +64,7 @@ export const caps = {
 };
 
 caps.clap = caps.mic && !caps.isIOS && typeof Worker !== "undefined";
+// 說話字幕：模型約 240 MB，iPhone／iPad 的 Safari 記憶體不夠（和 CLAP 一樣停用）
+caps.captions = caps.mic && !caps.isIOS && typeof Worker !== "undefined";
 /** CLAP 是否開啟：沒設定過時，電腦預設開、Android 手機預設關 */
 export const clapOn = () => caps.clap && (settings.clapEnabled ?? !caps.isMobile);

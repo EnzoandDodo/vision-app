@@ -24,3 +24,7 @@ scripts/clap_out/
 scripts/robot_work/
 scripts/robot_out/
 app/src/main/assets/scene_vocab.*
+app/libs/*.aar
+scripts/asr_work/
+scripts/asr_out/
+app/src/main/assets/asr_*

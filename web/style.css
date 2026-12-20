@@ -118,4 +118,7 @@ table.bench td { padding: 6px 4px; border-bottom: 1px solid var(--line); }
 #robotLabel { position: fixed; left: 10px; bottom: calc(172px + var(--safe-b)); max-width: 80vw; padding: 6px 12px;
   border-radius: 16px; background: rgba(94,92,230,.8); font-size: 14px; pointer-events: none; }
 #robotLabel[hidden] { display: none; }
+#captionLabel { position: fixed; left: 16px; right: 16px; bottom: calc(212px + var(--safe-b)); padding: 8px 14px; border-radius: 12px;
+  background: rgba(0,0,0,.7); color: #fff; font-size: 19px; line-height: 1.35; text-align: center; white-space: pre-line; pointer-events: none; }
+#captionLabel[hidden] { display: none; }
 #soundLabel[hidden] { display: none; }

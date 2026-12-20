@@ -25,6 +25,7 @@ jobs:
             app/src/main/assets/*.task
             app/src/main/assets/custom_vocab.*
             app/src/main/assets/scene_vocab.*
+            app/src/main/assets/asr_*
             web/models
           key: model-${{ hashFiles('scripts/**') }}
 
@@ -34,7 +35,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Export models (YOLO11n, YOLO11n-GL, YuNet, SFace, pet, YOLOE, gesture, audio, CLAP, robot, web)
+      - name: Export models (YOLO11n, YOLO11n-GL, YuNet, SFace, pet, YOLOE, gesture, audio, CLAP, robot, captions, web)
         if: steps.model-cache.outputs.cache-hit != 'true'
         working-directory: scripts
         run: |
@@ -51,11 +52,15 @@ jobs:
           python download_audio_model.py
           python export_clap.py
           python export_robot_models.py
+          python download_asr_models.py
           node ../web/tools/test_bpe.mjs clap_out/clap_bpe.json clap_work/bpe_samples.json
           # 網頁版（PWA）用的 ONNX 模型（要在上面幾個之後跑）
           python export_web_models.py
 
       # ---- 2. 編譯 APK ----
+      - name: Download sherpa-onnx AAR (captions)
+        run: sh scripts/download_sherpa_aar.sh
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:

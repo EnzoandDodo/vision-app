@@ -1,0 +1,79 @@
+// 說話字幕（語音轉文字）：把麥克風的樣本交給背景執行緒（asr_worker.js），收回要顯示的文字。
+// 全部在這台裝置上：聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。
+import { settings, caps } from "./settings.js";
+
+export const CAPTION_MB = 240;
+const SEND_MS = 250;
+
+export const captionsOn = () => caps.captions && !!settings.captions;
+
+export class CaptionMonitor {
+  constructor(sound, onText) {
+    this.sound = sound; this.onText = onText;
+    this.worker = null; this.ready = false; this.running = false; this.error = null; this.lastMs = 0;
+    this.onStatus = null;
+    this.buf = []; this.bufLen = 0; this.rate = 0; this.lastSend = 0;
+  }
+
+  /** 開始（要先開始聽聲音）。第一次會下載約 240 MB 的模型 */
+  async start() {
+    if (this.running) return true;
+    this.error = null;
+    try {
+      if (!this.worker) {
+        this.worker = new Worker(new URL("./asr_worker.js", import.meta.url), { type: "module" });
+        this.worker.onmessage = (e) => this.onMessage(e.data);
+        this.readyPromise = new Promise((res, rej) => { this.readyRes = res; this.readyRej = rej; });
+        this.worker.postMessage({ type: "init" });
+        this.onStatus?.("📝 字幕模型載入中…");
+      }
+      await this.readyPromise;
+      this.onStatus?.(null);
+      this.running = true;
+      this.sound.onSamples = (data, rate) => this.push(data, rate);
+      return true;
+    } catch (e) {
+      this.error = e.message || String(e);
+      this.onStatus?.(null);
+      this.stop(true);
+      return false;
+    }
+  }
+
+  onMessage(m) {
+    if (m.type === "progress") {
+      const pct = m.total ? Math.round(m.got / m.total * 100) : 0;
+      this.onStatus?.(`📝 下載字幕模型 ${pct}%（約 ${CAPTION_MB} MB，只有第一次）`);
+    } else if (m.type === "ready") { this.ready = true; this.readyRes(); }
+    else if (m.type === "caption") { if (m.ms) this.lastMs = m.ms; if (this.running) this.onText(m.text); }
+    else if (m.type === "error") {
+      console.error("字幕", m.during, m.message);
+      if (m.during === "init") this.readyRej(new Error(m.message));
+      else { this.error = m.message; this.stop(); this.onText(null); }
+    }
+  }
+
+  push(data, rate) {
+    if (!this.running) return;
+    this.rate = rate;
+    this.buf.push(Float32Array.from(data)); this.bufLen += data.length;
+    const now = performance.now();
+    if (now - this.lastSend < SEND_MS) return;
+    this.lastSend = now;
+    const out = new Float32Array(this.bufLen);
+    let o = 0;
+    for (const b of this.buf) { out.set(b, o); o += b.length; }
+    this.buf = []; this.bufLen = 0;
+    this.worker.postMessage({ type: "audio", samples: out, rate }, [out.buffer]);
+  }
+
+  /** 停止；terminate = true 時連背景執行緒一起關掉（釋放記憶體） */
+  stop(terminate = false) {
+    this.running = false;
+    if (this.sound.onSamples) this.sound.onSamples = null;
+    this.buf = []; this.bufLen = 0;
+    this.worker?.postMessage({ type: "reset" });
+    this.onText(null);
+    if (terminate && this.worker) { this.worker.terminate(); this.worker = null; this.ready = false; }
+  }
+}

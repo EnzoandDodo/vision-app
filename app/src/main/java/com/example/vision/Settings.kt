@@ -162,6 +162,11 @@ class SoundSettings(context: Context) {
         get() = prefs.getBoolean("sound_pet_voice", true)
         set(v) = prefs.edit().putBoolean("sound_pet_voice", v).apply()
 
+    /** 說話字幕（語音轉文字，只顯示在畫面上；預設關閉） */
+    var captions: Boolean
+        get() = prefs.getBoolean("sound_captions", false)
+        set(v) = prefs.edit().putBoolean("sound_captions", v).apply()
+
     /** 要發出警報的聲音類別（null = 用預設） */
     var alertKeys: Set<String>?
         get() = prefs.getStringSet("sound_alert_keys", null)

@@ -13,6 +13,7 @@ import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
 import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./update.js";
 import { VERSION } from "./version.js";
 import { REMIND_NIGHT, REMIND_UNATTENDED } from "./robot.js";
+import { CAPTION_MB } from "./caption.js";
 import { loadSoundGroups } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
@@ -264,6 +265,7 @@ engine.ui = {
   onAlert: showAlert,
   onGesture: showGesture,
   onSound: (t) => { $("soundLabel").textContent = t || ""; $("soundLabel").hidden = !t; },
+  onCaption: (t) => { $("captionLabel").textContent = t || ""; $("captionLabel").hidden = !t; },
   onRobot: (t) => { $("robotLabel").textContent = t || ""; $("robotLabel").hidden = !t; },
   onSearch: showSearch,
   onBenchmark: (results, det) => {
@@ -806,8 +808,13 @@ function showSettings() {
 
     h("h3", {}, "聲音辨識"),
     caps.mic ? soundToggle() : toggleRow("聽聲音（麥克風）", "這個瀏覽器不能使用麥克風", false, () => {}, true),
-    h("p", { class: "note" }, "聲音只在這台裝置的記憶體裡即時分析：不錄音、不存檔、不上傳，也不辨識說話內容（只知道「有人說話」）。第一次打開要下載約 27 MB。"),
+    h("p", { class: "note" }, "聲音只在這台裝置的記憶體裡即時分析：不錄音、不存檔、不上傳；沒打開下面的「說話字幕」時不辨識說話內容（只知道「有人說話」）。第一次打開要下載約 27 MB。"),
     tg("soundShow", "畫面上顯示聽到的聲音", null, (v) => { if (!v) $("soundLabel").hidden = true; }),
+    caps.captions ? captionToggle() : toggleRow("說話字幕（語音轉文字）", caps.isIOS
+      ? "iPhone／iPad 記憶體不夠跑這個模型（約 240 MB），請用 Android App 或電腦"
+      : "這個瀏覽器不支援", false, () => {}, true),
+    h("p", { class: "note" }, "字幕也是在這台裝置上辨識（中文、英文、粵語、日文、韓文），聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。"),
+    engine.caption.error ? h("p", { class: "note" }, "⚠️ 字幕：" + engine.caption.error) : null,
     tg("soundPetVoice", "寵物叫時唸名字", "聽到狗叫或貓叫、畫面上也看到登記的寵物時唸「○○在叫」"),
     h("div", { class: "buttons" },
       h("button", { class: "btn", onclick: showRecentSounds }, "最近聽到的"),
@@ -883,6 +890,16 @@ function soundToggle() {
     else row.querySelector("input").checked = false;
   });
   return row;
+}
+
+function captionToggle() {
+  return toggleRow("說話字幕（語音轉文字）", `把說話的內容即時顯示在畫面上；第一次要下載約 ${CAPTION_MB} MB`, settings.captions, async (v) => {
+    settings.captions = v;
+    if (!v) { engine.stopCaptions(); return; }
+    if (!settings.soundEnabled || !engine.sound.running) { toast("打開「聽聲音」並按「開始」之後就會啟動"); return; }
+    toast(`下載字幕模型中（約 ${CAPTION_MB} MB，只有第一次）…`, 4000);
+    if (await engine.startCaptions()) toast("字幕已開啟，對著麥克風說話試試看");
+  });
 }
 
 function clapToggle() {

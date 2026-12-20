@@ -1,5 +1,5 @@
 // 聲音辨識：MediaPipe Audio Classifier + YAMNet（和 Android 版同一個模型、同一份類別對照表）。
-// 麥克風預設關閉；聲音只在記憶體裡分析：不錄音、不存檔、不上傳，也不辨識說話內容。
+// 麥克風預設關閉；聲音只在記憶體裡分析：不錄音、不存檔、不上傳。說話內容只有使用者打開「說話字幕」時才辨識（caption.js）。
 import { fetchModel } from "./runtime.js";
 
 const WINDOW_S = 0.975;      // YAMNet 一次看 0.975 秒
@@ -33,6 +33,7 @@ export class SoundMonitor {
     this.ctx = null; this.stream = null; this.classifier = null; this.groups = null;
     this.ring = null; this.pos = 0; this.filled = 0; this.timer = 0;
     this.running = false; this.error = null; this.lastMs = 0;
+    this.onSamples = null;              // (樣本, 取樣率)：說話字幕用
   }
 
   /** 在使用者點擊時呼叫（iPhone 一定要在點擊當下建立／恢復 AudioContext） */
@@ -66,6 +67,7 @@ export class SoundMonitor {
       this.lpos = 0; this.lfilled = 0;
       const src = this.ctx.createMediaStreamSource(this.stream);
       const push = (data) => {
+        this.onSamples?.(data, rate);   // 說話字幕（打開時才有）
         for (let i = 0; i < data.length; i++) {
           this.ring[this.pos] = data[i];
           this.pos = (this.pos + 1) % this.win;

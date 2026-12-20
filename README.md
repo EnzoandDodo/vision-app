@@ -15,6 +15,7 @@ Android 手機（App）和 iPhone／電腦（網頁版 PWA）上即時辨識物�
 | 手勢 | 12 種靜態手勢＋4 個方向揮手＋🤏 捏合縮放，左右手可設定不同動作（16 種動作） | ✅ | ✅ | 開（只接受家人） |
 | 聽 | 聲音辨識：43 類（玻璃破碎、煙霧警報、嬰兒哭、狗叫、敲門…） | ✅ | ✅ | 關（麥克風） |
 | 聽 | 開放描述聲音辨識 CLAP：另外 110 多種，能用英文自己描述新聲音 | — | ✅ 電腦 | 電腦開、手機關、iPhone 停用 |
+| 聽 | 說話字幕：把說話內容即時顯示在畫面上（中英粵日韓，轉成臺灣正體） | ✅ | ✅（iPhone 停用） | 關 |
 | 居家機器人 | 跌倒、躺在地上不動 | ✅ | ✅ | 開 |
 | 居家機器人 | 認得自己在哪個房間（內建 13 種，可教自己的房間） | ✅ | ✅ | 開 |
 | 居家機器人 | 火焰／濃煙、地上有水 | ✅ | ✅ | 開 |
@@ -35,9 +36,9 @@ Android 手機（App）和 iPhone／電腦（網頁版 PWA）上即時辨識物�
 | 系統 | App 內檢查更新、下載安裝（不用上架商店） | ✅ | 自動最新版 | 開 |
 
 **隱私原則**：不辨識陌生人的身分；人臉、寵物只存特徵數字並加密；房間、檢查點只存影像特徵，不存照片；
-聲音只在記憶體即時分析，不錄音、不辨識說話內容；錄影、照片存在 App 私有空間；推播只傳文字、預設關閉。
+聲音只在記憶體即時分析，不錄音、不上傳；說話字幕預設關閉，文字只顯示、不存檔；錄影、照片存在 App 私有空間；推播只傳文字、預設關閉。
 
-## 使用的模型（共 13 個）
+## 使用的模型（共 15 個）
 
 | # | 模型 | 任務 | 大小（App） | 授權 | 硬體 |
 |---|---|---|---|---|---|
@@ -53,11 +54,13 @@ Android 手機（App）和 iPhone／電腦（網頁版 PWA）上即時辨識物�
 | 10 | MediaPipe Pose Landmarker lite | 跌倒、躺在地上（33 個身體關節點） | 5.8 MB | Apache-2.0 | CPU |
 | 11 | MobileCLIP-S0 影像模型（Apple） | 認房間、火焰／濃煙、地上有水、居家檢查點 | 23 MB | Apple 研究授權（個人使用可） | CPU（網頁 WebGPU） |
 | 12 | Depth Anything V2 Metric Indoor Small | 單鏡頭估距離（77×77 公尺距離圖） | 49 MB | Apache-2.0 | CPU（網頁 WebGPU） |
-| 13 | MobileCLIP-S0 文字模型、CLIP 文字特徵 | 只在雲端編譯時算好房間、危險、自訂物品的文字特徵（不放進 App） | — | 同上 | 雲端 |
+| 13 | SenseVoice-Small int8（FunAudioLLM，sherpa-onnx 轉檔） | 說話字幕：語音轉文字（中、英、粵、日、韓） | 239 MB（不在 APK 裡，打開時下載） | FunASR 模型授權（需標示來源；商用前請看條款） | CPU（Android sherpa-onnx；網頁 ONNX Runtime） |
+| 14 | Silero VAD | 判斷有沒有人在說話（只把說話片段交給 SenseVoice） | 0.6 MB | MIT | CPU |
+| 15 | MobileCLIP-S0 文字模型、CLIP 文字特徵 | 只在雲端編譯時算好房間、危險、自訂物品的文字特徵（不放進 App） | — | 同上 | 雲端 |
 
 - 文字特徵（自訂物品 `custom_vocab.bin`、場景 `scene_vocab.bin`、CLAP 內建聲音）都在雲端事先算好；改詞彙表會自動重算
 - 每個模型轉換後都和原本的結果比對（cos／框位置／相對誤差），網頁版用 GPU 前也先用固定測試圖驗證
-- APK 約 174 MB（模型約 150 MB）
+- APK 約 200 MB（模型約 150 MB、sherpa-onnx 程式庫約 25 MB）；字幕模型 239 MB 第一次打開字幕時才下載
 
 ## P1 物體偵測
 
@@ -225,6 +228,22 @@ APK 從 35 MB 變成約 83 MB（自訂物品模型 19 MB、手勢模型 8 MB、M
 - 在 Web Worker 跑，不卡畫面；電腦預設開，Android 瀏覽器預設關，iPhone／iPad 記憶體不夠自動停用
 - 內建描述在 `scripts/clap_prompts.json`；CLAP 警報預設不開，要自己勾
 
+### 說話字幕（語音轉文字）
+
+- 設定 → 聲音辨識 →「說話字幕」，**預設關閉**；要先打開「聽聲音」（和 YAMNet 共用麥克風，同時運作）
+- 流程：麥克風 16 kHz → Silero VAD（每 32 毫秒）→ 有人說話就收集這一句（前面多留 0.5 秒）→
+  說話中約每秒辨識一次（後面有「…」，會更新），停頓 0.6 秒算一句結束（最長 15 秒）→ SenseVoice → 簡體轉臺灣正體（OpenCC 對照表）
+- 畫面下方顯示最近 2 句，講完 8 秒後消失；畫面沒開著時不辨識
+- 手機太慢時不會丟掉聲音，只是少更新幾次說話中的那句；積了 10 秒以上才重新開始
+- Android：sherpa-onnx 1.12.40（AAR，CI 下載並檢查 SHA-256）；模型第一次打開時從 Hugging Face 下載到 App 私有資料夾（檢查 SHA-256），可在設定刪除
+- 網頁版：在 Web Worker 用 ONNX Runtime 跑，Kaldi fbank、LFR、CMVN、CTC 自己寫；iPhone／iPad 記憶體不夠，停用
+- 驗證：雲端編譯時用 sherpa-onnx 辨識測試音檔，numpy 版前處理（網頁版照這個寫）結果要完全一樣；
+  網頁版實測中文、英文、粵語測試音檔和 Python 結果逐字相同，特徵最大差 0.00005
+- 為什麼用 1.12 而不是 2.x：2.x 改了「接幀」方式，測試音檔中文、英文、日文各錯一個字
+- 準確度：一般說話不錯，但同音字偶爾會錯（例如「開放／開飯」在片段切法稍微不同時會換）；
+  遠距離、吵雜、多人同時說話會變差
+- 隱私：聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法
+
 ## 居家機器人
 
 設定 → 居家機器人；房間和檢查點在「名單 → 房間／居家檢查」。
@@ -377,11 +396,13 @@ scripts/export_clap.py        CLAP（網頁版）：聲音模型＋文字模型�
 scripts/clap_prompts.json     CLAP 內建聲音（中文名稱|英文描述）
 scripts/export_robot_models.py 居家機器人：姿勢、MobileCLIP-S0（場景）、Depth Anything（距離）
 scripts/scene_prompts.json    房間、危險狀況的英文描述
+scripts/download_asr_models.py 說話字幕：SenseVoice、Silero VAD、OpenCC 簡繁對照，並驗證前處理
+scripts/download_sherpa_aar.sh Android 的 sherpa-onnx 程式庫（固定版本、檢查 SHA-256）
 scripts/onnx_fp16.py          ONNX 權重存成 FP16（網頁版下載變小）
 shared/sound_groups.json      YAMNet 521 類 → 43 組（App 和網頁版共用）
 scripts/export_web_models.py  網頁版用的 ONNX 模型（FP16 權重，驗證後放到 web/models/）
 web/                          網頁版（PWA）：index.html、js/（app、engine、detector、face、pet、gesture、recorder、
-                              sound、clap、clap_worker、robot、robot_worker…）、
+                              sound、clap、clap_worker、caption、asr_worker、robot、robot_worker…）、
                               sw.js（離線快取）、_headers（COOP/COEP）、tools/build.mjs（產生 dist/）
 app/src/main/java/com/example/vision/
   MainActivity.kt             相機、統計、按鈕
@@ -419,6 +440,7 @@ app/src/main/java/com/example/vision/
   Updater.kt                  檢查更新、下載 APK
   SheetUi.kt                  底部彈出選單（和網頁版同風格）
   Models.kt                   載入模型檔
+  Captioner.kt                說話字幕：VAD 斷句、SenseVoice、簡繁轉換、下載模型
 ```
 
 ## 授權注意
@@ -427,6 +449,7 @@ app/src/main/java/com/example/vision/
 - MediaPipe Image Embedder（寵物）、Gesture Recognizer（手勢）：Apache-2.0，可商用
 - YOLOE（自訂物品）：AGPL-3.0，同 YOLO11
 - YAMNet、MediaPipe Pose Landmarker、Depth Anything V2 Metric Indoor Small：Apache-2.0；CLAP（LAION）：Apache-2.0
+- SenseVoice（FunAudioLLM／阿里巴巴）：FunASR 模型授權，使用時需標示來源；Silero VAD：MIT；sherpa-onnx：Apache-2.0；OpenCC 對照表：Apache-2.0
 - MobileCLIP-S0（Apple）：Apple 研究用授權（apple-amlr），個人、研究使用可以，**不能商業使用**
 
 YOLO11 模型（Ultralytics）採 AGPL-3.0 授權：個人使用沒問題；

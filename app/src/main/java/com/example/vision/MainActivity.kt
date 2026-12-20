@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var alertBanner: TextView
     private lateinit var updateBanner: TextView
     private lateinit var soundStatus: TextView
+    private lateinit var captionText: TextView
     private lateinit var robotStatus: TextView
     private lateinit var enrollStatus: TextView
     private lateinit var searchStatus: TextView
@@ -107,6 +108,10 @@ class MainActivity : AppCompatActivity() {
             soundStatus.text = text ?: ""
             soundStatus.visibility = if (text == null) View.GONE else View.VISIBLE
         }
+        override fun onCaption(text: String?) = runOnUiThread {
+            captionText.text = text ?: ""
+            captionText.visibility = if (text == null) View.GONE else View.VISIBLE
+        }
         override fun onRobot(text: String?) = runOnUiThread {
             robotStatus.text = text ?: ""
             robotStatus.visibility = if (text == null) View.GONE else View.VISIBLE
@@ -149,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         alertBanner = findViewById(R.id.alertBanner)
         updateBanner = findViewById(R.id.updateBanner)
         soundStatus = findViewById(R.id.soundStatus)
+        captionText = findViewById(R.id.captionText)
         robotStatus = findViewById(R.id.robotStatus)
         updateBanner.setOnClickListener { updater.known?.let { showUpdate(it) } }
         enrollStatus = findViewById(R.id.enrollStatus)
@@ -843,8 +849,26 @@ class MainActivity : AppCompatActivity() {
         lateinit var soundSwitch: androidx.appcompat.widget.SwitchCompat
         soundSwitch = ui.toggle("聽聲音（麥克風）", "辨識狗叫、貓叫、玻璃破碎、煙霧警報、嬰兒哭、敲門、門鈴等 40 多種聲音",
             { sound.enabled }) { on -> setSound(on) { ok -> if (!ok) soundSwitch.isChecked = false } }
-        ui.note("聲音只在這支手機的記憶體裡即時分析：不錄音、不存檔、不上傳，也不辨識說話內容（只知道「有人說話」）。")
+        ui.note("聲音只在這支手機的記憶體裡即時分析：不錄音、不存檔、不上傳；沒打開下面的「說話字幕」時不辨識說話內容（只知道「有人說話」）。")
         ui.toggle("畫面上顯示聽到的聲音", null, { sound.showLabel }) { sound.showLabel = it }
+        lateinit var captionSwitch: androidx.appcompat.widget.SwitchCompat
+        captionSwitch = ui.toggle("說話字幕（語音轉文字）",
+            "把說話的內容即時顯示在畫面上（中文、英文、粵語、日文、韓文）" +
+                if (Captioner.modelReady(this)) "" else "；第一次要下載約 ${Captioner.DOWNLOAD_MB} MB",
+            { sound.captions && Captioner.modelReady(this) }) { on ->
+            if (!on) { sound.captions = false; engine?.attachCaptions(); return@toggle }
+            enableCaptions { ok -> if (!ok) captionSwitch.isChecked = false }
+        }
+        ui.note("字幕也是在這支手機上辨識，聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。" +
+            "要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。")
+        engine?.captionError?.let { ui.note("⚠️ 字幕：$it") }
+        if (Captioner.modelReady(this)) ui.buttons(ui.button("刪除字幕模型（釋放 ${Captioner.DOWNLOAD_MB} MB）") {
+            ui.dismiss()
+            sound.captions = false
+            engine?.attachCaptions()
+            Captioner.deleteModel(this)
+            toast("已刪除字幕模型")
+        })
         ui.toggle("寵物叫時唸名字", "聽到狗叫或貓叫、畫面上也看到登記的寵物時唸「○○在叫」", { sound.petVoice }) { sound.petVoice = it }
         ui.buttons(
             ui.button("最近聽到的") { ui.dismiss(); showRecentSounds() },
@@ -1012,6 +1036,44 @@ class MainActivity : AppCompatActivity() {
             else { SoundSettings(this).enabled = false; toast("需要麥克風權限才能辨識聲音", long = true); done(false) }
         }
         micPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    /** 打開說話字幕：沒有模型先下載；也會打開「聽聲音」 */
+    private fun enableCaptions(done: (Boolean) -> Unit) {
+        val sound = SoundSettings(this)
+        val turnOn = {
+            sound.captions = true
+            if (sound.enabled) { engine?.attachCaptions(); toast("字幕已開啟，對著手機說話試試看"); done(true) }
+            else setSound(true) { ok -> if (ok) { engine?.attachCaptions(); toast("字幕已開啟（同時打開了聽聲音）") } else sound.captions = false; done(ok) }
+        }
+        if (Captioner.modelReady(this)) { turnOn(); return }
+        val ui = SheetUi(this)
+        ui.title("下載字幕模型")
+        ui.info("語音轉文字的模型約 ${Captioner.DOWNLOAD_MB} MB（SenseVoice），下載後存在這支手機，之後不用網路。")
+        ui.note("建議用 Wi-Fi 下載。不想用了可以在這裡刪除模型釋放空間。")
+        var started = false
+        ui.show(
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("下載", SheetUi.Kind.PRIMARY) { started = true; downloadCaptionModel(turnOn) { done(false) } },
+            onDismiss = { if (!started) done(false) },
+        )
+    }
+
+    private fun downloadCaptionModel(onDone: () -> Unit, onFail: () -> Unit) {
+        val ui = SheetUi(this)
+        ui.title("下載字幕模型…")
+        val bar = ui.progress()
+        val pct = TextView(this).apply { setTextColor(SheetUi.DIM); text = "0%" }
+        ui.body.addView(pct)
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        ui.show(SheetUi.Btn("取消") { cancelled.set(true) }, cancelable = false)
+        Thread({
+            val err = Captioner.download(this, { cancelled.get() }) { p -> runOnUiThread { bar.progress = p; pct.text = "$p%" } }
+            runOnUiThread {
+                ui.dismiss()
+                if (err == null) onDone() else { if (!cancelled.get()) toast(err, long = true); onFail() }
+            }
+        }, "caption-download").start()
     }
 
     private fun showRecentSounds() {

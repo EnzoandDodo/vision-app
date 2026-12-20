@@ -53,6 +53,7 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onGesture(text: String)                       // 看到的手勢、手勢的動作
         fun onSound(text: String?) {}                     // 聽到的聲音（null = 沒有）
         fun onRobot(text: String?) {}                     // 房間、前方障礙物（null = 沒有）
+        fun onCaption(text: String?) {}                   // 說話字幕（null = 清掉）
     }
 
     @Volatile var listener: Listener? = null
@@ -612,18 +613,37 @@ class VisionEngine(private val context: Context) : Closeable {
     /** 開始聽（需要麥克風權限）。回傳是否成功開始 */
     @Synchronized fun startSound(): Boolean {
         val m = soundMonitor ?: SoundMonitor(context, soundGroups) { onSound(it) }.also { soundMonitor = it }
+        attachCaptions()
         return m.start()
     }
 
     @Synchronized fun stopSound() {
         soundMonitor?.stop()
         listener?.onSound(null)
+        listener?.onCaption(null)
+    }
+
+    // ---- 說話字幕 ----
+    private var captioner: Captioner? = null
+    val captionError: String? get() = captioner?.error
+
+    /** 設定改了（或模型下載好了）時呼叫 */
+    @Synchronized fun attachCaptions() {
+        val want = sound.captions && Captioner.modelReady(context)
+        if (want && captioner == null) {
+            captioner = Captioner(context, { t -> listener?.onCaption(t) }, { listener != null })
+        } else if (!want && captioner != null) {
+            captioner?.close(); captioner = null
+            listener?.onCaption(null)
+        }
+        soundMonitor?.tap = captioner?.let { c -> { samples: FloatArray -> c.feed(samples) } }
     }
 
     private fun soundStats(): String {
         val m = soundMonitor ?: return ""
         return when {
-            m.isRunning -> "聲音   %.1f ms（每 0.5 秒）\n".format(m.lastMs)
+            m.isRunning -> "聲音   %.1f ms（每 0.5 秒）\n".format(m.lastMs) +
+                (captioner?.let { c -> c.error?.let { "字幕錯誤：$it\n" } ?: if (c.lastMs > 0) "字幕   %.0f ms（每句）\n".format(c.lastMs) else "" } ?: "")
             m.error != null -> "聲音辨識錯誤：${m.error}\n"
             else -> ""
         }
@@ -807,6 +827,7 @@ class VisionEngine(private val context: Context) : Closeable {
 
     override fun close() {
         stopSound()
+        captioner?.close(); captioner = null
         detector?.close(); detector = null
         facePipeline?.close(); facePipeline = null
         petPipeline?.close(); petPipeline = null

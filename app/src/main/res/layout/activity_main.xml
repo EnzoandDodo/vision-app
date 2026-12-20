@@ -104,6 +104,23 @@
         android:textSize="14sp"
         android:visibility="gone" />
 
+    <!-- 說話字幕（只顯示，不存） -->
+    <TextView
+        android:id="@+id/captionText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginHorizontal="16dp"
+        android:layout_marginBottom="212dp"
+        android:background="@drawable/caption_bg"
+        android:gravity="center"
+        android:maxLines="4"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="8dp"
+        android:textColor="#FFFFFF"
+        android:textSize="19sp"
+        android:visibility="gone" />
+
     <!-- 居家機器人：目前房間、前方障礙物 -->
     <TextView
         android:id="@+id/robotStatus"

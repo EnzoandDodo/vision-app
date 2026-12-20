@@ -12,6 +12,7 @@ import { AlertManager, ObjectMemory, speaker, push, ago } from "./alerts.js";
 import { fetchModelText, fetchModelBuffer, BACKENDS, gpuBroken } from "./runtime.js";
 import { SoundMonitor } from "./sound.js";
 import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
+import { CaptionMonitor, captionsOn } from "./caption.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels } from "./robot.js";
 
 const PAUSE_MS = 10 * 60000;
@@ -62,6 +63,9 @@ export class Engine {
     this.clap = new ClapMonitor(this.sound, (r) => this.onClap(r));
     this.clap.onStatus = (t) => { this.clapStatus = t; this.showSoundLabel(); };
     this.yamText = null; this.clapText = null; this.clapStatus = null; this.clapHitAt = new Map();
+    // 說話字幕（文字只顯示，不存）
+    this.caption = new CaptionMonitor(this.sound, (t) => this.ui.onCaption?.(t));
+    this.caption.onStatus = (t) => this.ui.onCaption?.(t);
   }
 
   async init() {
@@ -233,9 +237,10 @@ export class Engine {
   async startSound() {
     const ok = await this.sound.start();
     if (ok && clapOn()) this.startClap();
+    if (ok && captionsOn()) this.startCaptions();
     return ok;
   }
-  stopSound() { this.clap.stop(); this.sound.stop(); this.yamText = this.clapText = null; this.ui.onSound?.(null); }
+  stopSound() { this.caption.stop(); this.clap.stop(); this.sound.stop(); this.yamText = this.clapText = null; this.ui.onSound?.(null); }
 
   /** CLAP 在背景下載、載入；失敗不影響 YAMNet */
   async startClap() {
@@ -245,6 +250,14 @@ export class Engine {
     return ok;
   }
   stopClap() { this.clap.stop(); }
+
+  async startCaptions() {
+    if (!this.sound.running) return false;
+    const ok = await this.caption.start();
+    if (!ok) this.ui.onToast?.("說話字幕無法啟動：" + this.caption.error);
+    return ok;
+  }
+  stopCaptions() { this.caption.stop(true); }
 
   showSoundLabel() {
     const t = [this.yamText, this.clapStatus || this.clapText].filter(Boolean).join("　");
@@ -326,6 +339,7 @@ export class Engine {
       this.alerts.paused ? "警報暫停中" : "",
       this.sound.running ? `聲音   ${this.sound.lastMs.toFixed(1)} ms（每 0.5 秒）` : this.sound.error ? `聲音辨識錯誤：${this.sound.error}` : "",
       this.clap.running && this.clap.ready ? `CLAP   ${Math.round(this.clap.lastMs)} ms（${this.clap.ep === "webgpu" ? "GPU" : "CPU"}，每 3 秒）` : "",
+      this.caption.running && this.caption.lastMs ? `字幕   ${Math.round(this.caption.lastMs)} ms（每句，CPU）` : this.caption.error ? `字幕錯誤：${this.caption.error}` : "",
       ...this.robotStats(s),
       this.location() ? `位置：${this.location()}` : "",
       ...err,

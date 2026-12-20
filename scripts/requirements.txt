@@ -21,3 +21,6 @@ regex==2026.12.10
 # 聲音 CLAP（網頁版電腦用）：前處理對照、文字斷詞
 transformers==5.27.1
 tokenizers==0.23.3
+# 說話字幕：驗證用（Android 用同版本的 sherpa-onnx AAR）
+sherpa-onnx==1.12.40
+soundfile==0.13.1

@@ -121,6 +121,9 @@ def copy_assets():
     # 居家機器人（export_robot_models.py 產生）：場景、距離的 ONNX 和場景文字特徵
     for p in sorted((ROOT / "robot_out").iterdir()):
         shutil.copy(p, OUT / p.name)
+    # 說話字幕（download_asr_models.py 產生）
+    for p in sorted((ROOT / "asr_out").iterdir()):
+        shutil.copy(p, OUT / p.name)
 
 
 def split_and_manifest():
