@@ -1,7 +1,4 @@
 // 設定（存在 localStorage，只在這台裝置）。預設值和 Android 版相同。
-// iPhone／iPad 的 Safari 記憶體比較少：台灣腔女聲（約 124 MB 模型）不預設打開
-const IOS = typeof navigator !== "undefined" &&
-  (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 const DEFAULTS = {
   // 警報
   strangerAlert: true, dangerAlert: true, vibrate: true, sound: false, strangerPhoto: false,
@@ -23,7 +20,7 @@ const DEFAULTS = {
   aiName: "小鸚",         // AI 助理的名字
   aiLast: "groq",         // 優先用的雲端 AI（預設 Groq；按「切換到下一個雲端 AI」才會改），失敗時自動換另一個
   voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
-  voiceBreeze: !IOS,      // 用台灣腔女聲 Breeze2（聯發科，在裝置上合成）；預設打開（iPhone／iPad 除外），第一次自動下載模型
+  voiceBreeze: true,      // 用台灣腔女聲 Breeze2（聯發科，在裝置上合成）；預設打開（iPhone 也是），第一次自動下載模型
   voicePitch: 1,
   captions: false,        // 說話字幕（語音轉文字，只顯示在畫面上）   // clapEnabled null：電腦預設開、手機預設關
   // 居家機器人（跌倒、房間、危險、檢查點預設開；障礙物、距離預設關）
@@ -46,7 +43,8 @@ function load() {
       save();
     }
     // 網頁版會把整份設定（含預設值）存起來：AI 回覆改成預設打開時，舊的「關」也改成開一次；之後照使用者的
-    if (!cache.breezeOnV1) { cache.voiceBreeze = !IOS; cache.breezeOnV1 = true; save(); }   // 台灣腔女聲改成預設打開
+    // 台灣腔女聲改成預設打開（V2：iPhone／iPad 也打開一次）
+    if (!cache.breezeOnV2) { cache.voiceBreeze = true; cache.breezeOnV1 = cache.breezeOnV2 = true; save(); }
     if (!cache.aiGroqV1) { cache.aiLast = "groq"; cache.aiGroqV1 = true; save(); }   // Groq 改成優先
     if (!cache.aiOnV1) { cache.parrotAi = true; cache.aiOnV1 = true; save(); }
     if (!cache.statsOffV1) { cache.showStats = false; cache.statsOffV1 = true; save(); }

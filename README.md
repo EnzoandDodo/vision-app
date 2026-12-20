@@ -195,7 +195,7 @@ Android 手機（App）和 iPhone／電腦（網頁版 PWA）上即時辨識物�
 - **🇹🇼 台灣腔女聲（Breeze2，推薦）**：聯發科開源的 [Breeze2-VITS](https://huggingface.co/MediaTek-Research/Breeze2-VITS-onnx)
   （從 BreezyVoice 精簡、給手機用），在裝置上合成、不用網路，語音播報、鸚鵡、AI 助理都用它念。
   - Android：「選擇聲音」最上面選它，第一次從 Hugging Face 下載約 124 MB（固定版本、檢查 SHA-256），用 sherpa-onnx 合成（`BreezeVoice.kt`）
-  - 網頁版：**預設打開**（iPhone／iPad 除外，Safari 記憶體比較少；可以自己打開），開網頁 3 秒後自動載入模型（第一次下載，之後用快取），
+  - 網頁版：**預設打開**（iPhone／iPad 也是；舊 iPhone 記憶體不夠時網頁可能會重新載入，可以在設定關掉），開網頁 3 秒後自動載入模型（第一次下載，之後用快取），
     載好之前先用瀏覽器的聲音；不想用可以在設定 → 語音播報關掉。模型放在網站上，用 onnxruntime-web 在背景執行緒合成（`tts_worker.js`）；
     文字轉注音的前處理照 sherpa-onnx 重寫，`scripts/download_tts_models.py` 會比對兩邊產生的聲音要一樣，網頁載入時也用 `tts_check.json` 自我檢查
   - 數字、時間、百分比先轉成中文（3:25 → 三點二十五分、80% → 百分之八十、2 倍 → 兩倍；`SpeechText.kt`／`speechtext.js`）；
