@@ -156,7 +156,11 @@ function convert(text) {
 }
 
 // ---------------- 模型 ----------------
-async function init() {
+// voiceOnly：只認是誰在說話（聲紋），不辨識說話內容：只載入 VAD（0.6 MB）和聲紋模型（28 MB），iPhone 也跑得動
+let voiceOnly = false;
+async function init(only = false) {
+  voiceOnly = only;
+  if (voiceOnly) { vad = await createSession(await fetchModel("asr_vad.onnx"), "wasm"); return; }
   const check = JSON.parse(await fetchModelText("asr_check.json"));
   meta = { negMean: Float32Array.from(check.meta.neg_mean.split(",").map(Number)), invStd: Float32Array.from(check.meta.inv_stddev.split(",").map(Number)),
     withItn: parseInt(check.meta.with_itn, 10) };
@@ -283,8 +287,16 @@ async function feed(raw, rate) {
       silence = p < KEEP ? silence + WIN : 0;
       if (silence >= END_SILENCE || speech.size >= MAX_SENTENCE) {
         const all = join(speech.chunks);
-        const text = await decode(null, all);
         speech = null;
+        if (voiceOnly) {
+          const { emb, who } = await speakerOf(all);
+          if (who) finals.push([now, `🎙️ ${who}在說話`]);
+          if (emb) postMessage({ type: "final", text: "", who: who || null, emb });
+          while (finals.length > 2) finals.shift();
+          show(null, now);
+          continue;
+        }
+        const text = await decode(null, all);
         if (text) {
           const { emb, who } = await speakerOf(all);
           finals.push([now, who ? `${who}：${text}` : text]);
@@ -297,7 +309,7 @@ async function feed(raw, rate) {
   }
   pending = all.slice(off);
   // 說話中的這句：聲音沒有積著等處理時才更新（慢的裝置少更新幾次，但不丟聲音）
-  if (speech && queued <= 1 && now - lastPartial >= Math.max(PARTIAL_EVERY_MS, lastMs * 2) && speech.size >= RATE / 2) {
+  if (speech && !voiceOnly && queued <= 1 && now - lastPartial >= Math.max(PARTIAL_EVERY_MS, lastMs * 2) && speech.size >= RATE / 2) {
     lastPartial = now;
     show(await decode(speech.chunks), now);
   } else show(null, now, true);
@@ -319,7 +331,7 @@ onmessage = (e) => {
   }
   chain = chain.then(async () => {
     try {
-      if (m.type === "init") { await init(); postMessage({ type: "ready" }); }
+      if (m.type === "init") { await init(!!m.voiceOnly); postMessage({ type: "ready" }); }
       else if (m.type === "audio") { if (m.muted) mute(m.rate); else await feed(m.samples, m.rate); }
       else if (m.type === "reset") reset();
       else if (m.type === "voiceprint") {

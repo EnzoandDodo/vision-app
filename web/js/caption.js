@@ -18,17 +18,20 @@ export class CaptionMonitor {
     this.buf = []; this.bufLen = 0; this.rate = 0; this.lastSend = 0;
   }
 
-  /** 開始（要先開始聽聲音）。第一次會下載約 240 MB 的模型 */
-  async start() {
-    if (this.running) return true;
+  /** 開始（要先開始聽聲音）。第一次會下載約 240 MB 的模型。
+   *  voiceOnly：只認是誰在說話（聲紋），不辨識內容：只下載約 29 MB，iPhone 也能用 */
+  async start(voiceOnly = false) {
+    if (this.running && this.voiceOnly === voiceOnly) return true;
+    if (this.worker && this.voiceOnly !== voiceOnly) this.stop(true);   // 換模式：重開背景執行緒
+    this.voiceOnly = voiceOnly;
     this.error = null;
     try {
       if (!this.worker) {
         this.worker = new Worker(new URL("./asr_worker.js", import.meta.url), { type: "module" });
         this.worker.onmessage = (e) => this.onMessage(e.data);
         this.readyPromise = new Promise((res, rej) => { this.readyRes = res; this.readyRej = rej; });
-        this.worker.postMessage({ type: "init" });
-        this.onStatus?.("📝 字幕模型載入中…");
+        this.worker.postMessage({ type: "init", voiceOnly });
+        this.onStatus?.(voiceOnly ? "🎙️ 聲紋載入中…" : "📝 字幕模型載入中…");
       }
       await this.readyPromise;
       this.onStatus?.(null);
@@ -49,7 +52,10 @@ export class CaptionMonitor {
       const pct = m.total ? Math.round(m.got / m.total * 100) : 0;
       this.onStatus?.(`📝 下載字幕模型 ${pct}%（約 ${CAPTION_MB} MB，只有第一次）`);
     } else if (m.type === "ready") { this.ready = true; this.readyRes(); }
-    else if (m.type === "final") { if (this.running) this.onFinal?.(m.text, m.who, m.emb); }
+    else if (m.type === "final") {
+      if (!this.running) return;
+      if (m.text) this.onFinal?.(m.text, m.who, m.emb); else this.onVoice?.(m.who, m.emb);   // 只認聲紋：沒有文字
+    }
     else if (m.type === "spkProgress") this.onStatus?.(m.total && m.got < m.total ? `🎙️ 下載聲紋模型 ${Math.round(m.got / m.total * 100)}%（約 28 MB，只有第一次）` : null);
     else if (m.type === "spkReady") { this.spkError = null; this.onStatus?.(null); }
     else if (m.type === "spkError") { this.spkError = m.message; this.onStatus?.(null); console.error("聲紋", m.message); }

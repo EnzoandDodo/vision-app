@@ -622,7 +622,7 @@ function voicePrintSheet() {
       onClick: () => confirmSheet(`刪除${p}的聲紋？`, "刪除後要重新學。", "刪除", () => { voicePrints.clear(p); engine.syncVoiceprint(); toast("已刪除"); voicePrintSheet(); }),
     };
   }) : [{ label: "（還沒有學到任何人的聲音）" }], [{ label: "關閉" }],
-  h("p", { class: "note" }, `登記的家人單獨站在鏡頭前、被認出時說話，就會學他的聲音（每人留最近 ${MAX_SAMPLES} 句）；學滿 ${MIN_SAMPLES} 句後，不在鏡頭前也認得出是誰說的。要先打開字幕。聲紋只存在這個瀏覽器。認錯人的話，刪掉重學。`));
+  h("p", { class: "note" }, `登記的家人單獨站在鏡頭前、被認出時說話，就會學他的聲音（每人留最近 ${MAX_SAMPLES} 句）；學滿 ${MIN_SAMPLES} 句後，不在鏡頭前也認得出是誰說的。要先打開「聽聲音」。聲紋只存在這個瀏覽器。認錯人的話，刪掉重學。`));
 }
 
 /** 助理的記憶：每個家人各自一份，只存在這個瀏覽器 */
@@ -852,11 +852,14 @@ function showSettings() {
     caps.captions ? aiReplyRows() : null,
     h("p", { class: "note" }, "字幕也是在這台裝置上辨識（中文、英文、粵語、日文、韓文），聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。"),
     engine.caption.error ? h("p", { class: "note" }, "⚠️ 字幕：" + engine.caption.error) : null,
-    caps.captions ? toggleRow("🎙️ 聽聲音認出是誰在說話（聲紋）",
-      `家人單獨在鏡頭前、被認出時說的話會學他的聲音；學幾句之後，不在鏡頭前也認得出是爸爸還是媽媽說的（字幕會寫「爸爸：…」）。全部在這台裝置上，聲音和聲紋都不上傳；第一次用會下載約 ${SPEAKER_MB} MB`,
-      settings.voicePrint, (v) => engine.setToggle("voicePrint", v)) : null,
+    caps.voiceprint ? toggleRow("🎙️ 聽聲音認出是誰在說話（聲紋）",
+      `家人單獨在鏡頭前、被認出時說的話會學他的聲音；學幾句之後，不在鏡頭前也認得出是爸爸還是媽媽說的（有開字幕會寫「爸爸：…」，沒開字幕${caps.isIOS ? "（iPhone／iPad）" : ""}會顯示「🎙️ 爸爸在說話」）。要打開「聽聲音」。全部在這台裝置上，聲音和聲紋都不上傳；第一次用會下載約 ${SPEAKER_MB} MB`,
+      settings.voicePrint, (v) => {
+        engine.setToggle("voicePrint", v);
+        if (v && !engine.sound.running) toast("打開「聽聲音」並按「開始」之後就會啟動");
+      }) : null,
     engine.caption.spkError ? h("p", { class: "note" }, "⚠️ 聲紋：" + engine.caption.spkError) : null,
-    caps.captions ? h("div", { class: "buttons" }, h("button", { class: "btn", onclick: voicePrintSheet }, `家人的聲紋（${voicePrints.people().length} 人）`)) : null,
+    caps.voiceprint ? h("div", { class: "buttons" }, h("button", { class: "btn", onclick: voicePrintSheet }, `家人的聲紋（${voicePrints.people().length} 人）`)) : null,
     tg("soundPetVoice", "寵物叫時唸名字", "聽到狗叫或貓叫、畫面上也看到登記的寵物時唸「○○在叫」"),
     h("div", { class: "buttons" },
       h("button", { class: "btn", onclick: showRecentSounds }, "最近聽到的"),

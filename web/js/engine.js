@@ -113,13 +113,9 @@ export class Engine {
     /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
     this.familySeen = new Map();
     this.caption.onStarted = () => this.syncVoiceprint();
+    this.caption.onVoice = (voice, emb) => this.voiceOf(voice, emb);
     this.caption.onFinal = (t, voice, emb) => {
-      // 聲紋：家人「單獨」在鏡頭前（2 秒內）就學他的聲音
-      let who = settings.voicePrint ? voice : null;
-      if (settings.voicePrint && emb) {
-        const cam = this.familyOnCamera(2000);
-        if (cam.length === 1 && (!who || who === cam[0]) && voicePrints.learn(cam[0], emb)) { who = cam[0]; this.syncVoiceprint(); }
-      }
+      const who = this.voiceOf(voice, emb);
       if (!settings.parrot) return;
       if (settings.parrotAi) this.responder.heard(t, who); else speaker.parrot(t);
     };
@@ -300,6 +296,7 @@ export class Engine {
     const ok = await this.sound.start();
     if (ok && clapOn()) this.startClap();
     if (ok && captionsOn()) this.startCaptions();
+    else if (ok && this.voiceOnlyOn()) this.startVoiceOnly();
     return ok;
   }
   stopSound() { this.caption.stop(); this.clap.stop(); this.sound.stop(); this.yamText = this.clapText = null; this.ui.onSound?.(null); }
@@ -315,11 +312,12 @@ export class Engine {
 
   async startCaptions() {
     if (!this.sound.running) return false;
-    const ok = await this.caption.start();
+    const ok = await this.caption.start(false);
     if (!ok) this.ui.onToast?.("說話字幕無法啟動：" + this.caption.error);
     return ok;
   }
-  stopCaptions() { this.caption.stop(true); }
+  /** 關掉字幕；聲紋還開著就改成只認聲紋 */
+  stopCaptions() { this.caption.stop(true); this.startVoiceOnly(); }
 
   showSoundLabel() {
     const t = [this.yamText, this.clapStatus || this.clapText].filter(Boolean).join("　");
@@ -643,7 +641,11 @@ export class Engine {
   /** 用說的改設定（和設定畫面的開關一樣的效果） */
   setToggle(key, on) {
     settings[key] = on;
-    if (key === "voicePrint") this.syncVoiceprint();
+    if (key === "voicePrint") {
+      this.syncVoiceprint();
+      if (on && !this.caption.running) this.startVoiceOnly();
+      if (!on && this.caption.voiceOnly) this.caption.stop(true);
+    }
     const part = { faces: "face", pets: "pet", customItems: "custom", gestures: "gesture" }[key];
     if (!on && part) this.unload(part);
     if (key === "customItems" || key === "robotObstacles") this.customItemsChanged = true;
@@ -655,6 +657,26 @@ export class Engine {
   familyOnCamera(withinMs = 10000) {
     const now = performance.now();
     return [...this.familySeen].filter(([, t]) => now - t < withinMs).map(([n]) => n).sort();
+  }
+
+  /** 這句是誰說的：背景執行緒聽聲音認的；家人「單獨」在鏡頭前（2 秒內）就學他的聲音 */
+  voiceOf(voice, emb) {
+    if (!settings.voicePrint) return null;
+    let who = voice || null;
+    if (emb) {
+      const cam = this.familyOnCamera(2000);
+      if (cam.length === 1 && (!who || who === cam[0]) && voicePrints.learn(cam[0], emb)) { who = cam[0]; this.syncVoiceprint(); }
+    }
+    return who;
+  }
+
+  /** 沒開字幕（或 iPhone 不能開字幕）時：只認是誰在說話 */
+  voiceOnlyOn() { return caps.voiceprint && !!settings.voicePrint && !captionsOn(); }
+  async startVoiceOnly() {
+    if (!this.sound.running || !this.voiceOnlyOn()) return false;
+    const ok = await this.caption.start(true);
+    if (!ok) this.ui.onToast?.("聲紋無法啟動：" + this.caption.error);
+    return ok;
   }
 
   /** 把聲紋開關和家人的聲紋交給字幕的背景執行緒 */

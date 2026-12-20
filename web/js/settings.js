@@ -95,5 +95,7 @@ export const caps = {
 caps.clap = caps.mic && !caps.isIOS && typeof Worker !== "undefined";
 // 說話字幕：模型約 240 MB，iPhone／iPad 的 Safari 記憶體不夠（和 CLAP 一樣停用）
 caps.captions = caps.mic && !caps.isIOS && typeof Worker !== "undefined";
+/** 聲紋（只需要 VAD 和約 28 MB 的聲紋模型）：iPhone／iPad 也可以 */
+caps.voiceprint = caps.mic && typeof Worker !== "undefined";
 /** CLAP 是否開啟：沒設定過時，電腦預設開、Android 手機預設關 */
 export const clapOn = () => caps.clap && (settings.clapEnabled ?? !caps.isMobile);
