@@ -8,7 +8,40 @@ import { FacePipeline, MATCH_THRESHOLD } from "./face.js";
 import { PetPipeline, PET_THRESHOLD } from "./pet.js";
 import { GestureControl, GestureMap, GESTURE_LABELS, PINCH_LABEL, handLabel } from "./gesture.js";
 import { EmbeddingDB } from "./storage.js";
-import { AlertManager, ObjectMemory, speaker, push, ago } from "./alerts.js";
+import { AlertManager, ObjectMemory, speaker, push, ago, FINDABLE } from "./alerts.js";
+
+/** 可以用說的打開／關掉的設定：名稱 → [設定 key, 中文說明, 關掉會少了保護] */
+const VOICE_TOGGLES = {
+  STRANGER_ALERT: ["strangerAlert", "陌生人出現時警報", true],
+  DANGER_ALERT: ["dangerAlert", "偵測到刀、剪刀時警報", true],
+  ALERT_VIBRATE: ["vibrate", "警報時震動", false],
+  ALERT_SOUND: ["sound", "警報時發出聲音", false],
+  STRANGER_PHOTO: ["strangerPhoto", "陌生人出現時拍照存證", true],
+  PUSH: ["pushEnabled", "推播通知到家人手機", true],
+  POWER_SAVE: ["powerSave", "省電模式", false],
+  IDLE_SLOWDOWN: ["idleSlowdown", "閒置降速", false],
+  VOICE: ["voice", "語音播報", false],
+  GREET_FAMILY: ["voiceFamily", "家人出現時打招呼", false],
+  GREET_PETS: ["voicePets", "寵物出現時唸名字", false],
+  VOICE_ALERTS: ["voiceAlerts", "警報、找到東西時唸出來", false],
+  OBJECTS: ["objects", "物體偵測（顯示物品的框）", false],
+  FACES: ["faces", "人臉辨識（家人／陌生人）", true],
+  PETS: ["pets", "寵物個體辨識", false],
+  CUSTOM_ITEMS: ["customItems", "自訂物品偵測（鑰匙、眼鏡…）", false],
+  MEMORY: ["memory", "找東西記錄", false],
+  GESTURES: ["gestures", "手勢控制", false],
+  GESTURE_FAMILY_ONLY: ["gestureFamilyOnly", "只接受登記的家人比手勢", true],
+  PINCH_ZOOM: ["gesturePinchZoom", "捏合連續縮放手勢", false],
+  SWAP_HANDS: ["gestureSwapHands", "手勢左右手對調", false],
+  SOUND_LABEL: ["soundShow", "畫面上顯示聽到的聲音", false],
+  PET_VOICE: ["soundPetVoice", "寵物叫時唸名字", false],
+  FALL: ["robotFall", "跌倒、躺在地上偵測", true],
+  SCENE: ["robotScene", "場景辨識（房間、火煙、地上有水）", true],
+  FIRE_ALERT: ["robotFireAlert", "火焰、濃煙警報", true],
+  WATER_ALERT: ["robotWaterAlert", "地上有水提醒", false],
+  OBSTACLES: ["robotObstacles", "地上障礙物偵測", false],
+  DEPTH: ["robotDepth", "估距離", false],
+};
 import { fetchModelText, fetchModelBuffer, BACKENDS, gpuBroken } from "./runtime.js";
 import { SoundMonitor } from "./sound.js";
 import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
@@ -71,7 +104,8 @@ export class Engine {
     // 鸚鵡模式：照念，或交給 AI 判斷要不要回、回什麼
     // 說話指令（AI 回覆給的）：下一幀做，和手勢一樣
     this.voiceAction = null;
-    this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t), (a) => { this.voiceAction = a; });
+    this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t), (a) => { this.voiceAction = a; },
+      Object.fromEntries(Object.entries(VOICE_TOGGLES).map(([k, v]) => [k, v[1]])));
     this.caption.onFinal = (t) => {
       if (!settings.parrot) return;
       if (settings.parrotAi) this.responder.heard(t); else speaker.parrot(t);
@@ -567,12 +601,52 @@ export class Engine {
     const family = faces.filter((f) => f.state === "KNOWN").map((f) => f.name);
     const recording = !!this.camera?.isRecording?.();
     const tell = (t) => { speaker.parrot(t); return t; };
+    const target = cmd.includes(":") ? cmd.slice(cmd.indexOf(":") + 1) : "";
+    if (cmd.startsWith("SET_ON:") || cmd.startsWith("SET_OFF:")) {
+      const t = VOICE_TOGGLES[target];
+      if (!t) return null;
+      const [key, label, safety] = t;
+      const on = cmd.startsWith("SET_ON:");
+      // 關掉保護功能：聲音分不出是誰，設定「只接受家人」時要看得到家人才行（和暫停警報一樣）
+      if (!on && safety && settings.gestureFamilyOnly && !family.length) return tell(`關掉「${label}」要家人在鏡頭前說`);
+      if (!!settings[key] === on) return tell(`「${label}」本來就是${on ? "開" : "關"}的`);
+      this.setToggle(key, on);
+      return tell(`已${on ? "打開" : "關掉"}「${label}」`);
+    }
+    if (cmd.startsWith("FIND:")) return tell(this.findByVoice(target));
+    if (cmd.startsWith("LOCATION:")) {
+      settings.location = target;
+      return tell(settings.robotScene && this.scene?.room ? `好，位置設成${target}（場景辨識認得出房間時會用認到的房間）` : `好，現在位置是${target}`);
+    }
     // 暫停警報很重要：和手勢一樣，設定「只接受家人」時要看得到家人才行（聲音分不出是誰）
     if (cmd === "PAUSE_ALERTS" && settings.gestureFamilyOnly && !family.length) return tell("暫停警報要家人在鏡頭前說");
     if (cmd === "RECORD_START" && recording) return tell("已經在錄影了");
     if (cmd === "RECORD_STOP" && !recording) return tell("現在沒有在錄影");
     const action = cmd === "RECORD_START" || cmd === "RECORD_STOP" ? "RECORD" : cmd;
     return this.gestureAction(action, faces, objects, petNames, family[0]);
+  }
+
+  /** 用說的改設定（和設定畫面的開關一樣的效果） */
+  setToggle(key, on) {
+    settings[key] = on;
+    const part = { faces: "face", pets: "pet", customItems: "custom", gestures: "gesture" }[key];
+    if (!on && part) this.unload(part);
+    if (key === "customItems" || key === "robotObstacles") this.customItemsChanged = true;
+    if (!on && key.startsWith("robot")) this.stopRobotModels();
+  }
+
+  /** 說「幫我找○○」：先說上次在哪裡看到，再開始找（看到時提醒） */
+  findByVoice(name) {
+    const list = [...FINDABLE];
+    if (settings.customItems) for (const i of Vocab.selected()) list.unshift(Vocab.BASE + i);
+    const k = name.trim().replace(/^我的/, "").replace(/在哪裡?$/, "");
+    const cls = list.find((c) => labelName(c) === k) ?? list.find((c) => labelName(c).includes(k) || k.includes(labelName(c)));
+    if (cls === undefined) return `我還不會認「${k}」，可以在名單的自訂物品裡加`;
+    this.searchCls = cls;
+    this.ui.onSearch?.(cls);
+    const seen = this.memory.all().find((s) => s.cls === cls);
+    const last = seen ? `，上次是${ago(seen.time)}${seen.location ? "在" + seen.location : ""}看到的` : "";
+    return `好，開始找${labelName(cls)}${last}。看到時會告訴你`;
   }
 
   async gestureAction(action, faces, objects, petNames, person) {

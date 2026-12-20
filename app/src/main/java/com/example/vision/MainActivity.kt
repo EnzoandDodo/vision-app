@@ -97,6 +97,7 @@ class MainActivity : AppCompatActivity() {
             stats.text = frame.stats
             val s = engine?.searchCls
             if (s == null) searchStatus.visibility = View.GONE
+            else if (searchStatus.visibility != View.VISIBLE) updateSearchStatus()   // 用說的開始找
         }
         override fun onMessage(text: String) = runOnUiThread { stats.text = text }
         override fun onToast(text: String) = runOnUiThread {

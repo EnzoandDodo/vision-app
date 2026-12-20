@@ -28,7 +28,13 @@ export const COMMANDS = {
   BATTERY: "念出電量",
   CALL_FAMILY: "通知家人過來（需要幫忙、叫家人）",
   VOICE_TOGGLE: "開／關語音播報",
+  SET_ON: "打開一個設定（target 填設定名稱）",
+  SET_OFF: "關掉一個設定（target 填設定名稱）",
+  FIND: "幫忙找東西（target 填東西的名稱，例如 鑰匙、手機、遙控器、眼鏡）",
+  LOCATION: "設定這台裝置現在的位置（target 填房間或地點，例如 客廳、廚房）",
 };
+/** 要有 target 的指令 */
+const WITH_TARGET = new Set(["SET_ON", "SET_OFF", "FIND", "LOCATION"]);
 /** 內建金鑰：經這個網站的伺服器轉接（金鑰只在 Cloudflare，不在網頁裡） */
 const BUILTIN = "/api/ai";
 const IDLE_RESET_MS = 5 * 60000;
@@ -49,7 +55,7 @@ const SYSTEM = `你是放在家裡的一支手機（或居家機器人）上的�
 要回的時候：
 - 用台灣正體中文、口語、像家人一樣自然；對方說英文或其他語言就用同樣的語言回。
 - 很短：通常一兩句、40 個字以內，因為是用念的（介紹功能時可以到 80 個字）。不要用條列、表情符號、網址、Markdown。
-- 有人問你是誰、會做什麼、有什麼功能、能控制什麼：用兩三句介紹自己。你會聊天、回答問題，也能用說的控制這台裝置：放大縮小、拍照、開始和停止錄影、切換鏡頭、說出看到什麼、最近看到的東西、時間、電量、通知家人、暫停警報、開關語音播報。這時 action 給 "NONE"。
+- 有人問你是誰、會做什麼、有什麼功能、能控制什麼：用兩三句介紹自己。你會聊天、回答問題，也能用說的控制這台裝置：放大縮小、拍照、開始和停止錄影、切換鏡頭、說出看到什麼、幫忙找東西、時間、電量、通知家人、暫停警報，還能打開或關掉各種設定（警報、語音播報、手勢、省電、居家機器人偵測…）。這時 action 給 "NONE"。
 - 你只能說話：看不到畫面、不能上網、不能操作家電或手機。被要求做做不到的事，就簡短說明做不到。
 - 有人在跟你說話、但你不知道怎麼回（不知道答案、聽不懂意思、例如問今天的新聞或天氣）：不要編，reply 給 true、text 給空字串，裝置會把對方的話重複念一遍。
 - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
@@ -60,12 +66,19 @@ const SYSTEM = `你是放在家裡的一支手機（或居家機器人）上的�
 一次只做一個指令；不在清單裡的事就說做不到。指令：
 ${Object.entries(COMMANDS).map(([k, v]) => `${k}：${v}`).join("\n")}
 
-只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE"}
+用說的打開／關掉設定：action 給 SET_ON 或 SET_OFF，target 填下面的設定名稱（英文大寫那個）。
+例如「打開省電模式」「不要再打招呼了」「關掉陌生人警報」「我要用手勢」。對方沒說清楚是哪個就問他。設定：
+%TOGGLES%
+
+「幫我找鑰匙」「我的眼鏡在哪」用 FIND；「這裡是廚房」「把手機放到臥室了」用 LOCATION。
+
+只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE", "target": "設定名稱、東西或位置（不用時給空字串）"}
 `;
 
 /** 助理的名字（設定裡可改，預設「小鸚」） */
 export const aiName = () => (settings.aiName || "").trim() || "小鸚";
-const system = () => SYSTEM.replace("「小鸚」", `「${aiName()}」`);
+const system = (toggles = {}) => SYSTEM.replace("「小鸚」", `「${aiName()}」`)
+  .replace("%TOGGLES%", Object.entries(toggles).map(([k, v]) => `${k}：${v}`).join("\n"));
 
 /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
 function parseAnswer(out) {
@@ -76,7 +89,9 @@ function parseAnswer(out) {
 
 export class Responder {
   /** location：目前位置；speak：念出來；act：說話指令（COMMANDS 的名稱） */
-  constructor(location, speak, act) {
+  constructor(location, speak, act, toggles = {}) {
+    /** 可以用說的打開／關掉的設定：名稱 → 中文說明 */
+    this.toggles = toggles;
     this.location = location;
     this.speak = speak;
     this.act = act;
@@ -155,20 +170,20 @@ export class Responder {
         body: JSON.stringify({
           model, max_tokens: 2048, response_format: { type: "json_object" },
           ...(model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {}),
-          messages: [{ role: "system", content: system() }, ...convo.map((m) => ({ role: m.user ? "user" : "assistant", content: m.text }))],
+          messages: [{ role: "system", content: system(this.toggles) }, ...convo.map((m) => ({ role: m.user ? "user" : "assistant", content: m.text }))],
         }),
       })
       : await fetch(`${BUILTIN}/gemini/${encodeURIComponent(model)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system() }] },
+          systemInstruction: { parts: [{ text: system(this.toggles) }] },
           contents: convo.map((m) => ({ role: m.user ? "user" : "model", parts: [{ text: m.text }] })),
           generationConfig: {
             maxOutputTokens: 2048, responseMimeType: "application/json",
             responseSchema: {
               type: "OBJECT",
-              properties: { reply: { type: "BOOLEAN" }, text: { type: "STRING" }, action: { type: "STRING", enum: ["NONE", ...Object.keys(COMMANDS)] } },
+              properties: { reply: { type: "BOOLEAN" }, text: { type: "STRING" }, action: { type: "STRING", enum: ["NONE", ...Object.keys(COMMANDS)] }, target: { type: "STRING" } },
               required: ["reply", "text", "action"],
             },
           },
@@ -212,10 +227,19 @@ export class Responder {
     this.lastAt = performance.now();
     const say = String(answer.text || "").trim();
     const cmd = String(answer.action || "").trim().toUpperCase();
-    if (COMMANDS[cmd]) {
-      this.status = `${name} 指令：${COMMANDS[cmd]}`;
+    const target = String(answer.target || "").trim();
+    const key = target.toUpperCase();
+    const ok = cmd === "SET_ON" || cmd === "SET_OFF" ? !!this.toggles[key]
+      : cmd === "FIND" || cmd === "LOCATION" ? !!target : !!COMMANDS[cmd];
+    if (ok) {
+      const t = WITH_TARGET.has(cmd);
+      const what = { SET_ON: `打開「${this.toggles[key]}」`, SET_OFF: `關掉「${this.toggles[key]}」`, FIND: `找${target}`, LOCATION: `位置設成${target}` }[cmd];
+      this.status = `${name} 指令：${what || COMMANDS[cmd]}`;
       if (say) this.speak(say);
-      this.act(cmd);
+      this.act(t ? `${cmd}:${cmd.startsWith("SET_") ? key : target.slice(0, 20)}` : cmd);
+    } else if (WITH_TARGET.has(cmd) && answer.reply) {
+      this.status = `${name} 指令看不懂：${cmd} ${target}`;
+      this.speak(say || "這個沒辦法用說的設定");
     } else if (answer.reply && say) {
       this.status = `${name} 回覆：${say}`;
       this.speak(say);

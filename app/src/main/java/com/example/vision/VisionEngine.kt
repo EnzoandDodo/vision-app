@@ -101,10 +101,6 @@ class VisionEngine(private val context: Context) : Closeable {
 
     // ---- 聲音辨識（YAMNet）----
     val sound = SoundSettings(context)
-    /** 鸚鵡模式「AI 回覆」 */
-    val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) }, { a -> voiceAction = a })
-    /** 說話指令（AI 回覆給的），下一幀在分析執行緒做（和手勢一樣） */
-    @Volatile private var voiceAction: String? = null
     val soundGroups by lazy { SoundGroups(context) }
     private var soundMonitor: SoundMonitor? = null
     private val soundSeen = HashMap<String, Long>()
@@ -117,6 +113,43 @@ class VisionEngine(private val context: Context) : Closeable {
 
     // ---- 居家機器人 ----
     val robot = RobotSettings(context)
+
+    /** 可以用說的打開／關掉的設定。safety＝關掉會少了保護：設定「只接受家人」時，要家人在鏡頭前說才能關 */
+    private class VoiceToggle(val label: String, val safety: Boolean, val get: () -> Boolean, val set: (Boolean) -> Unit)
+    private val voiceToggles: Map<String, VoiceToggle> = linkedMapOf(
+        "STRANGER_ALERT" to VoiceToggle("陌生人出現時警報", true, { settings.strangerAlert }) { settings.strangerAlert = it },
+        "DANGER_ALERT" to VoiceToggle("偵測到刀、剪刀時警報", true, { settings.dangerAlert }) { settings.dangerAlert = it },
+        "ALERT_VIBRATE" to VoiceToggle("警報時震動", false, { settings.vibrate }) { settings.vibrate = it },
+        "ALERT_SOUND" to VoiceToggle("警報時發出聲音", false, { settings.sound }) { settings.sound = it },
+        "STRANGER_PHOTO" to VoiceToggle("陌生人出現時拍照存證", true, { settings.strangerPhoto }) { settings.strangerPhoto = it },
+        "PUSH" to VoiceToggle("推播通知到家人手機", true, { more.pushEnabled }) { more.pushEnabled = it },
+        "BACKGROUND" to VoiceToggle("離開 App 後繼續監看", true, { more.background }) { more.background = it },
+        "POWER_SAVE" to VoiceToggle("省電模式", false, { settings.powerSave }) { settings.powerSave = it },
+        "IDLE_SLOWDOWN" to VoiceToggle("閒置降速", false, { settings.idleSlowdown }) { settings.idleSlowdown = it },
+        "VOICE" to VoiceToggle("語音播報", false, { voice.enabled }) { voice.enabled = it },
+        "GREET_FAMILY" to VoiceToggle("家人出現時打招呼", false, { voice.greetFamily }) { voice.greetFamily = it },
+        "GREET_PETS" to VoiceToggle("寵物出現時唸名字", false, { voice.greetPets }) { voice.greetPets = it },
+        "VOICE_ALERTS" to VoiceToggle("警報、找到東西時唸出來", false, { voice.alerts }) { voice.alerts = it },
+        "CUSTOM_ITEMS" to VoiceToggle("自訂物品偵測（鑰匙、眼鏡…）", false, { p7.customItems }) { p7.customItems = it; customItemsChanged = true },
+        "GESTURES" to VoiceToggle("手勢控制", false, { p7.gestures }) { p7.gestures = it },
+        "GESTURE_FAMILY_ONLY" to VoiceToggle("只接受登記的家人比手勢", true, { p7.gestureFamilyOnly }) { p7.gestureFamilyOnly = it },
+        "PINCH_ZOOM" to VoiceToggle("捏合連續縮放手勢", false, { p7.gesturePinchZoom }) { p7.gesturePinchZoom = it },
+        "SWAP_HANDS" to VoiceToggle("手勢左右手對調", false, { p7.gestureSwapHands }) { p7.gestureSwapHands = it },
+        "SOUND_LABEL" to VoiceToggle("畫面上顯示聽到的聲音", false, { sound.showLabel }) { sound.showLabel = it },
+        "PET_VOICE" to VoiceToggle("寵物叫時唸名字", false, { sound.petVoice }) { sound.petVoice = it },
+        "FALL" to VoiceToggle("跌倒、躺在地上偵測", true, { robot.fall }) { robot.fall = it },
+        "SCENE" to VoiceToggle("場景辨識（房間、火煙、地上有水）", true, { robot.scene }) { robot.scene = it },
+        "FIRE_ALERT" to VoiceToggle("火焰、濃煙警報", true, { robot.fireAlert }) { robot.fireAlert = it },
+        "WATER_ALERT" to VoiceToggle("地上有水提醒", false, { robot.waterAlert }) { robot.waterAlert = it },
+        "OBSTACLES" to VoiceToggle("地上障礙物偵測", false, { robot.obstacles }) { robot.obstacles = it; customItemsChanged = true },
+        "DEPTH" to VoiceToggle("估距離", false, { robot.depth }) { robot.depth = it },
+    )
+
+    /** 鸚鵡模式「AI 回覆」 */
+    val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) }, { a -> voiceAction = a },
+        voiceToggles.mapValues { it.value.label })
+    /** 說話指令（AI 回覆給的），下一幀在分析執行緒做（和手勢一樣） */
+    @Volatile private var voiceAction: String? = null
     val places = HomePlaces(context)
     private var sceneMonitor: SceneMonitor? = null
     private var fallDetector: FallDetector? = null
@@ -520,7 +553,24 @@ class VisionEngine(private val context: Context) : Closeable {
     ) {
         val family = faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }
         val recording = cameraActions?.recordingNow() == true
+        val target = cmd.substringAfter(':', "")
         val reply = when {
+            cmd.startsWith("SET_ON:") || cmd.startsWith("SET_OFF:") -> {
+                val t = voiceToggles[target] ?: return
+                val on = cmd.startsWith("SET_ON:")
+                when {
+                    // 關掉保護功能：聲音分不出是誰，設定「只接受家人」時要看得到家人才行（和暫停警報一樣）
+                    !on && t.safety && p7.gestureFamilyOnly && family.isEmpty() -> "關掉「${t.label}」要家人在鏡頭前說"
+                    t.get() == on -> "「${t.label}」本來就是${if (on) "開" else "關"}的"
+                    else -> { t.set(on); "已${if (on) "打開" else "關掉"}「${t.label}」" }
+                }.also { speaker.parrot(it) }
+            }
+            cmd.startsWith("FIND:") -> findByVoice(target).also { speaker.parrot(it) }
+            cmd.startsWith("LOCATION:") -> {
+                more.location = target
+                (if (robot.scene && sceneMonitor?.room != null) "好，位置設成$target（場景辨識認得出房間時會用認到的房間）"
+                else "好，現在位置是$target").also { speaker.parrot(it) }
+            }
             // 暫停警報很重要：和手勢一樣，設定「只接受家人」時要看得到家人才行（聲音分不出是誰）
             cmd == "PAUSE_ALERTS" && p7.gestureFamilyOnly && family.isEmpty() ->
                 "暫停警報要家人在鏡頭前說".also { speaker.parrot(it) }
@@ -535,6 +585,25 @@ class VisionEngine(private val context: Context) : Closeable {
             }
         }
         listener?.onGesture("🗣️ $reply")
+    }
+
+    /** 說「幫我找○○」：先說上次在哪裡看到，再開始找（看到時提醒） */
+    private fun findByVoice(name: String): String {
+        val custom = if (p7.customItems) CustomVocab.selected(context).map { CustomVocab.BASE + it } else emptyList()
+        val all = custom + ObjectMemory.FINDABLE
+        val key = name.trim().removePrefix("我的").removeSuffix("在哪裡").removeSuffix("在哪")
+        val cls = all.firstOrNull { Labels.name(it) == key }
+            ?: all.firstOrNull { Labels.name(it).contains(key) || key.contains(Labels.name(it)) }
+            ?: return "我還不會認「$key」，可以在名單的自訂物品裡加"
+        searchCls = cls
+        val label = Labels.name(cls)
+        val seen = memory.all().firstOrNull { it.cls == cls }
+        val last = seen?.let { s ->
+            val min = (System.currentTimeMillis() - s.time) / 60_000
+            val ago = if (min < 1) "剛剛" else if (min < 60) "${min}分鐘前" else if (min < 48 * 60) "${min / 60}小時前" else "${min / 1440}天前"
+            "，上次是${ago}${if (s.location.isNotEmpty()) "在${s.location}" else ""}看到的"
+        } ?: ""
+        return "好，開始找$label$last。看到時會告訴你"
     }
 
     private fun gestureAction(

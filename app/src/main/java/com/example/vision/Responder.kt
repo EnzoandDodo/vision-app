@@ -26,8 +26,10 @@ class Responder(
     private val sound: SoundSettings,
     private val location: () -> String,
     private val speak: (String) -> Unit,
-    /** 說話指令（和手勢一樣的動作，名稱見 COMMANDS） */
+    /** 說話指令（和手勢一樣的動作，名稱見 COMMANDS）；設定是「SET_ON:名稱」「SET_OFF:名稱」，找東西「FIND:東西」，位置「LOCATION:房間」 */
     private val act: (String) -> Unit,
+    /** 可以用說的打開／關掉的設定：名稱 → 中文說明 */
+    private val toggles: Map<String, String> = emptyMap(),
 ) {
     companion object {
         private const val TAG = "Responder"
@@ -58,7 +60,13 @@ class Responder(
             "BATTERY" to "念出電量",
             "CALL_FAMILY" to "通知家人過來（需要幫忙、叫家人）",
             "VOICE_TOGGLE" to "開／關語音播報",
+            "SET_ON" to "打開一個設定（target 填設定名稱）",
+            "SET_OFF" to "關掉一個設定（target 填設定名稱）",
+            "FIND" to "幫忙找東西（target 填東西的名稱，例如 鑰匙、手機、遙控器、眼鏡）",
+            "LOCATION" to "設定這台裝置現在的位置（target 填房間或地點，例如 客廳、廚房）",
         )
+        /** 要有 target 的指令 */
+        private val WITH_TARGET = setOf("SET_ON", "SET_OFF", "FIND", "LOCATION")
         private const val IDLE_RESET_MS = 5 * 60_000L
         private const val MAX_MESSAGES = 20
 
@@ -78,7 +86,7 @@ class Responder(
             要回的時候：
             - 用台灣正體中文、口語、像家人一樣自然；對方說英文或其他語言就用同樣的語言回。
             - 很短：通常一兩句、40 個字以內，因為是用念的（介紹功能時可以到 80 個字）。不要用條列、表情符號、網址、Markdown。
-- 有人問你是誰、會做什麼、有什麼功能、能控制什麼：用兩三句介紹自己。你會聊天、回答問題，也能用說的控制這台裝置：放大縮小、拍照、開始和停止錄影、切換鏡頭、說出看到什麼、最近看到的東西、時間、電量、通知家人、暫停警報、開關語音播報。這時 action 給 "NONE"。
+            - 有人問你是誰、會做什麼、有什麼功能、能控制什麼：用兩三句介紹自己。你會聊天、回答問題，也能用說的控制這台裝置：放大縮小、拍照、開始和停止錄影、切換鏡頭、說出看到什麼、幫忙找東西、時間、電量、通知家人、暫停警報，還能打開或關掉各種設定（警報、語音播報、手勢、省電、居家機器人偵測…）。這時 action 給 "NONE"。
             - 你只能說話：看不到畫面、不能上網、不能操作家電或手機。被要求做做不到的事，就簡短說明做不到。
             - 有人在跟你說話、但你不知道怎麼回（不知道答案、聽不懂意思、例如問今天的新聞或天氣）：不要編，reply 給 true、text 給空字串，裝置會把對方的話重複念一遍。
             - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
@@ -86,10 +94,16 @@ class Responder(
             你也能控制這台裝置。有人要你做下面這些事時（中文、英文都算，例如「zoom in」「拍張照」「開始錄影」「錄好了，停」），
             把 action 設成對應的指令名稱、reply 給 true、text 給空字串（裝置做完會自己念結果）；沒有要做事時 action 給 "NONE"。
             「你看到什麼」「前面有什麼」「畫面上有誰」「有沒有人」都用 DESCRIBE（裝置會把畫面上重要的東西念出來）。
-一次只做一個指令；不在清單裡的事就說做不到。指令：
+            一次只做一個指令；不在清單裡的事就說做不到。指令：
             %COMMANDS%
 
-            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE"}
+            用說的打開／關掉設定：action 給 SET_ON 或 SET_OFF，target 填下面的設定名稱（英文大寫那個）。
+            例如「打開省電模式」「不要再打招呼了」「關掉陌生人警報」「我要用手勢」。對方沒說清楚是哪個就問他。設定：
+            %TOGGLES%
+
+            「幫我找鑰匙」「我的眼鏡在哪」用 FIND；「這裡是廚房」「把手機放到臥室了」用 LOCATION。
+
+            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE", "target": "設定名稱、東西或位置（不用時給空字串）"}
         """.trimIndent().replace("%COMMANDS%", COMMANDS.entries.joinToString("\n") { "${it.key}：${it.value}" })
 
         /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
@@ -162,6 +176,7 @@ class Responder(
     /** 助理的名字（設定裡可改，預設「小鸚」） */
     private fun name() = sound.aiName.trim().ifEmpty { "小鸚" }
     private fun system() = SYSTEM.replace("「小鸚」", "「${name()}」")
+        .replace("%TOGGLES%", toggles.entries.joinToString("\n") { "${it.key}：${it.value}" })
 
     /** 清掉對話記錄（開關 AI 回覆、改名字時） */
     fun reset() = synchronized(lock) { history.clear(); pending.clear() }
@@ -231,10 +246,27 @@ class Responder(
         }
         val say = answer.optString("text").trim()
         val cmd = answer.optString("action").trim().uppercase()
-        if (cmd in COMMANDS) {
-            status = "$name 指令：${COMMANDS[cmd]}"
+        val target = answer.optString("target").trim()
+        val ok = when (cmd) {
+            "SET_ON", "SET_OFF" -> target.uppercase() in toggles
+            "FIND", "LOCATION" -> target.isNotEmpty()
+            else -> cmd in COMMANDS
+        }
+        if (ok) {
+            val full = if (cmd in WITH_TARGET) "$cmd:" + (if (cmd.startsWith("SET_")) target.uppercase() else target.take(20)) else cmd
+            val what = when (cmd) {
+                "SET_ON" -> "打開「${toggles[target.uppercase()]}」"
+                "SET_OFF" -> "關掉「${toggles[target.uppercase()]}」"
+                "FIND" -> "找$target"
+                "LOCATION" -> "位置設成$target"
+                else -> COMMANDS[cmd]
+            }
+            status = "$name 指令：$what"
             if (say.isNotEmpty()) speak(say)
-            act(cmd)
+            act(full)
+        } else if (cmd in WITH_TARGET && answer.optBoolean("reply")) {
+            status = "$name 指令看不懂：$cmd $target"
+            speak(say.ifEmpty { "這個沒辦法用說的設定" })
         } else if (answer.optBoolean("reply") && say.isNotEmpty()) {
             status = "$name 回覆：$say"
             speak(say)
@@ -286,7 +318,8 @@ class Responder(
             .put("responseMimeType", "application/json")
             .put("responseSchema", JSONObject("""
                 {"type":"OBJECT","properties":{"reply":{"type":"BOOLEAN"},"text":{"type":"STRING"},
-                 "action":{"type":"STRING","enum":${JSONArray(listOf("NONE") + COMMANDS.keys)}}},
+                 "action":{"type":"STRING","enum":${JSONArray(listOf("NONE") + COMMANDS.keys)}},
+                 "target":{"type":"STRING"}},
                  "required":["reply","text","action"]}
             """.trimIndent())))
 
