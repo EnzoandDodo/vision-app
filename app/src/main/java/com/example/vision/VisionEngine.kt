@@ -606,19 +606,31 @@ class VisionEngine(private val context: Context) : Closeable {
 
     /** 「我看到：爸爸、咪咪、剪刀」 */
     private fun describeScene(faces: List<FaceLabel>, objects: List<TrackedObject>, petNames: Map<Int, String>): String {
+        // 重要的先念：危險物品 → 人（家人名字、陌生人、其他人）→ 寵物 → 其他東西（大的先，最多 5 種）；再說在哪個房間
+        val danger = objects.filter { it.cls == Labels.KNIFE || it.cls == Labels.SCISSORS }.map { Labels.name(it.cls) }.distinct()
         val parts = ArrayList<String>()
-        parts += faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }.distinct()
+        val family = faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }.distinct()
+        parts += family
         val strangers = faces.count { it.state == FaceLabel.State.STRANGER }
         if (strangers > 0) parts += "${strangers}位陌生人"
+        val others = objects.count { it.cls == Labels.PERSON } - family.size - strangers
+        if (others > 0) parts += if (parts.isEmpty()) "${others}個人" else "還有${others}個人"
         parts += petNames.values.distinct()
         val counts = LinkedHashMap<String, Int>()
-        for (o in objects) {
-            if (o.cls == Labels.PERSON || o.id in petNames) continue
+        for (o in objects.sortedByDescending { (it.right - it.left) * (it.bottom - it.top) }) {
+            if (o.cls == Labels.PERSON || o.id in petNames || o.cls == Labels.KNIFE || o.cls == Labels.SCISSORS) continue
             val n = Labels.name(o.cls)
             counts[n] = (counts[n] ?: 0) + 1
         }
-        counts.forEach { (n, c) -> parts += if (c > 1) "${c}個$n" else n }
-        return if (parts.isEmpty()) "畫面上沒有看到東西" else "我看到：" + parts.joinToString("、")
+        counts.entries.take(5).forEach { (n, c) -> parts += if (c > 1) "${c}個$n" else n }
+        if (counts.size > 5) parts[parts.size - 1] = parts.last() + "等"
+        val room = location().takeIf { it.isNotEmpty() }?.let { "在$it，" } ?: ""
+        val warn = if (danger.isNotEmpty()) "注意，畫面上有${danger.joinToString("和")}。" else ""
+        return warn + when {
+            parts.isNotEmpty() -> room + "我看到：" + parts.joinToString("、")
+            warn.isEmpty() -> room + "畫面上沒有看到東西"
+            else -> ""
+        }
     }
 
     /** RGBA 畫面轉 Bitmap，重複使用同一個 Bitmap。 */

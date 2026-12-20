@@ -1,7 +1,7 @@
 // 每一幀的辨識流程：物體 → 自訂物品 → 追蹤 → 人臉 → 寵物 → 手勢 → 找東西 → 警報 → 語音
 // （和 Android 版 VisionEngine.kt 相同的順序與規則）
 import { settings, caps, clapOn } from "./settings.js";
-import { PERSON, CAT, DOG, Vocab, labelName } from "./labels.js";
+import { PERSON, CAT, DOG, KNIFE, SCISSORS, Vocab, labelName } from "./labels.js";
 import { ObjectTracker } from "./tracker.js";
 import { Detector, CustomDetector, benchmark, preprocess } from "./detector.js";
 import { FacePipeline, MATCH_THRESHOLD } from "./face.js";
@@ -617,18 +617,29 @@ export class Engine {
   }
 
   describe(faces, objects, petNames) {
-    const parts = [...new Set(faces.filter((f) => f.state === "KNOWN").map((f) => f.name))];
+    // 重要的先念：危險物品 → 人（家人名字、陌生人、其他人）→ 寵物 → 其他東西（大的先，最多 5 種）；再說在哪個房間
+    const isDanger = (c) => c === KNIFE || c === SCISSORS;
+    const danger = [...new Set(objects.filter((o) => isDanger(o.cls)).map((o) => labelName(o.cls)))];
+    const family = [...new Set(faces.filter((f) => f.state === "KNOWN").map((f) => f.name))];
+    const parts = [...family];
     const strangers = faces.filter((f) => f.state === "STRANGER").length;
     if (strangers) parts.push(`${strangers}位陌生人`);
+    const others = objects.filter((o) => o.cls === PERSON).length - family.length - strangers;
+    if (others > 0) parts.push(parts.length ? `還有${others}個人` : `${others}個人`);
     parts.push(...new Set([...petNames.values()].map((s) => s.replace(/ \d+%$/, ""))));
     const counts = new Map();
-    for (const o of objects) {
-      if (o.cls === PERSON || petNames.has(o.id)) continue;
+    const area = (o) => (o.right - o.left) * (o.bottom - o.top);
+    for (const o of [...objects].sort((a, b) => area(b) - area(a))) {
+      if (o.cls === PERSON || petNames.has(o.id) || isDanger(o.cls)) continue;
       const n = labelName(o.cls);
       counts.set(n, (counts.get(n) || 0) + 1);
     }
-    for (const [n, c] of counts) parts.push(c > 1 ? `${c}個${n}` : n);
-    return parts.length ? "我看到：" + parts.join("、") : "畫面上沒有看到東西";
+    for (const [n, c] of [...counts].slice(0, 5)) parts.push(c > 1 ? `${c}個${n}` : n);
+    if (counts.size > 5) parts[parts.length - 1] += "等";
+    const loc = this.location();
+    const room = loc ? `在${loc}，` : "";
+    const warn = danger.length ? `注意，畫面上有${danger.join("和")}。` : "";
+    return warn + (parts.length ? room + "我看到：" + parts.join("、") : warn ? "" : room + "畫面上沒有看到東西");
   }
 }
 
