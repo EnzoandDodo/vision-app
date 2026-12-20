@@ -889,6 +889,13 @@ class MainActivity : AppCompatActivity() {
         engine?.responder?.let { r ->
             ui.note("☁ 目前雲端 AI：${r.current()}\n狀態：${r.status ?: "還沒用過"}" +
                 (r.lastMs.takeIf { it > 0 }?.let { "（${it} ms）" } ?: ""))
+            ui.field("助理的名字（叫它的名字就是在跟它說話）", sound.aiName, "小鸚", afterChangeText {
+                if (it.trim() != sound.aiName) { sound.aiName = it; r.reset() }
+            })
+            ui.buttons(ui.button("切換到下一個雲端 AI") {
+                toast("測試下一個雲端 AI…")
+                r.switchNext { msg -> runOnUiThread { toast(msg, long = true) } }
+            })
         }
         ui.note("使用內建的免費雲端 AI（Google Gemini、Groq），不用設定：記住上一次成功的，失敗就自動換另一個，都失敗就重複聽到的話。" +
             "大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；" +

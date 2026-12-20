@@ -928,8 +928,22 @@ function aiReplyRows() {
       if (v && !settings.parrot) toast("也要打開上面的「鸚鵡模式」");
     }),
     // 開關正下方：目前的雲端 AI、模型和最後一次的狀態
-    h("p", { class: "note" }, `☁ 目前雲端 AI：${r.current()}`, h("br"),
+    h("p", { class: "note", id: "aiNow" }, `☁ 目前雲端 AI：${r.current()}`, h("br"),
       `狀態：${r.status || "還沒用過"}${r.lastMs ? `（${Math.round(r.lastMs)} ms）` : ""}`),
+    h("div", { class: "row" }, h("div", { class: "label" }, "助理的名字", h("span", { class: "sub" }, "叫它的名字就是在跟它說話")),
+      h("input", { type: "text", value: settings.aiName || "小鸚", placeholder: "小鸚", style: "width:auto;max-width:40%",
+        onchange: (e) => { const v = e.target.value.trim(); if (v !== settings.aiName) { settings.aiName = v; r.reset(); } } })),
+    h("div", { class: "buttons" }, h("button", {
+      class: "btn", onclick: async (e) => {
+        e.target.disabled = true;
+        toast("測試下一個雲端 AI…");
+        const msg = await r.switchNext();
+        e.target.disabled = false;
+        toast(msg, 4000);
+        const el = document.getElementById("aiNow");
+        if (el) el.replaceChildren(`☁ 目前雲端 AI：${r.current()}`, h("br"), `狀態：${r.status}${r.lastMs ? `（${Math.round(r.lastMs)} ms）` : ""}`);
+      },
+    }, "切換到下一個雲端 AI")),
     h("p", { class: "note" }, "使用內建的免費雲端 AI（Google Gemini、Groq），不用設定：記住上一次成功的，失敗就自動換另一個，都失敗就重複聽到的話。大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面、人臉或家人名字。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。"),
   );
 }

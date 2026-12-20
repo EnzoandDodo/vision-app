@@ -193,6 +193,11 @@ class SoundSettings(context: Context) {
         if (old.isNotEmpty()) prefs.edit().apply { old.forEach { remove(it) } }.apply()
     }
 
+    /** AI 助理的名字（叫它的名字就是在跟它說話） */
+    var aiName: String
+        get() = prefs.getString("sound_ai_name", "小鸚") ?: "小鸚"
+        set(v) = prefs.edit().putString("sound_ai_name", v.trim()).apply()
+
     /** 上一次成功回覆的雲端 AI（Responder.GEMINI／GROQ），下次先用它 */
     var aiLast: String
         get() = prefs.getString("sound_ai_last", Responder.GEMINI) ?: Responder.GEMINI

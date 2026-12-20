@@ -17,6 +17,7 @@ const DEFAULTS = {
   clapEnabled: null, clapCustom: [], clapAlerts: [],
   parrot: false,          // 鸚鵡模式：念出字幕說完的句子
   parrotAi: false,        // 鸚鵡改成 AI 回覆（免費 AI；文字會送到 Google 或 Groq）
+  aiName: "小鸚",         // AI 助理的名字
   aiLast: "gemini",       // 上一次成功回覆的雲端 AI（gemini／groq），下次先用它
   voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
   voicePitch: 1,

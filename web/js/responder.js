@@ -35,6 +35,7 @@ const IDLE_RESET_MS = 5 * 60000;
 const MAX_MESSAGES = 20;
 
 const SYSTEM = `你是放在家裡的一支手機（或居家機器人）上的語音助理，名字叫「小鸚」。
+有人叫你的名字（語音辨識可能寫成同音或相近的字）就是在跟你說話。
 麥克風聽到的說話，已經在裝置上轉成文字交給你；你的回覆會用台灣中文的語音念出來。
 
 每次你會收到：時間、位置（可能沒有），和剛剛聽到的一句或幾句話。
@@ -59,6 +60,10 @@ ${Object.entries(COMMANDS).map(([k, v]) => `${k}：${v}`).join("\n")}
 
 只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE"}
 `;
+
+/** 助理的名字（設定裡可改，預設「小鸚」） */
+export const aiName = () => (settings.aiName || "").trim() || "小鸚";
+const system = () => SYSTEM.replace("「小鸚」", `「${aiName()}」`);
 
 /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
 function parseAnswer(out) {
@@ -100,6 +105,28 @@ export class Responder {
   /** 清掉對話記錄（開關 AI 回覆時） */
   reset() { this.history = []; this.pending = []; }
 
+  /** 強制切到下一個雲端 AI：從目前這個的下一個開始用一句測試問看看，第一個成功的就記住、之後先用它；都不成功就維持原本的 */
+  async switchNext() {
+    const cur = PROVIDERS.includes(settings.aiLast) ? settings.aiLast : PROVIDERS[0];
+    const i = PROVIDERS.indexOf(cur);
+    const order = [...PROVIDERS.slice(i + 1), ...PROVIDERS.slice(0, i + 1)];   // 下一個開始，目前這個放最後
+    const errors = [];
+    const test = [{ user: true, text: `時間：測試\n聽到：\n「${aiName()}，你好」\n` }];
+    for (const p of order) {
+      const t0 = performance.now();
+      try {
+        await this.tryProvider(p, test);
+        this.lastMs = performance.now() - t0;
+        settings.aiLast = p;
+        this.reset();
+        this.status = p === cur ? `沒有其他能用的 AI，繼續用 ${NAMES[p]}（${errors.join("；")}）` : `已切換到 ${NAMES[p]}`;
+        return this.status;
+      } catch (e) { errors.push(`${NAMES[p]} ${e.message || e}`); }
+    }
+    this.status = "都連不上，維持原本的：" + errors.join("；");
+    return this.status;
+  }
+
   async loop() {
     try {
       while (this.pending.length) {
@@ -126,14 +153,14 @@ export class Responder {
         body: JSON.stringify({
           model, max_tokens: 2048, response_format: { type: "json_object" },
           ...(model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {}),
-          messages: [{ role: "system", content: SYSTEM }, ...convo.map((m) => ({ role: m.user ? "user" : "assistant", content: m.text }))],
+          messages: [{ role: "system", content: system() }, ...convo.map((m) => ({ role: m.user ? "user" : "assistant", content: m.text }))],
         }),
       })
       : await fetch(`${BUILTIN}/gemini/${encodeURIComponent(model)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM }] },
+          systemInstruction: { parts: [{ text: system() }] },
           contents: convo.map((m) => ({ role: m.user ? "user" : "model", parts: [{ text: m.text }] })),
           generationConfig: {
             maxOutputTokens: 2048, responseMimeType: "application/json",

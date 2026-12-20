@@ -64,6 +64,7 @@ class Responder(
 
         val SYSTEM = """
             你是放在家裡的一支手機（或居家機器人）上的語音助理，名字叫「小鸚」。
+            有人叫你的名字（語音辨識可能寫成同音或相近的字）就是在跟你說話。
             麥克風聽到的說話，已經在裝置上轉成文字交給你；你的回覆會用台灣中文的語音念出來。
 
             每次你會收到：時間、位置（可能沒有），和剛剛聽到的一句或幾句話。
@@ -128,7 +129,39 @@ class Responder(
         return if (p == GROQ) "Groq（$GROQ_MODEL）" else "Gemini（$GEMINI_MODEL）"
     }
 
-    /** 清掉對話記錄（開關 AI 回覆時） */
+    /**
+     * 強制切到下一個雲端 AI：從目前這個的下一個開始，用一句測試問看看，第一個成功的就記住、之後先用它。
+     * 都不成功就維持原本的。@param done 結果文字（在背景執行緒呼叫）
+     */
+    fun switchNext(done: (String) -> Unit) = net.execute {
+        val cur = sound.aiLast.takeIf { it in PROVIDERS } ?: PROVIDERS[0]
+        val i = PROVIDERS.indexOf(cur)
+        val order = PROVIDERS.drop(i + 1) + PROVIDERS.take(i + 1)   // 下一個開始，目前這個放最後
+        val errors = ArrayList<String>()
+        val test = listOf(Msg(true, "時間：測試\n聽到：\n「${name()}，你好」\n"))
+        for (p in order) {
+            val name = if (p == GROQ) "Groq" else "Gemini"
+            val t0 = SystemClock.elapsedRealtime()
+            val r = try { tryProvider(p, test) } catch (e: Exception) { Result.failure(e) }
+            if (r.isSuccess) {
+                lastMs = SystemClock.elapsedRealtime() - t0
+                sound.aiLast = p
+                reset()
+                status = if (p == cur) "沒有其他能用的 AI，繼續用 $name（${errors.joinToString("；")}）" else "已切換到 $name"
+                done(status!!)
+                return@execute
+            }
+            errors += "$name ${r.exceptionOrNull()?.message ?: "失敗"}"
+        }
+        status = "都連不上，維持原本的：" + errors.joinToString("；")
+        done(status!!)
+    }
+
+    /** 助理的名字（設定裡可改，預設「小鸚」） */
+    private fun name() = sound.aiName.trim().ifEmpty { "小鸚" }
+    private fun system() = SYSTEM.replace("「小鸚」", "「${name()}」")
+
+    /** 清掉對話記錄（開關 AI 回覆、改名字時） */
     fun reset() = synchronized(lock) { history.clear(); pending.clear() }
 
     private fun loop() {
@@ -239,7 +272,7 @@ class Responder(
     }
 
     private fun geminiBody(convo: List<Msg>) = JSONObject()
-        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))
+        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system()))))
         .put("contents", JSONArray().apply {
             convo.forEach { m ->
                 put(JSONObject().put("role", if (m.user) "user" else "model")
@@ -260,7 +293,7 @@ class Responder(
         .put("max_tokens", 2048)
         .put("response_format", JSONObject().put("type", "json_object"))
         .put("messages", JSONArray().apply {
-            put(JSONObject().put("role", "system").put("content", SYSTEM))
+            put(JSONObject().put("role", "system").put("content", system()))
             convo.forEach { m -> put(JSONObject().put("role", if (m.user) "user" else "assistant").put("content", m.text)) }
         })
         .apply { if (model.startsWith("openai/gpt-oss")) put("reasoning_effort", "low") }
