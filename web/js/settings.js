@@ -16,7 +16,7 @@ const DEFAULTS = {
   soundEnabled: false, soundShow: true, soundPetVoice: true, soundAlertKeys: null,
   clapEnabled: null, clapCustom: [], clapAlerts: [],
   parrot: false,          // 鸚鵡模式：念出字幕說完的句子
-  parrotAi: false,        // 鸚鵡改成 AI 回覆（免費 AI；文字會送到 Google 或 Groq）
+  parrotAi: true,         // 鸚鵡改成 AI 回覆（免費 AI；文字會送到 Google 或 Groq）；預設打開
   aiName: "小鸚",         // AI 助理的名字
   aiLast: "gemini",       // 上一次成功回覆的雲端 AI（gemini／groq），下次先用它
   voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
@@ -42,6 +42,8 @@ function load() {
       for (const k of ["aiKey", "aiKeys", "aiModels", "aiProvider"]) delete cache[k];
       save();
     }
+    // 網頁版會把整份設定（含預設值）存起來：AI 回覆改成預設打開時，舊的「關」也改成開一次；之後照使用者的
+    if (!cache.aiOnV1) { cache.parrotAi = true; cache.aiOnV1 = true; save(); }
     if (!cache.statsOffV1) { cache.showStats = false; cache.statsOffV1 = true; save(); }
     if (!cache.pushTopic) {
       const chars = "abcdefghijkmnpqrstuvwxyz23456789";

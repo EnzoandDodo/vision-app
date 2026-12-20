@@ -187,9 +187,9 @@ class SoundSettings(context: Context) {
         get() = prefs.getBoolean("sound_parrot", false)
         set(v) = prefs.edit().putBoolean("sound_parrot", v).apply()
 
-    /** 鸚鵡模式改成「AI 回覆」：聽到的文字送給免費的 AI 判斷要不要回、回什麼（預設關；文字會送到 Google 或 Groq） */
+    /** 鸚鵡模式改成「AI 回覆」：聽到的文字送給免費的 AI 判斷要不要回、回什麼（預設開；文字會送到 Google 或 Groq） */
     var parrotAi: Boolean
-        get() = prefs.getBoolean("sound_parrot_ai", false)
+        get() = prefs.getBoolean("sound_parrot_ai", true)
         set(v) = prefs.edit().putBoolean("sound_parrot_ai", v).apply()
 
     init {
