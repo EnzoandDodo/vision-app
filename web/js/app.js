@@ -9,6 +9,7 @@ import { GESTURE_LABELS, ACTIONS, GestureMap } from "./gesture.js";
 import { petSpecies, petName } from "./pet.js";
 import { progress } from "./runtime.js";
 import { idb } from "./storage.js";
+import { personMemory } from "./memory.js";
 import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
 import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
 import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./update.js";
@@ -610,10 +611,27 @@ function checkpointActions(n) {
   ]);
 }
 
+/** 助理的記憶：每個家人各自一份，只存在這個瀏覽器 */
+function memorySheet() {
+  const people = personMemory.people();
+  const items = [];
+  for (const p of people) {
+    personMemory.get(p).forEach((x, i) => items.push({
+      label: `${p}：${x.text}`, sub: new Date(x.time).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) + "　點一下刪除",
+      onClick: () => confirmSheet(`刪除記憶「${x.text}」？`, "刪除後無法復原。", "刪除", () => { personMemory.remove(p, i); toast("已刪除"); memorySheet(); }),
+    }));
+  }
+  if (!items.length) items.push({ label: "（還沒有記住任何事）" });
+  listSheet("🧠 助理的記憶", items, [
+    ...people.map((p) => ({ label: `忘掉${p}的全部`, kind: "danger", onClick: () => confirmSheet(`刪除${p}的全部記憶？`, "刪除後無法復原。", "刪除", () => { personMemory.clear(p); toast("已刪除"); memorySheet(); }) })),
+    { label: "關閉" },
+  ], h("p", { class: "note" }, "家人站在鏡頭前、認出是誰時，跟助理說「記住我喜歡喝無糖咖啡」「記起來我每天八點吃藥」它就會記住；之後問「我喜歡喝什麼」會照記憶回答。說「忘掉咖啡的事」「忘掉全部」可以刪。記憶只存在這個瀏覽器；只有那個人在鏡頭前時才把他的記憶送給雲端 AI。「回到預設值」不會刪記憶。"));
+}
+
 function faceList() {
   const names = engine.faceDb.names();
   listSheet(`人臉名單（${names.length} 人）`, names.length ? names.map((n) => ({
-    label: n, onClick: () => confirmSheet(`刪除「${n}」的臉部特徵？`, "刪除後無法復原。", "刪除", async () => { await engine.faceDb.remove(n); toast("已刪除"); }),
+    label: n, onClick: () => confirmSheet(`刪除「${n}」的臉部特徵和助理對他的記憶？`, "刪除後無法復原。", "刪除", async () => { await engine.faceDb.remove(n); personMemory.clear(n); toast("已刪除"); }),
   })) : [{ label: "（尚未登記任何人）" }], [
     { label: "全部刪除", kind: "danger", onClick: () => confirmSheet("刪除所有人的臉部特徵？", "刪除後無法復原。", "刪除", async () => { await engine.faceDb.clear(); toast("已刪除"); }) },
     { label: "新增", kind: "primary", onClick: enrollFace },
@@ -992,8 +1010,8 @@ function aiReplyRows() {
         const el = document.getElementById("aiNow");
         if (el) el.replaceChildren(`☁ 目前雲端 AI：${r.current()}`, h("br"), `狀態：${r.status}${r.lastMs ? `（${Math.round(r.lastMs)} ms）` : ""}`);
       },
-    }, "切換到下一個雲端 AI")),
-    h("p", { class: "note" }, "使用內建的免費雲端 AI（Groq 優先，Google Gemini 備用），不用設定：Groq 失敗就自動換 Gemini，都失敗就重複聽到的話。大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面、人臉或家人名字。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。"),
+    }, "切換到下一個雲端 AI"), h("button", { class: "btn", onclick: memorySheet }, `🧠 助理的記憶（${personMemory.count()}）`)),
+    h("p", { class: "note" }, "使用內建的免費雲端 AI（Groq 優先，Google Gemini 備用），不用設定：Groq 失敗就自動換 Gemini，都失敗就重複聽到的話。大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面或人臉；鏡頭前認出的家人，會送他的名字和助理對他的記憶（別人的不送）。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。"),
   );
 }
 

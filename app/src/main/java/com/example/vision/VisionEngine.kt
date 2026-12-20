@@ -146,8 +146,16 @@ class VisionEngine(private val context: Context) : Closeable {
     )
 
     /** 鸚鵡模式「AI 回覆」 */
+    /** 助理對每個家人的記憶（只存在手機） */
+    val personMemory = PersonMemory(context)
+    /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
+    private val familySeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun familyOnCamera(): List<String> {
+        val now = SystemClock.elapsedRealtime()
+        return familySeen.filter { now - it.value < 10_000 }.keys.sorted()
+    }
     val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) }, { a -> voiceAction = a },
-        voiceToggles.mapValues { it.value.label })
+        voiceToggles.mapValues { it.value.label }, personMemory, { familyOnCamera() })
     /** 說話指令（AI 回覆給的），下一幀在分析執行緒做（和手勢一樣） */
     @Volatile private var voiceAction: String? = null
     val places = HomePlaces(context)
@@ -281,6 +289,10 @@ class VisionEngine(private val context: Context) : Closeable {
 
             visiblePets = allObjects.mapNotNull { o -> petNames[o.id]?.let { o.cls to it } }
             alerts.check(objects, faces.faces, bitmap, rotation)
+            run {
+                val t = SystemClock.elapsedRealtime()
+                for (f in faces.faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = t }
+            }
             speaker.greet(faces.faces, petNames.values)
 
             val now = SystemClock.elapsedRealtime()

@@ -30,6 +30,10 @@ class Responder(
     private val act: (String) -> Unit,
     /** 可以用說的打開／關掉的設定：名稱 → 中文說明 */
     private val toggles: Map<String, String> = emptyMap(),
+    /** 每個家人的記憶（只存在手機） */
+    private val memory: PersonMemory? = null,
+    /** 現在鏡頭前（最近幾秒）認出的登記家人 */
+    private val people: () -> List<String> = { emptyList() },
 ) {
     companion object {
         private const val TAG = "Responder"
@@ -65,9 +69,11 @@ class Responder(
             "FIND" to "幫忙找東西（target 填東西的名稱，例如 鑰匙、手機、遙控器、眼鏡）",
             "LOCATION" to "設定這台裝置現在的位置（target 填房間或地點，例如 客廳、廚房）",
             "RENAME" to "幫你（助理）改名字（target 填新名字）",
+            "REMEMBER" to "記住鏡頭前這個家人的一件事（target 填要記的內容，person 填是誰）",
+            "FORGET" to "忘掉這個家人的記憶（target 填要忘的內容，全部就填「全部」；person 填是誰）",
         )
         /** 要有 target 的指令 */
-        private val WITH_TARGET = setOf("SET_ON", "SET_OFF", "FIND", "LOCATION", "RENAME")
+        private val WITH_TARGET = setOf("SET_ON", "SET_OFF", "FIND", "LOCATION", "RENAME", "REMEMBER", "FORGET")
         private const val IDLE_RESET_MS = 5 * 60_000L
         private const val MAX_MESSAGES = 20
 
@@ -103,9 +109,14 @@ class Responder(
             %TOGGLES%
 
             「幫我找鑰匙」「我的眼鏡在哪」用 FIND；「這裡是廚房」「把手機放到臥室了」用 LOCATION。
+            記憶：訊息裡可能有「鏡頭前的家人」和他們的記憶（之前請你記住的事），回答時要用上，例如問「我喜歡喝什麼」就照記憶回答。
+            - 有人要你記住關於他自己的事（「記住我喜歡喝無糖咖啡」「我每天八點吃藥，記起來」）→ action 給 REMEMBER，target 填要記的內容
+              （短句、用第三人稱，例如「喜歡喝無糖咖啡」「每天八點吃藥」），person 填他是誰（鏡頭前的家人之一；看不出來給空字串）。
+            - 要你忘掉 → FORGET，target 填要忘的內容（全部就填「全部」），person 同上。
+            - 問你記得他什麼：照他的記憶回答；沒有記憶就說還沒有。
             有人要幫你改名字（「你改名叫小美」「以後叫你阿福」「我要叫你 Siri」）用 RENAME，target 填新名字（只填名字本身）；你可以改名，不要說做不到。
 
-            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE", "target": "設定名稱、東西或位置（不用時給空字串）"}
+            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE", "target": "設定名稱、東西、位置、名字或要記的事（不用時給空字串）", "person": "REMEMBER／FORGET 是誰（不用時給空字串）"}
         """.trimIndent().replace("%COMMANDS%", COMMANDS.entries.joinToString("\n") { "${it.key}：${it.value}" })
 
         /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
@@ -128,6 +139,8 @@ class Responder(
     /** 給設定畫面顯示 */
     @Volatile var status: String? = null; private set
     @Volatile var lastMs = 0L; private set
+    /** 這次問 AI 時鏡頭前的家人（記住／忘掉用） */
+    @Volatile private var lastPresent: List<String> = emptyList()
 
     /** 字幕說完一句（字幕執行緒呼叫） */
     fun heard(text: String) {
@@ -201,9 +214,19 @@ class Responder(
     private fun ask(heard: List<String>) {
         val time = SimpleDateFormat("M 月 d 日 EEEE HH:mm", Locale.TAIWAN).format(Date())
         val loc = location().trim()
+        val present = people()
+        lastPresent = present
         val user = buildString {
             append("時間：").append(time).append('\n')
             if (loc.isNotEmpty()) append("位置：").append(loc).append('\n')
+            // 只附上鏡頭前家人的記憶（別人的不送）
+            if (present.isNotEmpty()) {
+                append("鏡頭前的家人：").append(present.joinToString("、")).append('\n')
+                for (p in present) {
+                    val items = memory?.get(p).orEmpty()
+                    if (items.isNotEmpty()) append(p).append("的記憶：").append(items.joinToString("；") { it.text }).append('\n')
+                }
+            }
             append("聽到：\n")
             heard.forEach { append("「").append(it).append("」\n") }
         }
@@ -249,6 +272,28 @@ class Responder(
         val say = answer.optString("text").trim()
         val cmd = answer.optString("action").trim().uppercase()
         val target = answer.optString("target").trim()
+        // 記住／忘掉：存在手機（PersonMemory），只認鏡頭前的家人（聲音分不出是誰）
+        if (cmd == "REMEMBER" || cmd == "FORGET") {
+            val asked = answer.optString("person").trim()
+            val who = lastPresent.firstOrNull { it == asked } ?: lastPresent.singleOrNull()
+            val m = memory
+            when {
+                m == null -> speak("這台裝置不能記東西")
+                lastPresent.isEmpty() -> speak("要在鏡頭前看到你，我才知道你是誰，請站到鏡頭前再說一次")
+                who == null -> speak("鏡頭前有好幾個人，請說是誰，例如「記住爸爸喜歡喝咖啡」")
+                cmd == "REMEMBER" -> {
+                    val t = m.add(who, target)
+                    status = "$name 指令：記住$who：$t"
+                    speak(if (t == null) "要記住什麼呢？" else "好，我記住了，${who}${t}")
+                }
+                else -> {
+                    val n = m.forget(who, target)
+                    status = "$name 指令：忘掉$who 的記憶 $n 條"
+                    speak(if (n > 0) "好，忘掉了" else "我沒有記得這件事")
+                }
+            }
+            return
+        }
         // 改名字：直接在這裡改（和設定裡改名字一樣），下一句起就用新名字
         if (cmd == "RENAME") {
             val n = target.trim(' ', '「', '」', '"', '。', '，', '！').take(12)
@@ -332,7 +377,7 @@ class Responder(
             .put("responseSchema", JSONObject("""
                 {"type":"OBJECT","properties":{"reply":{"type":"BOOLEAN"},"text":{"type":"STRING"},
                  "action":{"type":"STRING","enum":${JSONArray(listOf("NONE") + COMMANDS.keys)}},
-                 "target":{"type":"STRING"}},
+                 "target":{"type":"STRING"},"person":{"type":"STRING"}},
                  "required":["reply","text","action"]}
             """.trimIndent())))
 

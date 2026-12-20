@@ -33,9 +33,11 @@ export const COMMANDS = {
   FIND: "幫忙找東西（target 填東西的名稱，例如 鑰匙、手機、遙控器、眼鏡）",
   LOCATION: "設定這台裝置現在的位置（target 填房間或地點，例如 客廳、廚房）",
   RENAME: "幫你（助理）改名字（target 填新名字）",
+  REMEMBER: "記住鏡頭前這個家人的一件事（target 填要記的內容，person 填是誰）",
+  FORGET: "忘掉這個家人的記憶（target 填要忘的內容，全部就填「全部」；person 填是誰）",
 };
 /** 要有 target 的指令 */
-const WITH_TARGET = new Set(["SET_ON", "SET_OFF", "FIND", "LOCATION", "RENAME"]);
+const WITH_TARGET = new Set(["SET_ON", "SET_OFF", "FIND", "LOCATION", "RENAME", "REMEMBER", "FORGET"]);
 /** 內建金鑰：經這個網站的伺服器轉接（金鑰只在 Cloudflare，不在網頁裡） */
 const BUILTIN = "/api/ai";
 const IDLE_RESET_MS = 5 * 60000;
@@ -72,9 +74,14 @@ ${Object.entries(COMMANDS).map(([k, v]) => `${k}：${v}`).join("\n")}
 %TOGGLES%
 
 「幫我找鑰匙」「我的眼鏡在哪」用 FIND；「這裡是廚房」「把手機放到臥室了」用 LOCATION。
+記憶：訊息裡可能有「鏡頭前的家人」和他們的記憶（之前請你記住的事），回答時要用上，例如問「我喜歡喝什麼」就照記憶回答。
+- 有人要你記住關於他自己的事（「記住我喜歡喝無糖咖啡」「我每天八點吃藥，記起來」）→ action 給 REMEMBER，target 填要記的內容
+  （短句、用第三人稱，例如「喜歡喝無糖咖啡」「每天八點吃藥」），person 填他是誰（鏡頭前的家人之一；看不出來給空字串）。
+- 要你忘掉 → FORGET，target 填要忘的內容（全部就填「全部」），person 同上。
+- 問你記得他什麼：照他的記憶回答；沒有記憶就說還沒有。
 有人要幫你改名字（「你改名叫小美」「以後叫你阿福」「我要叫你 Siri」）用 RENAME，target 填新名字（只填名字本身）；你可以改名，不要說做不到。
 
-只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE", "target": "設定名稱、東西或位置（不用時給空字串）"}
+只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE", "target": "設定名稱、東西、位置、名字或要記的事（不用時給空字串）", "person": "REMEMBER／FORGET 是誰（不用時給空字串）"}
 `;
 
 /** 助理的名字（設定裡可改，預設「小鸚」） */
@@ -91,7 +98,11 @@ function parseAnswer(out) {
 
 export class Responder {
   /** location：目前位置；speak：念出來；act：說話指令（COMMANDS 的名稱） */
-  constructor(location, speak, act, toggles = {}) {
+  /** memory：每個家人的記憶（memory.js）；people：現在鏡頭前認出的登記家人 */
+  constructor(location, speak, act, toggles = {}, memory = null, people = () => []) {
+    this.memory = memory;
+    this.people = people;
+    this.lastPresent = [];
     /** 可以用說的打開／關掉的設定：名稱 → 中文說明 */
     this.toggles = toggles;
     this.location = location;
@@ -185,7 +196,7 @@ export class Responder {
             maxOutputTokens: 2048, responseMimeType: "application/json",
             responseSchema: {
               type: "OBJECT",
-              properties: { reply: { type: "BOOLEAN" }, text: { type: "STRING" }, action: { type: "STRING", enum: ["NONE", ...Object.keys(COMMANDS)] }, target: { type: "STRING" } },
+              properties: { reply: { type: "BOOLEAN" }, text: { type: "STRING" }, action: { type: "STRING", enum: ["NONE", ...Object.keys(COMMANDS)] }, target: { type: "STRING" }, person: { type: "STRING" } },
               required: ["reply", "text", "action"],
             },
           },
@@ -209,7 +220,18 @@ export class Responder {
     if (this.history.length && !this.history[0].user) this.history.shift();   // 要從使用者那句開始
     const time = new Date().toLocaleString("zh-TW", { month: "numeric", day: "numeric", weekday: "long", hour: "2-digit", minute: "2-digit", hour12: false });
     const loc = (this.location() || "").trim();
-    const user = `時間：${time}\n${loc ? `位置：${loc}\n` : ""}聽到：\n${heard.map((t) => `「${t}」`).join("\n")}\n`;
+    // 只附上鏡頭前家人的記憶（別人的不送）
+    const present = this.people() || [];
+    this.lastPresent = present;
+    let mem = "";
+    if (present.length) {
+      mem = `鏡頭前的家人：${present.join("、")}\n`;
+      for (const p of present) {
+        const items = this.memory?.get(p) || [];
+        if (items.length) mem += `${p}的記憶：${items.map((x) => x.text).join("；")}\n`;
+      }
+    }
+    const user = `時間：${time}\n${loc ? `位置：${loc}\n` : ""}${mem}聽到：\n${heard.map((t) => `「${t}」`).join("\n")}\n`;
     const convo = [...this.history, { user: true, text: user }];
 
     // 從優先的 AI 開始；失敗就換下一個（成功了也不改優先順序），全部失敗才重複聽到的話
@@ -231,6 +253,26 @@ export class Responder {
     const cmd = String(answer.action || "").trim().toUpperCase();
     const target = String(answer.target || "").trim();
     const key = target.toUpperCase();
+    // 記住／忘掉：存在這個瀏覽器（memory.js），只認鏡頭前的家人（聲音分不出是誰）
+    if (cmd === "REMEMBER" || cmd === "FORGET") {
+      const asked = String(answer.person || "").trim();
+      const pres = this.lastPresent;
+      const who = pres.find((p) => p === asked) || (pres.length === 1 ? pres[0] : null);
+      const m = this.memory;
+      if (!m) this.speak("這台裝置不能記東西");
+      else if (!pres.length) this.speak("要在鏡頭前看到你，我才知道你是誰，請站到鏡頭前再說一次");
+      else if (!who) this.speak("鏡頭前有好幾個人，請說是誰，例如「記住爸爸喜歡喝咖啡」");
+      else if (cmd === "REMEMBER") {
+        const t = m.add(who, target);
+        this.status = `${name} 指令：記住${who}：${t}`;
+        this.speak(t ? `好，我記住了，${who}${t}` : "要記住什麼呢？");
+      } else {
+        const n = m.forget(who, target);
+        this.status = `${name} 指令：忘掉${who} 的記憶 ${n} 條`;
+        this.speak(n > 0 ? "好，忘掉了" : "我沒有記得這件事");
+      }
+      return;
+    }
     // 改名字：直接在這裡改（和設定裡改名字一樣），下一句起就用新名字
     if (cmd === "RENAME") {
       const n = target.replace(/^[\s「」"。，！]+|[\s「」"。，！]+$/g, "").slice(0, 12);

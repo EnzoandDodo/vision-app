@@ -47,6 +47,7 @@ import { SoundMonitor } from "./sound.js";
 import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
+import { personMemory } from "./memory.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels } from "./robot.js";
 
 const PAUSE_MS = 10 * 60000;
@@ -105,7 +106,10 @@ export class Engine {
     // 說話指令（AI 回覆給的）：下一幀做，和手勢一樣
     this.voiceAction = null;
     this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t), (a) => { this.voiceAction = a; },
-      Object.fromEntries(Object.entries(VOICE_TOGGLES).map(([k, v]) => [k, v[1]])));
+      Object.fromEntries(Object.entries(VOICE_TOGGLES).map(([k, v]) => [k, v[1]])),
+      personMemory, () => this.familyOnCamera());
+    /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
+    this.familySeen = new Map();
     this.caption.onFinal = (t) => {
       if (!settings.parrot) return;
       if (settings.parrotAi) this.responder.heard(t); else speaker.parrot(t);
@@ -272,6 +276,7 @@ export class Engine {
     }
     this.visiblePets = allObjects.filter((o) => petNames.has(o.id)).map((o) => [o.cls, petNames.get(o.id).replace(/ \d+%$/, "")]);
     this.alerts.check(objects, faces.faces);
+    for (const f of faces.faces) if (f.state === "KNOWN" && f.name) this.familySeen.set(f.name, performance.now());
     speaker.greet(faces.faces, [...petNames.values()].map((s) => s.replace(/ \d+%$/, "")));
 
     const now = performance.now();
@@ -636,6 +641,12 @@ export class Engine {
   }
 
   /** 說「幫我找○○」：先說上次在哪裡看到，再開始找（看到時提醒） */
+  /** 現在（最近 10 秒）鏡頭前認出的登記家人 */
+  familyOnCamera() {
+    const now = performance.now();
+    return [...this.familySeen].filter(([, t]) => now - t < 10000).map(([n]) => n).sort();
+  }
+
   findByVoice(name) {
     const list = [...FINDABLE];
     if (settings.customItems) for (const i of Vocab.selected()) list.unshift(Vocab.BASE + i);

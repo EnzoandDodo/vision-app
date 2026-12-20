@@ -474,6 +474,29 @@ class MainActivity : AppCompatActivity() {
         ui.show(SheetUi.Btn("關閉"))
     }
 
+    /** 助理的記憶：每個家人各自一份，只存在手機 */
+    private fun showPersonMemory() {
+        val e = requireEngine() ?: return
+        val m = e.personMemory
+        val people = m.people()
+        val ui = SheetUi(this)
+        ui.title("🧠 助理的記憶")
+        ui.note("家人站在鏡頭前、認出是誰時，跟助理說「記住我喜歡喝無糖咖啡」「記起來我每天八點吃藥」它就會記住；" +
+            "之後問「我喜歡喝什麼」會照記憶回答。說「忘掉咖啡的事」「忘掉全部」可以刪。\n" +
+            "記憶只存在這支手機；只有那個人在鏡頭前時才把他的記憶送給雲端 AI。「回到預設值」不會刪記憶。點一條可以刪除。")
+        if (people.isEmpty()) ui.note("還沒有記住任何事。")
+        for (p in people) {
+            ui.section(p)
+            m.get(p).forEachIndexed { i, it ->
+                ui.item(it.text, java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.TAIWAN).format(java.util.Date(it.time))) {
+                    confirmDelete("記憶「${it.text}」") { m.remove(p, i); ui.dismiss(); showPersonMemory() }
+                }
+            }
+            ui.buttons(ui.button("忘掉${p}的全部記憶") { confirmDelete("${p}的全部記憶") { m.clear(p); ui.dismiss(); showPersonMemory() } })
+        }
+        ui.show(SheetUi.Btn("關閉"))
+    }
+
     private fun showFaceList() {
         val e = requireEngine() ?: return
         val names = e.faceDb.names()
@@ -482,7 +505,7 @@ class MainActivity : AppCompatActivity() {
         if (names.isEmpty()) ui.note("尚未登記任何人。")
         else {
             ui.note("點名字可以刪除。")
-            for (n in names) ui.item(n) { confirmDelete("「$n」的臉部特徵") { e.faceDb.remove(n) } }
+            for (n in names) ui.item(n) { confirmDelete("「$n」的臉部特徵和助理對他的記憶") { e.faceDb.remove(n); e.personMemory.clear(n) } }
         }
         val btns = mutableListOf<SheetUi.Btn>()
         if (names.isNotEmpty()) btns += SheetUi.Btn("全部刪除", SheetUi.Kind.DANGER) {
@@ -896,11 +919,13 @@ class MainActivity : AppCompatActivity() {
             ui.buttons(ui.button("切換到下一個雲端 AI") {
                 toast("測試下一個雲端 AI…")
                 r.switchNext { msg -> runOnUiThread { toast(msg, long = true) } }
+            }, ui.button("🧠 助理的記憶（${engine?.personMemory?.count() ?: 0}）") {
+                ui.dismiss(); showPersonMemory()
             })
         }
         ui.note("使用內建的免費雲端 AI（Groq 優先，Google Gemini 備用），不用設定：Groq 失敗就自動換 Gemini，都失敗就重複聽到的話。" +
             "大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；" +
-            "不送畫面、人臉或家人名字。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。")
+            "不送畫面或人臉；鏡頭前認出的家人，會送他的名字和助理對他的記憶（別人的不送）。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。")
         ui.note("字幕也是在這支手機上辨識，聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。" +
             "要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。")
         engine?.captionError?.let { ui.note("⚠️ 字幕：$it") }
