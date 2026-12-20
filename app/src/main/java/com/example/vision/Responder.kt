@@ -25,6 +25,8 @@ class Responder(
     private val sound: SoundSettings,
     private val location: () -> String,
     private val speak: (String) -> Unit,
+    /** 說話指令（和手勢一樣的動作，名稱見 COMMANDS） */
+    private val act: (String) -> Unit,
 ) {
     companion object {
         private const val TAG = "Responder"
@@ -33,6 +35,25 @@ class Responder(
         /** 預設模型（免費版的模型常換，設定裡可以改） */
         const val GEMINI_MODEL = "gemini-flash-lite-latest"
         const val GROQ_MODEL = "openai/gpt-oss-120b"
+        /** 說話可以下的指令：和手勢的動作相同，另外把錄影分成開始／停止 */
+        val COMMANDS = linkedMapOf(
+            "ZOOM_IN" to "放大（zoom in、拉近）",
+            "ZOOM_OUT" to "縮小（zoom out、拉遠）",
+            "ZOOM_RESET" to "縮放回到 1 倍",
+            "ZOOM_STEP" to "縮放切換 1×→2×→4×→1×",
+            "PHOTO" to "拍照",
+            "RECORD_START" to "開始錄影",
+            "RECORD_STOP" to "停止錄影",
+            "FLIP" to "切換前後鏡頭",
+            "DESCRIBE" to "念出畫面上看到什麼（你看到什麼、前面有什麼）",
+            "RECENT" to "念出最近看到的 3 樣東西（東西在哪裡）",
+            "PAUSE_ALERTS" to "暫停警報 10 分鐘／恢復警報",
+            "STOP" to "停止語音、取消找東西（安靜、閉嘴）",
+            "TIME" to "念出現在時間",
+            "BATTERY" to "念出電量",
+            "CALL_FAMILY" to "通知家人過來（需要幫忙、叫家人）",
+            "VOICE_TOGGLE" to "開／關語音播報",
+        )
         private const val IDLE_RESET_MS = 5 * 60_000L
         private const val MAX_MESSAGES = 20
 
@@ -55,8 +76,13 @@ class Responder(
             - 有人在跟你說話、但你不知道怎麼回（不知道答案、聽不懂意思、例如問今天的新聞或天氣）：不要編，reply 給 true、text 給空字串，裝置會把對方的話重複念一遍。
             - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
 
-            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）"}
-        """.trimIndent()
+            你也能控制這台裝置。有人要你做下面這些事時（中文、英文都算，例如「zoom in」「拍張照」「開始錄影」「錄好了，停」），
+            把 action 設成對應的指令名稱、reply 給 true、text 給空字串（裝置做完會自己念結果）；沒有要做事時 action 給 "NONE"。
+            一次只做一個指令；不在清單裡的事就說做不到。指令：
+            %COMMANDS%
+
+            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE"}
+        """.trimIndent().replace("%COMMANDS%", COMMANDS.entries.joinToString("\n") { "${it.key}：${it.value}" })
 
         /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
         fun parseAnswer(out: String): JSONObject? {
@@ -171,7 +197,12 @@ class Responder(
             lastAt = SystemClock.elapsedRealtime()
         }
         val say = answer.optString("text").trim()
-        if (answer.optBoolean("reply") && say.isNotEmpty()) {
+        val cmd = answer.optString("action").trim().uppercase()
+        if (cmd in COMMANDS) {
+            status = "$name 指令：${COMMANDS[cmd]}"
+            if (say.isNotEmpty()) speak(say)
+            act(cmd)
+        } else if (answer.optBoolean("reply") && say.isNotEmpty()) {
             status = "$name 回覆：$say"
             speak(say)
         } else if (answer.optBoolean("reply")) {
@@ -197,7 +228,9 @@ class Responder(
             .put("maxOutputTokens", 2048)
             .put("responseMimeType", "application/json")
             .put("responseSchema", JSONObject("""
-                {"type":"OBJECT","properties":{"reply":{"type":"BOOLEAN"},"text":{"type":"STRING"}},"required":["reply","text"]}
+                {"type":"OBJECT","properties":{"reply":{"type":"BOOLEAN"},"text":{"type":"STRING"},
+                 "action":{"type":"STRING","enum":${JSONArray(listOf("NONE") + COMMANDS.keys)}}},
+                 "required":["reply","text","action"]}
             """.trimIndent())))
 
     private fun groqBody(model: String, convo: List<Msg>) = JSONObject()

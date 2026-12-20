@@ -311,6 +311,8 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
 
     override fun gesturePhoto(): Boolean = takePhoto()
 
+    override fun recordingNow() = isRecording
+
     override fun gestureRecord(): String {
         if (isRecording) {
             main.post { stopRecording() }

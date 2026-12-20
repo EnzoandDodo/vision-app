@@ -337,6 +337,7 @@ engine.camera = {
     return cam.facing === "user" ? "前鏡頭" : "後鏡頭";
   },
   toggleRecord: () => toggleRecord(),
+  isRecording: () => !!recorder.active,
   photo: (prefix) => takePhoto(prefix),
 };
 

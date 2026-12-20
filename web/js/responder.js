@@ -8,6 +8,25 @@ export const GEMINI = "gemini", GROQ = "groq";
 export const DEFAULT_MODEL = { [GEMINI]: "gemini-flash-lite-latest", [GROQ]: "openai/gpt-oss-120b" };
 export const aiKey = (p) => (settings.aiKeys || {})[p] || "";
 export const aiModel = (p) => ((settings.aiModels || {})[p] || "").trim() || DEFAULT_MODEL[p];
+/** 說話可以下的指令：和手勢的動作相同，另外把錄影分成開始／停止 */
+export const COMMANDS = {
+  ZOOM_IN: "放大（zoom in、拉近）",
+  ZOOM_OUT: "縮小（zoom out、拉遠）",
+  ZOOM_RESET: "縮放回到 1 倍",
+  ZOOM_STEP: "縮放切換 1×→2×→4×→1×",
+  PHOTO: "拍照",
+  RECORD_START: "開始錄影",
+  RECORD_STOP: "停止錄影",
+  FLIP: "切換前後鏡頭",
+  DESCRIBE: "念出畫面上看到什麼（你看到什麼、前面有什麼）",
+  RECENT: "念出最近看到的 3 樣東西（東西在哪裡）",
+  PAUSE_ALERTS: "暫停警報 10 分鐘／恢復警報",
+  STOP: "停止語音、取消找東西（安靜、閉嘴）",
+  TIME: "念出現在時間",
+  BATTERY: "念出電量",
+  CALL_FAMILY: "通知家人過來（需要幫忙、叫家人）",
+  VOICE_TOGGLE: "開／關語音播報",
+};
 const IDLE_RESET_MS = 5 * 60000;
 const MAX_MESSAGES = 20;
 
@@ -29,7 +48,12 @@ const SYSTEM = `你是放在家裡的一支手機（或居家機器人）上的�
 - 有人在跟你說話、但你不知道怎麼回（不知道答案、聽不懂意思、例如問今天的新聞或天氣）：不要編，reply 給 true、text 給空字串，裝置會把對方的話重複念一遍。
 - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
 
-只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）"}
+你也能控制這台裝置。有人要你做下面這些事時（中文、英文都算，例如「zoom in」「拍張照」「開始錄影」「錄好了，停」），
+把 action 設成對應的指令名稱、reply 給 true、text 給空字串（裝置做完會自己念結果）；沒有要做事時 action 給 "NONE"。
+一次只做一個指令；不在清單裡的事就說做不到。指令：
+${Object.entries(COMMANDS).map(([k, v]) => `${k}：${v}`).join("\n")}
+
+只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE"}
 `;
 
 /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
@@ -40,10 +64,11 @@ function parseAnswer(out) {
 }
 
 export class Responder {
-  /** location：目前位置；speak：念出來 */
-  constructor(location, speak) {
+  /** location：目前位置；speak：念出來；act：說話指令（COMMANDS 的名稱） */
+  constructor(location, speak, act) {
     this.location = location;
     this.speak = speak;
+    this.act = act;
     this.history = [];       // { user: bool, text }
     this.lastAt = 0;
     this.pending = [];
@@ -113,7 +138,11 @@ export class Responder {
           contents: convo.map((m) => ({ role: m.user ? "user" : "model", parts: [{ text: m.text }] })),
           generationConfig: {
             maxOutputTokens: 2048, responseMimeType: "application/json",
-            responseSchema: { type: "OBJECT", properties: { reply: { type: "BOOLEAN" }, text: { type: "STRING" } }, required: ["reply", "text"] },
+            responseSchema: {
+              type: "OBJECT",
+              properties: { reply: { type: "BOOLEAN" }, text: { type: "STRING" }, action: { type: "STRING", enum: ["NONE", ...Object.keys(COMMANDS)] } },
+              required: ["reply", "text", "action"],
+            },
           },
         }),
       });
@@ -137,7 +166,12 @@ export class Responder {
     this.history.push({ user: true, text: user }, { user: false, text: JSON.stringify(answer) });
     this.lastAt = performance.now();
     const say = String(answer.text || "").trim();
-    if (answer.reply && say) {
+    const cmd = String(answer.action || "").trim().toUpperCase();
+    if (COMMANDS[cmd]) {
+      this.status = `${name} 指令：${COMMANDS[cmd]}`;
+      if (say) this.speak(say);
+      this.act(cmd);
+    } else if (answer.reply && say) {
       this.status = `${name} 回覆：${say}`;
       this.speak(say);
     } else if (answer.reply) {

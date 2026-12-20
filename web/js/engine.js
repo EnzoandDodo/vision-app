@@ -69,7 +69,9 @@ export class Engine {
     this.caption.onStatus = (t) => this.ui.onCaption?.(t);
     this.caption.muted = () => speaker.busy();
     // 鸚鵡模式：照念，或交給 AI 判斷要不要回、回什麼
-    this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t));
+    // 說話指令（AI 回覆給的）：下一幀做，和手勢一樣
+    this.voiceAction = null;
+    this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t), (a) => { this.voiceAction = a; });
     this.caption.onFinal = (t) => {
       if (!settings.parrot) return;
       if (settings.parrotAi) this.responder.heard(t); else speaker.parrot(t);
@@ -220,6 +222,10 @@ export class Engine {
     }
 
     this.runGesture(frame, objects, faces.faces, allObjects, petNames);
+    if (this.voiceAction) {
+      const cmd = this.voiceAction; this.voiceAction = null;
+      Promise.resolve(this.runVoiceAction(cmd, faces.faces, allObjects, petNames)).then((r) => r && this.ui.onGesture?.("🗣️ " + r));
+    }
     const distances = this.runRobot(frame, objects, allObjects, faces.faces);
     const loc = this.location();
 
@@ -554,6 +560,19 @@ export class Engine {
     const action = GestureMap.get(fired, res.hand);
     Promise.resolve(this.gestureAction(action, faces, allObjects, petNames, family[0]))
       .then((reply) => reply && this.ui.onGesture?.(`${name}：${reply}`));
+  }
+
+  /** 說話指令：和手勢的動作相同；錄影分成開始／停止 */
+  async runVoiceAction(cmd, faces, objects, petNames) {
+    const family = faces.filter((f) => f.state === "KNOWN").map((f) => f.name);
+    const recording = !!this.camera?.isRecording?.();
+    const tell = (t) => { speaker.parrot(t); return t; };
+    // 暫停警報很重要：和手勢一樣，設定「只接受家人」時要看得到家人才行（聲音分不出是誰）
+    if (cmd === "PAUSE_ALERTS" && settings.gestureFamilyOnly && !family.length) return tell("暫停警報要家人在鏡頭前說");
+    if (cmd === "RECORD_START" && recording) return tell("已經在錄影了");
+    if (cmd === "RECORD_STOP" && !recording) return tell("現在沒有在錄影");
+    const action = cmd === "RECORD_START" || cmd === "RECORD_STOP" ? "RECORD" : cmd;
+    return this.gestureAction(action, faces, objects, petNames, family[0]);
   }
 
   async gestureAction(action, faces, objects, petNames, person) {

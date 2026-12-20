@@ -74,6 +74,8 @@ class VisionEngine(private val context: Context) : Closeable {
         fun currentZoom(): Float
         /** 切換前後鏡頭 */
         fun gestureFlip(): String
+        /** 正在錄影 */
+        fun recordingNow(): Boolean
     }
 
     @Volatile var cameraActions: CameraActions? = null
@@ -100,7 +102,9 @@ class VisionEngine(private val context: Context) : Closeable {
     // ---- 聲音辨識（YAMNet）----
     val sound = SoundSettings(context)
     /** 鸚鵡模式「AI 回覆」 */
-    val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) })
+    val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) }, { a -> voiceAction = a })
+    /** 說話指令（AI 回覆給的），下一幀在分析執行緒做（和手勢一樣） */
+    @Volatile private var voiceAction: String? = null
     val soundGroups by lazy { SoundGroups(context) }
     private var soundMonitor: SoundMonitor? = null
     private val soundSeen = HashMap<String, Long>()
@@ -227,6 +231,7 @@ class VisionEngine(private val context: Context) : Closeable {
 
             // 手勢：有人在畫面上時每 2 幀辨識一次，沒人時每 6 幀（手很靠近鏡頭時可能認不出人）
             runGesture(bitmap, rotation, objects, faces.faces, allObjects, petNames)
+            voiceAction?.let { voiceAction = null; runVoiceAction(it, bitmap, rotation, faces.faces, allObjects, petNames) }
 
             // 居家機器人：場景（房間、火煙水、檢查點）、距離、跌倒、障礙物
             val distances = runRobot(bitmap, rotation, objects, allObjects, faces.faces)
@@ -506,6 +511,30 @@ class VisionEngine(private val context: Context) : Closeable {
         val reply = gestureAction(action, faces, allObjects, petNames, bitmap, rotation, family.firstOrNull())
             ?: return
         listener?.onGesture("$name：$reply")
+    }
+
+    /** 說話指令：和手勢的動作相同；錄影分成開始／停止 */
+    private fun runVoiceAction(
+        cmd: String, bitmap: Bitmap, rotation: Int, faces: List<FaceLabel>,
+        allObjects: List<TrackedObject>, petNames: Map<Int, String>,
+    ) {
+        val family = faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }
+        val recording = cameraActions?.recordingNow() == true
+        val reply = when {
+            // 暫停警報很重要：和手勢一樣，設定「只接受家人」時要看得到家人才行（聲音分不出是誰）
+            cmd == "PAUSE_ALERTS" && p7.gestureFamilyOnly && family.isEmpty() ->
+                "暫停警報要家人在鏡頭前說".also { speaker.parrot(it) }
+            cmd == "RECORD_START" && recording -> "已經在錄影了".also { speaker.parrot(it) }
+            cmd == "RECORD_STOP" && !recording -> "現在沒有在錄影".also { speaker.parrot(it) }
+            else -> {
+                val a = when (cmd) {
+                    "RECORD_START", "RECORD_STOP" -> GestureAction.RECORD
+                    else -> runCatching { GestureAction.valueOf(cmd) }.getOrNull() ?: return
+                }
+                gestureAction(a, faces, allObjects, petNames, bitmap, rotation, family.firstOrNull()) ?: return
+            }
+        }
+        listener?.onGesture("🗣️ $reply")
     }
 
     private fun gestureAction(
