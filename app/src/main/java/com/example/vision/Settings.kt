@@ -192,6 +192,11 @@ class SoundSettings(context: Context) {
         get() = prefs.getBoolean("sound_parrot_ai", true)
         set(v) = prefs.edit().putBoolean("sound_parrot_ai", v).apply()
 
+    /** 聲紋：聽聲音認出是哪個家人在說話（家人單獨在鏡頭前說話時學他的聲音；全部在手機上） */
+    var voicePrint: Boolean
+        get() = prefs.getBoolean("sound_voiceprint", true)
+        set(v) = prefs.edit().putBoolean("sound_voiceprint", v).apply()
+
     init {
         // 0.9.48：AI 回覆只用內建金鑰，刪掉舊版存的金鑰、模型、選擇
         val old = prefs.all.keys.filter { it.startsWith("sound_ai_key") || it.startsWith("sound_ai_model_") || it == "sound_ai_provider" }

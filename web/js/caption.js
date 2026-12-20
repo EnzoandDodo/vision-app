@@ -33,6 +33,7 @@ export class CaptionMonitor {
       await this.readyPromise;
       this.onStatus?.(null);
       this.running = true;
+      this.onStarted?.();
       this.sound.onSamples = (data, rate) => this.push(data, rate);
       return true;
     } catch (e) {
@@ -48,7 +49,10 @@ export class CaptionMonitor {
       const pct = m.total ? Math.round(m.got / m.total * 100) : 0;
       this.onStatus?.(`📝 下載字幕模型 ${pct}%（約 ${CAPTION_MB} MB，只有第一次）`);
     } else if (m.type === "ready") { this.ready = true; this.readyRes(); }
-    else if (m.type === "final") { if (this.running) this.onFinal?.(m.text); }
+    else if (m.type === "final") { if (this.running) this.onFinal?.(m.text, m.who, m.emb); }
+    else if (m.type === "spkProgress") this.onStatus?.(m.total && m.got < m.total ? `🎙️ 下載聲紋模型 ${Math.round(m.got / m.total * 100)}%（約 28 MB，只有第一次）` : null);
+    else if (m.type === "spkReady") { this.spkError = null; this.onStatus?.(null); }
+    else if (m.type === "spkError") { this.spkError = m.message; this.onStatus?.(null); console.error("聲紋", m.message); }
     else if (m.type === "caption") { if (m.ms) this.lastMs = m.ms; if (this.running) this.onText(m.text); }
     else if (m.type === "error") {
       console.error("字幕", m.during, m.message);
@@ -56,6 +60,9 @@ export class CaptionMonitor {
       else { this.error = m.message; this.stop(); this.onText(null); }
     }
   }
+
+  /** 聲紋：開關和家人的聲紋（背景執行緒用來認是誰在說話） */
+  setVoiceprint(on, prints) { this.worker?.postMessage({ type: "voiceprint", on, prints }); }
 
   push(data, rate) {
     if (!this.running) return;

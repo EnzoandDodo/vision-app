@@ -109,6 +109,7 @@ class Responder(
             %TOGGLES%
 
             「幫我找鑰匙」「我的眼鏡在哪」用 FIND；「這裡是廚房」「把手機放到臥室了」用 LOCATION。
+            「聽到」的句子前面如果有「爸爸：」這樣的名字，是聽聲音認出是誰說的；沒有名字就是認不出（不一定是誰）。
             記憶：訊息裡可能有「鏡頭前的家人」和他們的記憶（之前請你記住的事），回答時要用上，例如問「我喜歡喝什麼」就照記憶回答。
             - 有人要你記住關於他自己的事（「記住我喜歡喝無糖咖啡」「我每天八點吃藥，記起來」）→ action 給 REMEMBER，target 填要記的內容
               （短句、用第三人稱，例如「喜歡喝無糖咖啡」「每天八點吃藥」），person 填他是誰（鏡頭前的家人之一；看不出來給空字串）。
@@ -141,13 +142,19 @@ class Responder(
     @Volatile var lastMs = 0L; private set
     /** 這次問 AI 時鏡頭前的家人（記住／忘掉用） */
     @Volatile private var lastPresent: List<String> = emptyList()
+    /** 這次問 AI 時，最近一句聽聲音認出的家人 */
+    @Volatile private var lastVoice: String? = null
+    /** 聽聲音認出的家人 → 時間 */
+    private val voiceSeen = HashMap<String, Long>()
 
     /** 字幕說完一句（字幕執行緒呼叫） */
-    fun heard(text: String) {
+    /** who：聽聲音認出是哪個家人說的（認不出 null）；送給 AI 時寫成「爸爸：…」 */
+    fun heard(text: String, who: String? = null) {
         val t = text.trim()
         if (t.isEmpty()) return
         synchronized(lock) {
-            pending += t
+            if (who != null) voiceSeen[who] = SystemClock.elapsedRealtime()
+            pending += if (who != null) "$who：$t" else t
             if (inFlight) return
             inFlight = true
         }
@@ -214,14 +221,20 @@ class Responder(
     private fun ask(heard: List<String>) {
         val time = SimpleDateFormat("M 月 d 日 EEEE HH:mm", Locale.TAIWAN).format(Date())
         val loc = location().trim()
-        val present = people()
+        // 鏡頭前認出的家人，加上剛剛聽聲音認出的
+        val recentVoice = synchronized(lock) {
+            val now = SystemClock.elapsedRealtime()
+            voiceSeen.entries.filter { now - it.value < 30_000 }.sortedByDescending { it.value }.map { it.key }
+        }
+        val present = (people() + recentVoice).distinct()
         lastPresent = present
+        lastVoice = recentVoice.firstOrNull()
         val user = buildString {
             append("時間：").append(time).append('\n')
             if (loc.isNotEmpty()) append("位置：").append(loc).append('\n')
             // 只附上鏡頭前家人的記憶（別人的不送）
             if (present.isNotEmpty()) {
-                append("鏡頭前的家人：").append(present.joinToString("、")).append('\n')
+                append("鏡頭前或聽聲音認出的家人：").append(present.joinToString("、")).append('\n')
                 for (p in present) {
                     val items = memory?.get(p).orEmpty()
                     if (items.isNotEmpty()) append(p).append("的記憶：").append(items.joinToString("；") { it.text }).append('\n')
@@ -275,11 +288,11 @@ class Responder(
         // 記住／忘掉：存在手機（PersonMemory），只認鏡頭前的家人（聲音分不出是誰）
         if (cmd == "REMEMBER" || cmd == "FORGET") {
             val asked = answer.optString("person").trim()
-            val who = lastPresent.firstOrNull { it == asked } ?: lastPresent.singleOrNull()
+            val who = lastPresent.firstOrNull { it == asked } ?: lastVoice ?: lastPresent.singleOrNull()
             val m = memory
             when {
                 m == null -> speak("這台裝置不能記東西")
-                lastPresent.isEmpty() -> speak("要在鏡頭前看到你，我才知道你是誰，請站到鏡頭前再說一次")
+                lastPresent.isEmpty() -> speak("我還不知道你是誰，請站到鏡頭前再說一次")
                 who == null -> speak("鏡頭前有好幾個人，請說是誰，例如「記住爸爸喜歡喝咖啡」")
                 cmd == "REMEMBER" -> {
                     val t = m.add(who, target)

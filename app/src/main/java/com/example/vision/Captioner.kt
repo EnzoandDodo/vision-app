@@ -30,8 +30,10 @@ class Captioner(
     private val onText: (String?) -> Unit,
     /** 畫面有沒有開著（沒開就不辨識，省電） */
     private val visible: () -> Boolean,
-    /** 說完一句（定稿）時呼叫：鸚鵡模式用 */
-    private val onFinal: (String) -> Unit = {},
+    /** 說完一句（定稿）時呼叫：鸚鵡模式用；第二個參數是聽聲音認出的家人（認不出 null） */
+    private val onFinal: (String, String?) -> Unit = { _, _ -> },
+    /** 聲紋：這句話（16 kHz 樣本）是哪個家人說的，在字幕執行緒呼叫 */
+    private val who: (FloatArray) -> String? = { null },
 ) {
     companion object {
         private const val TAG = "Captioner"
@@ -147,9 +149,14 @@ class Captioner(
                 sp.add(w)
                 silence = if (p < KEEP) silence + WIN else 0
                 if (silence >= END_SILENCE || sp.size >= MAX_SENTENCE) {
-                    val text = decode(sp.toArray())
+                    val audio = sp.toArray()
+                    val text = decode(audio)
                     speech = null
-                    if (text.isNotEmpty()) { finals.addLast(now to text); onFinal(text) }
+                    if (text.isNotEmpty()) {
+                        val w = try { who(audio) } catch (t: Throwable) { Log.e(TAG, "who", t); null }
+                        finals.addLast(now to (w?.let { "$it：$text" } ?: text))
+                        onFinal(text, w)
+                    }
                     while (finals.size > 2) finals.removeFirst()
                     show(null, now)
                 }

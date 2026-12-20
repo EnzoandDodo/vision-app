@@ -74,6 +74,7 @@ ${Object.entries(COMMANDS).map(([k, v]) => `${k}：${v}`).join("\n")}
 %TOGGLES%
 
 「幫我找鑰匙」「我的眼鏡在哪」用 FIND；「這裡是廚房」「把手機放到臥室了」用 LOCATION。
+「聽到」的句子前面如果有「爸爸：」這樣的名字，是聽聲音認出是誰說的；沒有名字就是認不出（不一定是誰）。
 記憶：訊息裡可能有「鏡頭前的家人」和他們的記憶（之前請你記住的事），回答時要用上，例如問「我喜歡喝什麼」就照記憶回答。
 - 有人要你記住關於他自己的事（「記住我喜歡喝無糖咖啡」「我每天八點吃藥，記起來」）→ action 給 REMEMBER，target 填要記的內容
   （短句、用第三人稱，例如「喜歡喝無糖咖啡」「每天八點吃藥」），person 填他是誰（鏡頭前的家人之一；看不出來給空字串）。
@@ -103,6 +104,8 @@ export class Responder {
     this.memory = memory;
     this.people = people;
     this.lastPresent = [];
+    this.lastVoice = null;
+    this.voiceSeen = new Map();   // 聽聲音認出的家人 → 時間
     /** 可以用說的打開／關掉的設定：名稱 → 中文說明 */
     this.toggles = toggles;
     this.location = location;
@@ -117,10 +120,12 @@ export class Responder {
   }
 
   /** 字幕說完一句 */
-  heard(text) {
+  /** who：聽聲音認出是哪個家人說的（認不出 null）；送給 AI 時寫成「爸爸：…」 */
+  heard(text, who = null) {
     const t = (text || "").trim();
     if (!t) return;
-    this.pending.push(t);
+    if (who) this.voiceSeen.set(who, performance.now());
+    this.pending.push(who ? `${who}：${t}` : t);
     if (this.inFlight) return;
     this.inFlight = true;
     this.loop();
@@ -221,11 +226,15 @@ export class Responder {
     const time = new Date().toLocaleString("zh-TW", { month: "numeric", day: "numeric", weekday: "long", hour: "2-digit", minute: "2-digit", hour12: false });
     const loc = (this.location() || "").trim();
     // 只附上鏡頭前家人的記憶（別人的不送）
-    const present = this.people() || [];
+    // 鏡頭前認出的家人，加上剛剛聽聲音認出的
+    const now = performance.now();
+    const recentVoice = [...this.voiceSeen].filter(([, t]) => now - t < 30000).sort((a, b) => b[1] - a[1]).map(([n]) => n);
+    const present = [...new Set([...(this.people() || []), ...recentVoice])];
     this.lastPresent = present;
+    this.lastVoice = recentVoice[0] || null;
     let mem = "";
     if (present.length) {
-      mem = `鏡頭前的家人：${present.join("、")}\n`;
+      mem = `鏡頭前或聽聲音認出的家人：${present.join("、")}\n`;
       for (const p of present) {
         const items = this.memory?.get(p) || [];
         if (items.length) mem += `${p}的記憶：${items.map((x) => x.text).join("；")}\n`;
@@ -257,10 +266,10 @@ export class Responder {
     if (cmd === "REMEMBER" || cmd === "FORGET") {
       const asked = String(answer.person || "").trim();
       const pres = this.lastPresent;
-      const who = pres.find((p) => p === asked) || (pres.length === 1 ? pres[0] : null);
+      const who = pres.find((p) => p === asked) || this.lastVoice || (pres.length === 1 ? pres[0] : null);
       const m = this.memory;
       if (!m) this.speak("這台裝置不能記東西");
-      else if (!pres.length) this.speak("要在鏡頭前看到你，我才知道你是誰，請站到鏡頭前再說一次");
+      else if (!pres.length) this.speak("我還不知道你是誰，請站到鏡頭前再說一次");
       else if (!who) this.speak("鏡頭前有好幾個人，請說是誰，例如「記住爸爸喜歡喝咖啡」");
       else if (cmd === "REMEMBER") {
         const t = m.add(who, target);

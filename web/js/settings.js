@@ -22,6 +22,7 @@ const DEFAULTS = {
   voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
   voiceBreeze: true,      // 用台灣腔女聲 Breeze2（聯發科，在裝置上合成）；預設打開（iPhone 也是），第一次自動下載模型
   voicePitch: 1,
+  voicePrint: true,       // 聲紋：聽聲音認出是哪個家人在說話（家人單獨在鏡頭前說話時學；全部在裝置上）
   captions: false,        // 說話字幕（語音轉文字，只顯示在畫面上）   // clapEnabled null：電腦預設開、手機預設關
   // 居家機器人（跌倒、房間、危險、檢查點預設開；障礙物、距離預設關）
   robotFall: true, robotLyingSeconds: 60, robotScene: true, robotFireAlert: true, robotWaterAlert: true,

@@ -143,6 +143,7 @@ class VisionEngine(private val context: Context) : Closeable {
         "WATER_ALERT" to VoiceToggle("地上有水提醒", false, { robot.waterAlert }) { robot.waterAlert = it },
         "OBSTACLES" to VoiceToggle("地上障礙物偵測", false, { robot.obstacles }) { robot.obstacles = it; customItemsChanged = true },
         "DEPTH" to VoiceToggle("估距離", false, { robot.depth }) { robot.depth = it },
+        "VOICEPRINT" to VoiceToggle("聽聲音認出是誰在說話（聲紋）", false, { sound.voicePrint }) { sound.voicePrint = it; if (it) voicePrint.ensureModel() },
     )
 
     /** 鸚鵡模式「AI 回覆」 */
@@ -150,9 +151,21 @@ class VisionEngine(private val context: Context) : Closeable {
     val personMemory = PersonMemory(context)
     /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
     private val familySeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    fun familyOnCamera(): List<String> {
+    fun familyOnCamera(withinMs: Long = 10_000): List<String> {
         val now = SystemClock.elapsedRealtime()
-        return familySeen.filter { now - it.value < 10_000 }.keys.sorted()
+        return familySeen.filter { now - it.value < withinMs }.keys.sorted()
+    }
+    /** 聲紋：聽聲音認出是哪個家人在說話 */
+    val voicePrint = VoicePrint(context)
+
+    /** 這句話是誰說的（字幕執行緒）：先聽聲音認；家人「單獨」在鏡頭前（2 秒內）就學他的聲音 */
+    private fun speakerOf(audio: FloatArray): String? {
+        if (!sound.voicePrint) return null
+        val emb = voicePrint.embed(audio) ?: return null
+        val voice = voicePrint.identify(emb)
+        val cam = familyOnCamera(2_000)
+        if (cam.size == 1 && (voice == null || voice == cam[0]) && voicePrint.learn(cam[0], emb)) return cam[0]
+        return voice
     }
     val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) }, { a -> voiceAction = a },
         voiceToggles.mapValues { it.value.label }, personMemory, { familyOnCamera() })
@@ -754,9 +767,11 @@ class VisionEngine(private val context: Context) : Closeable {
     /** 設定改了（或模型下載好了）時呼叫 */
     @Synchronized fun attachCaptions() {
         val want = sound.captions && Captioner.modelReady(context)
+        if (want && sound.voicePrint) voicePrint.ensureModel()
         if (want && captioner == null) {
             captioner = Captioner(context, { t -> listener?.onCaption(t) }, { listener != null },
-                onFinal = { t -> if (sound.parrot) { if (sound.parrotAi) responder.heard(t) else speaker.parrot(t) } })
+                onFinal = { t, who -> if (sound.parrot) { if (sound.parrotAi) responder.heard(t, who) else speaker.parrot(t) } },
+                who = { a -> speakerOf(a) })
         } else if (!want && captioner != null) {
             captioner?.close(); captioner = null
             listener?.onCaption(null)
@@ -953,6 +968,7 @@ class VisionEngine(private val context: Context) : Closeable {
     override fun close() {
         stopSound()
         captioner?.close(); captioner = null
+        voicePrint.close()
         detector?.close(); detector = null
         facePipeline?.close(); facePipeline = null
         petPipeline?.close(); petPipeline = null

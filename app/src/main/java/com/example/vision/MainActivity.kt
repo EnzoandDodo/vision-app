@@ -474,6 +474,32 @@ class MainActivity : AppCompatActivity() {
         ui.show(SheetUi.Btn("關閉"))
     }
 
+    /** 家人的聲紋：學了幾句；點一下刪除 */
+    private fun showVoicePrints() {
+        val e = requireEngine() ?: return
+        val vp = e.voicePrint
+        val people = vp.people()
+        val ui = SheetUi(this)
+        ui.title("🎙️ 家人的聲紋")
+        ui.note("登記的家人單獨站在鏡頭前、被認出時說話，就會學他的聲音（每人留最近 ${VoicePrint.MAX_SAMPLES} 句）；" +
+            "學滿 ${VoicePrint.MIN_SAMPLES} 句後，不在鏡頭前也認得出是誰說的。要先打開字幕。" +
+            "聲紋只存在這支手機。認錯人的話，刪掉重學。點名字可以刪除。")
+        if (!VoicePrint.modelReady(this)) ui.note("聲紋模型還沒下載（打開字幕和聲紋後會自動下載約 ${VoicePrint.DOWNLOAD_MB} MB）。")
+        if (people.isEmpty()) ui.note("還沒有學到任何人的聲音。")
+        for (p in people) {
+            val n = vp.count(p)
+            ui.item(p, if (n >= VoicePrint.MIN_SAMPLES) "已學 $n 句，認得出" else "已學 $n 句，再 ${VoicePrint.MIN_SAMPLES - n} 句就認得出") {
+                confirmDelete("${p}的聲紋") { vp.clear(p); showVoicePrints() }
+            }
+        }
+        val btns = mutableListOf<SheetUi.Btn>()
+        if (VoicePrint.modelReady(this)) btns += SheetUi.Btn("刪除聲紋模型", SheetUi.Kind.DANGER) {
+            confirmDelete("聲紋模型（家人的聲紋會留著）") { SoundSettings(this).voicePrint = false; e.voicePrint.close(); VoicePrint.deleteModel(this) }
+        }
+        btns += SheetUi.Btn("關閉")
+        ui.show(*btns.toTypedArray())
+    }
+
     /** 助理的記憶：每個家人各自一份，只存在手機 */
     private fun showPersonMemory() {
         val e = requireEngine() ?: return
@@ -481,7 +507,7 @@ class MainActivity : AppCompatActivity() {
         val people = m.people()
         val ui = SheetUi(this)
         ui.title("🧠 助理的記憶")
-        ui.note("家人站在鏡頭前、認出是誰時，跟助理說「記住我喜歡喝無糖咖啡」「記起來我每天八點吃藥」它就會記住；" +
+        ui.note("家人站在鏡頭前（或聽聲音認得出是誰）時，跟助理說「記住我喜歡喝無糖咖啡」「記起來我每天八點吃藥」它就會記住；" +
             "之後問「我喜歡喝什麼」會照記憶回答。說「忘掉咖啡的事」「忘掉全部」可以刪。\n" +
             "記憶只存在這支手機；只有那個人在鏡頭前時才把他的記憶送給雲端 AI。「回到預設值」不會刪記憶。點一條可以刪除。")
         if (people.isEmpty()) ui.note("還沒有記住任何事。")
@@ -505,7 +531,7 @@ class MainActivity : AppCompatActivity() {
         if (names.isEmpty()) ui.note("尚未登記任何人。")
         else {
             ui.note("點名字可以刪除。")
-            for (n in names) ui.item(n) { confirmDelete("「$n」的臉部特徵和助理對他的記憶") { e.faceDb.remove(n); e.personMemory.clear(n) } }
+            for (n in names) ui.item(n) { confirmDelete("「$n」的臉部特徵、聲紋和助理對他的記憶") { e.faceDb.remove(n); e.personMemory.clear(n); e.voicePrint.clear(n) } }
         }
         val btns = mutableListOf<SheetUi.Btn>()
         if (names.isNotEmpty()) btns += SheetUi.Btn("全部刪除", SheetUi.Kind.DANGER) {
@@ -925,10 +951,21 @@ class MainActivity : AppCompatActivity() {
         }
         ui.note("使用內建的免費雲端 AI（Groq 優先，Google Gemini 備用），不用設定：Groq 失敗就自動換 Gemini，都失敗就重複聽到的話。" +
             "大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；" +
-            "不送畫面或人臉；鏡頭前認出的家人，會送他的名字和助理對他的記憶（別人的不送）。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。")
+            "不送畫面或人臉；鏡頭前或聽聲音認出的家人，會送他的名字和助理對他的記憶（別人的不送）。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。")
         ui.note("字幕也是在這支手機上辨識，聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。" +
             "要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。")
         engine?.captionError?.let { ui.note("⚠️ 字幕：$it") }
+        ui.toggle("🎙️ 聽聲音認出是誰在說話（聲紋）",
+            "家人單獨在鏡頭前、被認出時說的話會學他的聲音；學幾句之後，不在鏡頭前也認得出是爸爸還是媽媽說的（字幕會寫「爸爸：…」）。" +
+                "全部在手機上，聲音和聲紋都不上傳；第一次用會下載約 ${VoicePrint.DOWNLOAD_MB} MB",
+            { sound.voicePrint }) { on ->
+            sound.voicePrint = on
+            if (on) engine?.voicePrint?.ensureModel()
+        }
+        engine?.voicePrint?.let { vp ->
+            vp.error?.let { ui.note("⚠️ $it") }
+            ui.buttons(ui.button("家人的聲紋（${vp.people().size} 人）") { ui.dismiss(); showVoicePrints() })
+        }
         if (Captioner.modelReady(this)) ui.buttons(ui.button("刪除字幕模型（釋放 ${Captioner.DOWNLOAD_MB} MB）") {
             ui.dismiss()
             sound.captions = false

@@ -41,6 +41,7 @@ const VOICE_TOGGLES = {
   WATER_ALERT: ["robotWaterAlert", "地上有水提醒", false],
   OBSTACLES: ["robotObstacles", "地上障礙物偵測", false],
   DEPTH: ["robotDepth", "估距離", false],
+  VOICEPRINT: ["voicePrint", "聽聲音認出是誰在說話（聲紋）", false],
 };
 import { fetchModelText, fetchModelBuffer, BACKENDS, gpuBroken } from "./runtime.js";
 import { SoundMonitor } from "./sound.js";
@@ -48,6 +49,7 @@ import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
+import { voicePrints } from "./voiceprint.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels } from "./robot.js";
 
 const PAUSE_MS = 10 * 60000;
@@ -110,9 +112,16 @@ export class Engine {
       personMemory, () => this.familyOnCamera());
     /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
     this.familySeen = new Map();
-    this.caption.onFinal = (t) => {
+    this.caption.onStarted = () => this.syncVoiceprint();
+    this.caption.onFinal = (t, voice, emb) => {
+      // 聲紋：家人「單獨」在鏡頭前（2 秒內）就學他的聲音
+      let who = settings.voicePrint ? voice : null;
+      if (settings.voicePrint && emb) {
+        const cam = this.familyOnCamera(2000);
+        if (cam.length === 1 && (!who || who === cam[0]) && voicePrints.learn(cam[0], emb)) { who = cam[0]; this.syncVoiceprint(); }
+      }
       if (!settings.parrot) return;
-      if (settings.parrotAi) this.responder.heard(t); else speaker.parrot(t);
+      if (settings.parrotAi) this.responder.heard(t, who); else speaker.parrot(t);
     };
   }
 
@@ -634,6 +643,7 @@ export class Engine {
   /** 用說的改設定（和設定畫面的開關一樣的效果） */
   setToggle(key, on) {
     settings[key] = on;
+    if (key === "voicePrint") this.syncVoiceprint();
     const part = { faces: "face", pets: "pet", customItems: "custom", gestures: "gesture" }[key];
     if (!on && part) this.unload(part);
     if (key === "customItems" || key === "robotObstacles") this.customItemsChanged = true;
@@ -642,10 +652,13 @@ export class Engine {
 
   /** 說「幫我找○○」：先說上次在哪裡看到，再開始找（看到時提醒） */
   /** 現在（最近 10 秒）鏡頭前認出的登記家人 */
-  familyOnCamera() {
+  familyOnCamera(withinMs = 10000) {
     const now = performance.now();
-    return [...this.familySeen].filter(([, t]) => now - t < 10000).map(([n]) => n).sort();
+    return [...this.familySeen].filter(([, t]) => now - t < withinMs).map(([n]) => n).sort();
   }
+
+  /** 把聲紋開關和家人的聲紋交給字幕的背景執行緒 */
+  syncVoiceprint() { this.caption.setVoiceprint(!!settings.voicePrint, voicePrints.all()); }
 
   findByVoice(name) {
     const list = [...FINDABLE];

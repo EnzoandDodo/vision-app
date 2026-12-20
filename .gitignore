@@ -30,3 +30,5 @@ scripts/asr_out/
 app/src/main/assets/asr_*
 scripts/tts_work/
 scripts/tts_out/
+scripts/spk_work/
+scripts/spk_out/

@@ -10,6 +10,7 @@ import { petSpecies, petName } from "./pet.js";
 import { progress } from "./runtime.js";
 import { idb } from "./storage.js";
 import { personMemory } from "./memory.js";
+import { voicePrints, SPEAKER_MB, MIN_SAMPLES, MAX_SAMPLES } from "./voiceprint.js";
 import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
 import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
 import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./update.js";
@@ -611,6 +612,19 @@ function checkpointActions(n) {
   ]);
 }
 
+/** 家人的聲紋：學了幾句；點一下刪除 */
+function voicePrintSheet() {
+  const people = voicePrints.people();
+  listSheet("🎙️ 家人的聲紋", people.length ? people.map((p) => {
+    const n = voicePrints.count(p);
+    return {
+      label: p, sub: n >= MIN_SAMPLES ? `已學 ${n} 句，認得出　點一下刪除` : `已學 ${n} 句，再 ${MIN_SAMPLES - n} 句就認得出　點一下刪除`,
+      onClick: () => confirmSheet(`刪除${p}的聲紋？`, "刪除後要重新學。", "刪除", () => { voicePrints.clear(p); engine.syncVoiceprint(); toast("已刪除"); voicePrintSheet(); }),
+    };
+  }) : [{ label: "（還沒有學到任何人的聲音）" }], [{ label: "關閉" }],
+  h("p", { class: "note" }, `登記的家人單獨站在鏡頭前、被認出時說話，就會學他的聲音（每人留最近 ${MAX_SAMPLES} 句）；學滿 ${MIN_SAMPLES} 句後，不在鏡頭前也認得出是誰說的。要先打開字幕。聲紋只存在這個瀏覽器。認錯人的話，刪掉重學。`));
+}
+
 /** 助理的記憶：每個家人各自一份，只存在這個瀏覽器 */
 function memorySheet() {
   const people = personMemory.people();
@@ -625,13 +639,13 @@ function memorySheet() {
   listSheet("🧠 助理的記憶", items, [
     ...people.map((p) => ({ label: `忘掉${p}的全部`, kind: "danger", onClick: () => confirmSheet(`刪除${p}的全部記憶？`, "刪除後無法復原。", "刪除", () => { personMemory.clear(p); toast("已刪除"); memorySheet(); }) })),
     { label: "關閉" },
-  ], h("p", { class: "note" }, "家人站在鏡頭前、認出是誰時，跟助理說「記住我喜歡喝無糖咖啡」「記起來我每天八點吃藥」它就會記住；之後問「我喜歡喝什麼」會照記憶回答。說「忘掉咖啡的事」「忘掉全部」可以刪。記憶只存在這個瀏覽器；只有那個人在鏡頭前時才把他的記憶送給雲端 AI。「回到預設值」不會刪記憶。"));
+  ], h("p", { class: "note" }, "家人站在鏡頭前（或聽聲音認得出是誰）時，跟助理說「記住我喜歡喝無糖咖啡」「記起來我每天八點吃藥」它就會記住；之後問「我喜歡喝什麼」會照記憶回答。說「忘掉咖啡的事」「忘掉全部」可以刪。記憶只存在這個瀏覽器；只有那個人在鏡頭前時才把他的記憶送給雲端 AI。「回到預設值」不會刪記憶。"));
 }
 
 function faceList() {
   const names = engine.faceDb.names();
   listSheet(`人臉名單（${names.length} 人）`, names.length ? names.map((n) => ({
-    label: n, onClick: () => confirmSheet(`刪除「${n}」的臉部特徵和助理對他的記憶？`, "刪除後無法復原。", "刪除", async () => { await engine.faceDb.remove(n); personMemory.clear(n); toast("已刪除"); }),
+    label: n, onClick: () => confirmSheet(`刪除「${n}」的臉部特徵、聲紋和助理對他的記憶？`, "刪除後無法復原。", "刪除", async () => { await engine.faceDb.remove(n); personMemory.clear(n); voicePrints.clear(n); engine.syncVoiceprint(); toast("已刪除"); }),
   })) : [{ label: "（尚未登記任何人）" }], [
     { label: "全部刪除", kind: "danger", onClick: () => confirmSheet("刪除所有人的臉部特徵？", "刪除後無法復原。", "刪除", async () => { await engine.faceDb.clear(); toast("已刪除"); }) },
     { label: "新增", kind: "primary", onClick: enrollFace },
@@ -838,6 +852,11 @@ function showSettings() {
     caps.captions ? aiReplyRows() : null,
     h("p", { class: "note" }, "字幕也是在這台裝置上辨識（中文、英文、粵語、日文、韓文），聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。"),
     engine.caption.error ? h("p", { class: "note" }, "⚠️ 字幕：" + engine.caption.error) : null,
+    caps.captions ? toggleRow("🎙️ 聽聲音認出是誰在說話（聲紋）",
+      `家人單獨在鏡頭前、被認出時說的話會學他的聲音；學幾句之後，不在鏡頭前也認得出是爸爸還是媽媽說的（字幕會寫「爸爸：…」）。全部在這台裝置上，聲音和聲紋都不上傳；第一次用會下載約 ${SPEAKER_MB} MB`,
+      settings.voicePrint, (v) => engine.setToggle("voicePrint", v)) : null,
+    engine.caption.spkError ? h("p", { class: "note" }, "⚠️ 聲紋：" + engine.caption.spkError) : null,
+    caps.captions ? h("div", { class: "buttons" }, h("button", { class: "btn", onclick: voicePrintSheet }, `家人的聲紋（${voicePrints.people().length} 人）`)) : null,
     tg("soundPetVoice", "寵物叫時唸名字", "聽到狗叫或貓叫、畫面上也看到登記的寵物時唸「○○在叫」"),
     h("div", { class: "buttons" },
       h("button", { class: "btn", onclick: showRecentSounds }, "最近聽到的"),
@@ -1011,7 +1030,7 @@ function aiReplyRows() {
         if (el) el.replaceChildren(`☁ 目前雲端 AI：${r.current()}`, h("br"), `狀態：${r.status}${r.lastMs ? `（${Math.round(r.lastMs)} ms）` : ""}`);
       },
     }, "切換到下一個雲端 AI"), h("button", { class: "btn", onclick: memorySheet }, `🧠 助理的記憶（${personMemory.count()}）`)),
-    h("p", { class: "note" }, "使用內建的免費雲端 AI（Groq 優先，Google Gemini 備用），不用設定：Groq 失敗就自動換 Gemini，都失敗就重複聽到的話。大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面或人臉；鏡頭前認出的家人，會送他的名字和助理對他的記憶（別人的不送）。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。"),
+    h("p", { class: "note" }, "使用內建的免費雲端 AI（Groq 優先，Google Gemini 備用），不用設定：Groq 失敗就自動換 Gemini，都失敗就重複聽到的話。大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面或人臉；鏡頭前或聽聲音認出的家人，會送他的名字和助理對他的記憶（別人的不送）。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。"),
   );
 }
 

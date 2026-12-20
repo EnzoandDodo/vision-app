@@ -6,6 +6,7 @@
 //  - 簡體 → 臺灣正體（OpenCC 對照表）
 // 聲音和文字都只在這台裝置：文字只傳回畫面顯示，不存。
 import { fetchModel, fetchModelText, createSession, progress, ort } from "./runtime.js";
+import { features as spkFeatures, normalize, identify, cos, MIN_SECONDS } from "./voiceprint.js";
 
 const RATE = 16000, WIN = 512;
 const START = 0.5, KEEP = 0.35, END_SILENCE = RATE * 0.6, PRE_ROLL = RATE * 0.5, MAX_SENTENCE = RATE * 15;
@@ -169,6 +170,38 @@ async function init() {
   asr = await createSession(await fetchModel("sense_voice.onnx"), "wasm");   // int8：只用 CPU
 }
 
+// ---------------- 聲紋（認出是誰在說話） ----------------
+let spk = null, spkOn = false, spkLoading = null, prints = {};
+async function loadSpeaker() {
+  const old = progress.onProgress;
+  progress.onProgress = (got, total) => postMessage({ type: "spkProgress", got, total });
+  let bytes, check;
+  try {
+    bytes = await fetchModel("speaker.onnx");
+    check = JSON.parse(await fetchModelText("speaker_check.json"));
+  } finally { progress.onProgress = old; }
+  // 下載完才排進訊息佇列：和字幕辨識輪流跑，不同時執行
+  const job = chain.then(async () => {
+    const s = await createSession(bytes, "wasm");
+    const c = cos(await embed(Float32Array.from(check.samples), s), check.embedding);
+    if (c < 0.999) throw new Error(`聲紋自我檢查失敗（${c.toFixed(4)}）`);
+    spk = s;
+    postMessage({ type: "spkReady" });
+  });
+  chain = job.catch(() => {});   // 失敗也不能卡住後面的訊息
+  await job;
+}
+async function embed(samples, s = spk) {
+  const f = spkFeatures(samples);
+  const r = await s.run({ x: new ort.Tensor("float32", f.data, [1, f.frames, 80]) });
+  return normalize(r.embedding.data);
+}
+async function speakerOf(all) {
+  if (!spkOn || !spk || all.length < RATE * MIN_SECONDS) return {};   // 模型還在下載就先不認
+  const emb = await embed(all);
+  return { emb, who: identify(prints, emb) };
+}
+
 async function vadProb(w) {
   const r = await vad.run({ x: new ort.Tensor("float32", w, [1, WIN]), h: new ort.Tensor("float32", vadH, [2, 1, 64]), c: new ort.Tensor("float32", vadC, [2, 1, 64]) });
   vadH = Float32Array.from(r.new_h.data); vadC = Float32Array.from(r.new_c.data);
@@ -210,10 +243,13 @@ function show(partial, now, onlyExpire = false) {
   if (text !== shown) { shown = text; postMessage({ type: "caption", text, ms: lastMs }); }
 }
 
-async function decode(chunks) {
+function join(chunks) {
   const n = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n);
   let o = 0;
   for (const c of chunks) { all.set(c, o); o += c.length; }
+  return all;
+}
+async function decode(chunks, all = join(chunks)) {
   const t0 = performance.now();
   const text = convert(await recognize(all));
   lastMs = performance.now() - t0;
@@ -246,9 +282,14 @@ async function feed(raw, rate) {
       speech.chunks.push(w); speech.size += WIN;
       silence = p < KEEP ? silence + WIN : 0;
       if (silence >= END_SILENCE || speech.size >= MAX_SENTENCE) {
-        const text = await decode(speech.chunks);
+        const all = join(speech.chunks);
+        const text = await decode(null, all);
         speech = null;
-        if (text) { finals.push([now, text]); postMessage({ type: "final", text }); }
+        if (text) {
+          const { emb, who } = await speakerOf(all);
+          finals.push([now, who ? `${who}：${text}` : text]);
+          postMessage({ type: "final", text, who: who || null, emb: emb || null });
+        }
         while (finals.length > 2) finals.shift();
         show(null, now);
       }
@@ -281,6 +322,11 @@ onmessage = (e) => {
       if (m.type === "init") { await init(); postMessage({ type: "ready" }); }
       else if (m.type === "audio") { if (m.muted) mute(m.rate); else await feed(m.samples, m.rate); }
       else if (m.type === "reset") reset();
+      else if (m.type === "voiceprint") {
+        spkOn = !!m.on; prints = m.prints || {};
+        // 第一次打開：在背景下載、載入模型（不擋字幕）
+        if (spkOn && !spk) spkLoading ??= loadSpeaker().catch((e) => { spkLoading = null; postMessage({ type: "spkError", message: e.message || String(e) }); });
+      }
       else if (m.type === "recognize") { const t = await recognize(m.samples); postMessage({ type: "result", id: m.id, text: t, tw: convert(t) }); }
     } catch (err) {
       postMessage({ type: "error", message: err.message || String(err), during: m.type });

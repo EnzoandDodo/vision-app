@@ -127,6 +127,9 @@ def copy_assets():
     # 台灣腔女聲（download_tts_models.py 產生）
     for p in sorted((ROOT / "tts_out").iterdir()):
         shutil.copy(p, OUT / p.name)
+    # 聲紋（download_speaker_model.py 產生）
+    for p in sorted((ROOT / "spk_out").iterdir()):
+        shutil.copy(p, OUT / p.name)
 
 
 def split_and_manifest():
