@@ -53,6 +53,7 @@ jobs:
           python export_clap.py
           python export_robot_models.py
           python download_asr_models.py
+          python download_tts_models.py
           node ../web/tools/test_bpe.mjs clap_out/clap_bpe.json clap_work/bpe_samples.json
           # 網頁版（PWA）用的 ONNX 模型（要在上面幾個之後跑）
           python export_web_models.py

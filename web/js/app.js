@@ -3,6 +3,7 @@ import { Engine, FEATURE_NAMES, BACKENDS } from "./engine.js";
 import { settings, caps, clapOn } from "./settings.js";
 import { labelName, labelColor, FACE_COLORS, faceText, NAMES, CAT, DOG, Vocab } from "./labels.js";
 import { speaker, push, ago, FINDABLE, voiceGender } from "./alerts.js";
+import { breeze } from "./breeze.js";
 import { Recorder, RecordingStore, formatTime, entryAt, exportVideo } from "./recorder.js";
 import { GESTURE_LABELS, ACTIONS, GestureMap } from "./gesture.js";
 import { petSpecies, petName } from "./pet.js";
@@ -902,13 +903,41 @@ function voiceRows() {
   const label = (v) => `${v.name.replace(/^Microsoft\s*/, "").replace(/\s*-\s*Chinese.*$/, "")}${voiceGender(v) ? "（" + voiceGender(v) + "）" : ""}${v.localService ? "" : " ☁"}`;
   const opts = [["", "自動（台灣、不連網、女聲優先）"], ...vs.map((v) => [v.name, label(v)])];
   return h("div", {},
-    h("div", { class: "row" }, h("div", { class: "label" }, "聲音"),
+    breezeToggle(),
+    h("div", { class: "row" }, h("div", { class: "label" }, settings.voiceBreeze ? "有英文時用的聲音" : "聲音"),
       pick(opts, settings.voiceName || "", (v) => { settings.voiceName = v; speaker.applyVoice(); speaker.say("你好，我是台灣的聲音", true, true); })),
     h("div", { class: "row" }, h("div", { class: "label" }, "音高"),
       pick([[1, "正常"], [1.15, "高一點"], [1.3, "更高"]], settings.voicePitch || 1, (v) => { settings.voicePitch = v; speaker.say("這樣的聲音可以嗎", true, true); })),
     vs.some((v) => !v.localService) ? h("p", { class: "note" }, "☁ 是線上語音：念的文字會送到瀏覽器廠商（例如微軟、Google）的伺服器。想完全不連網請選沒有 ☁ 的。") : null,
     vs.some((v) => /zh[-_]TW/i.test(v.lang)) ? null : h("p", { class: "note" }, "⚠️ 這台裝置沒有台灣中文聲音。Windows：設定 → 時間與語言 → 語音 → 新增語音 → 中文（台灣）；iPhone：設定 → 輔助使用 → 朗讀內容 → 聲音 → 中文（台灣）→ 美佳。"),
   );
+}
+
+const BREEZE_MB = 124;
+/** 台灣腔女聲（聯發科 Breeze2）：在這台裝置上合成，選了才下載模型 */
+function breezeToggle() {
+  return toggleRow("🇹🇼 台灣腔女聲（Breeze2，推薦）",
+    `聯發科開源的台灣中文語音，在這台裝置上合成、不用網路；第一次要下載約 ${BREEZE_MB} MB（手機上比較慢、比較耗電）`,
+    settings.voiceBreeze, async (v) => {
+      settings.voiceBreeze = v;
+      if (!v) { breeze.ready && breeze.stop(); speaker.applyVoice(); speaker.say("改回原本的聲音", true, true); return; }
+      breeze.unlock();
+      let last = -1;
+      breeze.onProgress = (got, total) => {
+        const p = Math.floor(got * 100 / total);
+        if (p !== last && p % 5 === 0) { last = p; toast(`下載台灣腔女聲 ${p}%`, 3000); }
+      };
+      if (!breeze.ready) toast(`下載台灣腔女聲（約 ${BREEZE_MB} MB，只有第一次）…`, 4000);
+      try {
+        await speaker.loadBreeze();
+        toast("台灣腔女聲可以用了");
+        speaker.say("你好，我是台灣的聲音，今天天氣很好", true, true);
+      } catch (e) {
+        settings.voiceBreeze = false;
+        speaker.applyVoice();
+        toast("台灣腔女聲無法使用：" + (e.message || e), 6000);
+      }
+    });
 }
 
 function parrotToggle() {

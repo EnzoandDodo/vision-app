@@ -20,6 +20,7 @@ const DEFAULTS = {
   aiName: "小鸚",         // AI 助理的名字
   aiLast: "gemini",       // 上一次成功回覆的雲端 AI（gemini／groq），下次先用它
   voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
+  voiceBreeze: false,     // 用台灣腔女聲 Breeze2（聯發科，在裝置上合成；選了才下載模型）
   voicePitch: 1,
   captions: false,        // 說話字幕（語音轉文字，只顯示在畫面上）   // clapEnabled null：電腦預設開、手機預設關
   // 居家機器人（跌倒、房間、危險、檢查點預設開；障礙物、距離預設關）

@@ -124,6 +124,9 @@ def copy_assets():
     # 說話字幕（download_asr_models.py 產生）
     for p in sorted((ROOT / "asr_out").iterdir()):
         shutil.copy(p, OUT / p.name)
+    # 台灣腔女聲（download_tts_models.py 產生）
+    for p in sorted((ROOT / "tts_out").iterdir()):
+        shutil.copy(p, OUT / p.name)
 
 
 def split_and_manifest():

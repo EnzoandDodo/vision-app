@@ -111,6 +111,11 @@ class VoiceSettings(context: Context) {
         get() = prefs.getString("voice_name", "") ?: ""
         set(v) = prefs.edit().putString("voice_name", v).apply()
 
+    /** 用台灣腔女聲 Breeze2（聯發科，手機上合成；要先下載模型） */
+    var breeze: Boolean
+        get() = prefs.getBoolean("voice_breeze", false)
+        set(v) = prefs.edit().putBoolean("voice_breeze", v).apply()
+
     /** 音高：1.0 正常，越大越高（聽起來比較像女生、小孩） */
     var pitch: Float
         get() = prefs.getFloat("voice_pitch", 1f)

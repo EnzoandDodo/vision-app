@@ -2,6 +2,8 @@
 import { settings, caps } from "./settings.js";
 import { KNIFE, SCISSORS, NAMES, Vocab, labelName } from "./labels.js";
 import { idb } from "./storage.js";
+import { breeze } from "./breeze.js";
+import { hasLatin } from "./speechtext.js";
 
 // ---- 語音 ----
 const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
@@ -24,20 +26,33 @@ export const speaker = {
     return speechSynthesis.getVoices().filter((v) => /^(zh|cmn)/i.test(v.lang)).sort((a, b) => rank(a) - rank(b));
   },
   applyVoice() {
+    if (settings.voiceBreeze) {
+      this.status = breeze.error ? `台灣腔女聲無法使用：${breeze.error}（改用瀏覽器的聲音）`
+        : breeze.ready ? "可用（台灣腔女聲 Breeze2；有英文的句子用瀏覽器的聲音）" : "台灣腔女聲載入中…";
+    }
     if (!("speechSynthesis" in window)) return;
     const vs = this.voices();
     this.voice = vs.find((v) => v.name === settings.voiceName) || vs[0] || null;
     const all = speechSynthesis.getVoices().length;
-    this.status = this.voice ? `可用（${this.voice.name}${voiceGender(this.voice) ? "，" + voiceGender(this.voice) : ""}）`
+    if (!settings.voiceBreeze) this.status = this.voice ? `可用（${this.voice.name}${voiceGender(this.voice) ? "，" + voiceGender(this.voice) : ""}）`
       : (all ? "沒有中文語音，請到系統設定下載" : "載入中…");
   },
   init() {
-    if (!("speechSynthesis" in window)) { this.status = "這個瀏覽器沒有語音功能"; return; }
+    if (settings.voiceBreeze) this.loadBreeze();
+    if (!("speechSynthesis" in window)) { if (!settings.voiceBreeze) this.status = "這個瀏覽器沒有語音功能"; return; }
     this.applyVoice();
     speechSynthesis.onvoiceschanged = () => this.applyVoice();
   },
+  /** 載入台灣腔女聲（選了才載入；之後從瀏覽器快取） */
+  loadBreeze() {
+    const p = breeze.load();
+    p.then(() => this.applyVoice(), () => this.applyVoice());
+    this.applyVoice();
+    return p;
+  },
   /** iOS 要在使用者點擊時先講一次，之後才能自動播報 */
   unlock() {
+    if (settings.voiceBreeze) breeze.unlock();
     if (this.unlocked || !("speechSynthesis" in window)) return;
     this.unlocked = true;
     const u = new SpeechSynthesisUtterance(" ");
@@ -46,10 +61,18 @@ export const speaker = {
   },
   /** force：試聽、鸚鵡模式（語音播報關著也念） */
   say(text, urgent = false, force = false) {
-    if ((!settings.voice && !force) || !("speechSynthesis" in window)) return;
+    if (!settings.voice && !force) return;
     const clean = text.replace(EMOJI, "").trim();
     if (!clean) return;
-    if (urgent) speechSynthesis.cancel();
+    // 台灣腔女聲：選了、載入好、句子裡沒有英文才用
+    if (settings.voiceBreeze && breeze.ready && !hasLatin(clean)) {
+      if (urgent && "speechSynthesis" in window) speechSynthesis.cancel();
+      this.lastActive = performance.now();
+      breeze.speak(clean, urgent);
+      return;
+    }
+    if (!("speechSynthesis" in window)) return;
+    if (urgent) { speechSynthesis.cancel(); breeze.ready && breeze.stop(); }
     const u = new SpeechSynthesisUtterance(clean);
     u.lang = this.voice?.lang || "zh-TW";
     if (this.voice) u.voice = this.voice;
@@ -62,12 +85,12 @@ export const speaker = {
   parrot(text) { this.say(text, false, true); },
   /** 正在念或剛念完 0.8 秒內：麥克風聽到的是自己，字幕不辨識 */
   busy() {
-    if (!("speechSynthesis" in window)) return false;
     const now = performance.now();
-    if (speechSynthesis.speaking || speechSynthesis.pending) this.lastActive = now;
+    if (breeze.busy()) this.lastActive = now;
+    if ("speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending)) this.lastActive = now;
     return now - this.lastActive < 800;
   },
-  stop() { if ("speechSynthesis" in window) speechSynthesis.cancel(); },
+  stop() { if (breeze.ready) breeze.stop(); if ("speechSynthesis" in window) speechSynthesis.cancel(); },
   greet(faces, petNames) {
     if (!settings.voice) return;
     const now = performance.now();

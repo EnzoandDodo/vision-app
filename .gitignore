@@ -28,3 +28,5 @@ app/libs/*.aar
 scripts/asr_work/
 scripts/asr_out/
 app/src/main/assets/asr_*
+scripts/tts_work/
+scripts/tts_out/

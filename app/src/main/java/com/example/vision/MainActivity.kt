@@ -1096,7 +1096,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val sample = "你好，我是台灣的聲音，今天天氣很好"
-        ui.item(if (voice.voiceName.isEmpty()) "✓ 自動（台灣中文）" else "自動（台灣中文）", "用語音引擎預設的台灣中文聲音") {
+        // 台灣腔女聲（聯發科 Breeze2）：在手機上合成，第一次要下載模型
+        val breezeReady = BreezeVoice.modelReady(this)
+        val useBreeze = {
+            voice.breeze = true; speaker.applyVoice(); speaker.say(sample, urgent = true, force = true)
+            toast("已選：台灣腔女聲（Breeze2）", long = true)
+        }
+        ui.item((if (voice.breeze && breezeReady) "✓ " else "") + "🇹🇼 台灣腔女聲（Breeze2，推薦）",
+            "聯發科開源的台灣中文語音，在手機上合成、不用網路" +
+                if (breezeReady) "" else "；第一次要下載約 ${BreezeVoice.DOWNLOAD_MB} MB") {
+            if (breezeReady) { useBreeze(); return@item }
+            ui.dismiss()
+            downloadModel("下載台灣腔女聲…", { c, p -> BreezeVoice.download(this, c, p) }, useBreeze) {}
+        }
+        if (breezeReady) ui.note("台灣腔女聲：有英文的句子會改用下面選的手機聲音念；音高設定只對手機聲音有效。")
+        ui.item(if (!voice.breeze && voice.voiceName.isEmpty()) "✓ 自動（台灣中文）" else "自動（台灣中文）", "用語音引擎預設的台灣中文聲音") {
+            voice.breeze = false
             voice.voiceName = ""; speaker.applyVoice(); speaker.say(sample, urgent = true, force = true)
             toast("已選：自動")
         }
@@ -1105,8 +1120,9 @@ class MainActivity : AppCompatActivity() {
         for (v in list) {
             if (v.locale.country != lastCountry) { lastCountry = v.locale.country; n = 0 }
             n++
-            val mark = if (v.name == voice.voiceName) "✓ " else ""
+            val mark = if (!voice.breeze && v.name == voice.voiceName) "✓ " else ""
             ui.item("$mark${v.locale.getDisplayName(java.util.Locale.TAIWAN)} 聲音 $n", v.name) {
+                voice.breeze = false
                 voice.voiceName = v.name; speaker.applyVoice(); speaker.say(sample, urgent = true, force = true)
                 toast("已選：${v.locale.getDisplayName(java.util.Locale.TAIWAN)} 聲音 $n（不喜歡可以再選）", long = true)
             }
@@ -1116,6 +1132,14 @@ class MainActivity : AppCompatActivity() {
         }
         ui.buttons(ui.button("開啟手機的語音設定") {
             try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (_: Exception) { toast("找不到語音設定") }
+        })
+        if (breezeReady) ui.buttons(ui.button("刪除台灣腔女聲模型（釋放 ${BreezeVoice.DOWNLOAD_MB} MB）") {
+            ui.dismiss()
+            voice.breeze = false
+            speaker.stop()
+            BreezeVoice.deleteModel(this)
+            speaker.applyVoice()
+            toast("已刪除，改用手機內建的聲音")
         })
         ui.show()
     }
@@ -1141,21 +1165,28 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun downloadCaptionModel(onDone: () -> Unit, onFail: () -> Unit) {
+    private fun downloadCaptionModel(onDone: () -> Unit, onFail: () -> Unit) =
+        downloadModel("下載字幕模型…", { c, p -> Captioner.download(this, c, p) }, onDone, onFail)
+
+    /** 下載模型的進度視窗（字幕、台灣腔語音共用） */
+    private fun downloadModel(
+        title: String, download: (cancel: () -> Boolean, progress: (Int) -> Unit) -> String?,
+        onDone: () -> Unit, onFail: () -> Unit,
+    ) {
         val ui = SheetUi(this)
-        ui.title("下載字幕模型…")
+        ui.title(title)
         val bar = ui.progress()
         val pct = TextView(this).apply { setTextColor(SheetUi.DIM); text = "0%" }
         ui.body.addView(pct)
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         ui.show(SheetUi.Btn("取消") { cancelled.set(true) }, cancelable = false)
         Thread({
-            val err = Captioner.download(this, { cancelled.get() }) { p -> runOnUiThread { bar.progress = p; pct.text = "$p%" } }
+            val err = download({ cancelled.get() }) { p -> runOnUiThread { bar.progress = p; pct.text = "$p%" } }
             runOnUiThread {
                 ui.dismiss()
                 if (err == null) onDone() else { if (!cancelled.get()) toast(err, long = true); onFail() }
             }
-        }, "caption-download").start()
+        }, "model-download").start()
     }
 
     private fun showRecentSounds() {

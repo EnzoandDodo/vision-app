@@ -15,6 +15,9 @@ import java.util.Locale
  * - 同一個人 / 同一隻寵物 10 分鐘內只打招呼一次
  */
 class Speaker(context: Context, private val voice: VoiceSettings) {
+    private val appContext = context.applicationContext
+    /** 台灣腔女聲（選了、模型也下載好才用；沒有就用手機內建的聲音） */
+    private var breezeVoice: BreezeVoice? = null
 
     companion object {
         private const val TAG = "Speaker"
@@ -55,15 +58,29 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
 
     private fun isTW(v: Voice) = v.locale.country.equals("TW", true)
 
+    /** 要念的這句用不用 Breeze：選了、模型在、沒出錯，而且句子裡沒有英文 */
+    private fun breeze(text: String): BreezeVoice? {
+        if (!voice.breeze || SpeechText.hasLatin(text)) return null
+        val b = breezeVoice ?: synchronized(this) {
+            breezeVoice ?: if (BreezeVoice.modelReady(appContext)) BreezeVoice(appContext).also { breezeVoice = it } else null
+        }
+        return b?.takeIf { it.error == null }
+    }
+
     /** 套用設定裡選的聲音和音高（設定改了也呼叫） */
     fun applyVoice(): String {
-        if (!ready) return status
-        tts.setPitch(voice.pitch)
-        val name = voice.voiceName
-        val chosen = voices().firstOrNull { it.name == name }
-        if (chosen != null && tts.setVoice(chosen) == TextToSpeech.SUCCESS) {
-            status = "可用（${voiceLabel(chosen)}）"
-        } else status = pickLanguage()
+        if (ready) {
+            tts.setPitch(voice.pitch)
+            val chosen = voices().firstOrNull { it.name == voice.voiceName }
+            status = if (chosen != null && tts.setVoice(chosen) == TextToSpeech.SUCCESS) "可用（${voiceLabel(chosen)}）" else pickLanguage()
+        }
+        if (voice.breeze && BreezeVoice.modelReady(appContext)) {
+            if (breezeVoice == null) synchronized(this) {
+                if (breezeVoice == null) breezeVoice = BreezeVoice(appContext).also { it.warmUp() }
+            }
+            status = breezeVoice?.error?.let { "台灣腔女聲無法使用：$it（改用手機內建的聲音）" }
+                ?: "可用（台灣腔女聲 Breeze2；有英文的句子用手機內建的聲音）"
+        }
         return status
     }
 
@@ -83,21 +100,30 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
     /** @param urgent 警報：插隊，打斷正在唸的 */
     /** @param force 試聽：語音播報關著也念 */
     fun say(text: String, urgent: Boolean = false, force: Boolean = false) {
-        if ((!voice.enabled && !force) || !ready) return
+        if (!voice.enabled && !force) return
         val clean = text.replace(EMOJI, "").trim()
         if (clean.isEmpty()) return
-        val mode = if (urgent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val b = breeze(clean)
+        if (b == null && !ready) return
         lastActive = SystemClock.elapsedRealtime()
+        if (b != null) {
+            if (urgent && ready) tts.stop()
+            b.speak(clean, flush = urgent)
+            return
+        }
+        if (urgent) breezeVoice?.stop()
+        val mode = if (urgent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         tts.speak(clean, mode, null, "u${utterance++}")
     }
 
     /** 鸚鵡模式：念出聽到的話（不看「語音播報」開關，只看鸚鵡模式自己的開關） */
     fun parrot(text: String) {
-        if (!ready) return
         val clean = text.replace(EMOJI, "").trim()
         if (clean.isEmpty()) return
+        val b = breeze(clean)
+        if (b == null && !ready) return
         lastActive = SystemClock.elapsedRealtime()
-        tts.speak(clean, TextToSpeech.QUEUE_ADD, null, "p${utterance++}")
+        if (b != null) b.speak(clean) else tts.speak(clean, TextToSpeech.QUEUE_ADD, null, "p${utterance++}")
     }
 
     /**
@@ -105,19 +131,20 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
      * 字幕不辨識，免得鸚鵡一直重複自己說的話。
      */
     fun busy(): Boolean {
-        if (!ready) return false
         val now = SystemClock.elapsedRealtime()
-        if (tts.isSpeaking) lastActive = now
+        if (breezeVoice?.busy() == true) lastActive = now
+        if (ready && tts.isSpeaking) lastActive = now
         return now - lastActive < ECHO_TAIL_MS
     }
 
     fun stop() {
+        breezeVoice?.stop()
         if (ready) tts.stop()
     }
 
     /** 分析執行緒每幀呼叫：家人和寵物第一次出現時打招呼 */
     fun greet(faces: List<FaceLabel>, petNames: Collection<String>) {
-        if (!voice.enabled || !ready) return
+        if (!voice.enabled) return
         val now = SystemClock.elapsedRealtime()
         if (voice.greetFamily) {
             faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }.distinct().forEach { name ->
@@ -138,6 +165,7 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
 
     fun close() {
         try {
+            breezeVoice?.close(); breezeVoice = null
             tts.stop(); tts.shutdown()
         } catch (e: Exception) {
             Log.w(TAG, "關閉語音失敗", e)
