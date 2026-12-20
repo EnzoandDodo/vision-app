@@ -26,10 +26,10 @@ const SYSTEM = `你是放在家裡的一支手機（或居家機器人）上的�
 - 用台灣正體中文、口語、像家人一樣自然；對方說英文或其他語言就用同樣的語言回。
 - 很短：通常一兩句、40 個字以內，因為是用念的。不要用條列、表情符號、網址、Markdown。
 - 你只能說話：看不到畫面、不能上網、不能操作家電或手機。被要求做做不到的事，就簡短說明做不到。
-- 不知道的事（例如今天的新聞、天氣）就說不知道，不要編。
+- 有人在跟你說話、但你不知道怎麼回（不知道答案、聽不懂意思、例如問今天的新聞或天氣）：不要編，reply 給 true、text 給空字串，裝置會把對方的話重複念一遍。
 - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
 
-只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回時給空字串）"}
+只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）"}
 `;
 
 /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
@@ -72,11 +72,15 @@ export class Responder {
         const heard = this.pending.splice(0);
         try { await this.ask(heard); } catch (e) {
           console.warn("AI 回覆失敗", e);
-          this.status = "連線失敗：" + (e.message || e);
+          this.status = "連線失敗：" + (e.message || e) + "（重複聽到的話）";
+          this.repeat(heard);
         }
       }
     } finally { this.inFlight = false; }
   }
+
+  /** AI 不知道怎麼回（或連不上）：像原本的鸚鵡一樣，重複聽到的話 */
+  repeat(heard) { this.speak(heard.join("，")); }
 
   async ask(heard) {
     if (performance.now() - this.lastAt > IDLE_RESET_MS) this.history = [];
@@ -121,12 +125,14 @@ export class Responder {
         : r.status === 429 ? `${name} 免費額度用完或太頻繁，請晚點再試（HTTP 429）`
         : r.status === 401 || r.status === 403 || /key/i.test(msg) ? `${name} 金鑰不對（HTTP ${r.status}）`
         : `${name} HTTP ${r.status}${msg ? "：" + msg : ""}`;
+      this.status += "（重複聽到的話）";
+      this.repeat(heard);
       return;
     }
     const out = provider === GROQ ? res.choices?.[0]?.message?.content || ""
       : (res.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
     const answer = parseAnswer(out);
-    if (!answer) { this.status = `看不懂 ${name} 的回覆（可能被安全審查擋下）`; return; }
+    if (!answer) { this.status = `看不懂 ${name} 的回覆（重複聽到的話）`; this.repeat(heard); return; }
 
     this.history.push({ user: true, text: user }, { user: false, text: JSON.stringify(answer) });
     this.lastAt = performance.now();
@@ -134,6 +140,9 @@ export class Responder {
     if (answer.reply && say) {
       this.status = `${name} 回覆：${say}`;
       this.speak(say);
+    } else if (answer.reply) {
+      this.status = `${name} 不知道怎麼回，重複問題`;
+      this.repeat(heard);
     } else {
       this.status = `${name} 判斷不用回（${heard.at(-1).slice(0, 20)}）`;
     }

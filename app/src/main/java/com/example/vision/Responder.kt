@@ -52,10 +52,10 @@ class Responder(
             - 用台灣正體中文、口語、像家人一樣自然；對方說英文或其他語言就用同樣的語言回。
             - 很短：通常一兩句、40 個字以內，因為是用念的。不要用條列、表情符號、網址、Markdown。
             - 你只能說話：看不到畫面、不能上網、不能操作家電或手機。被要求做做不到的事，就簡短說明做不到。
-            - 不知道的事（例如今天的新聞、天氣）就說不知道，不要編。
+            - 有人在跟你說話、但你不知道怎麼回（不知道答案、聽不懂意思、例如問今天的新聞或天氣）：不要編，reply 給 true、text 給空字串，裝置會把對方的話重複念一遍。
             - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
 
-            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回時給空字串）"}
+            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）"}
         """.trimIndent()
 
         /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
@@ -104,7 +104,8 @@ class Responder(
             }
             try { ask(heard) } catch (e: Exception) {
                 Log.w(TAG, "AI 回覆失敗", e)
-                status = "連線失敗：${e.message ?: e.javaClass.simpleName}"
+                status = "連線失敗：${e.message ?: e.javaClass.simpleName}（重複聽到的話）"
+                repeat(heard)
             }
         }
     }
@@ -147,7 +148,8 @@ class Responder(
                 404 -> "$name 找不到模型「$model」，請到設定改模型名稱"
                 429 -> "$name 免費額度用完或太頻繁，請晚點再試（HTTP 429）"
                 else -> "$name HTTP $code${msg?.let { "：$it" } ?: ""}"
-            }
+            } + "（重複聽到的話）"
+            repeat(heard)
             return
         }
 
@@ -161,7 +163,7 @@ class Responder(
             }
         } catch (e: Exception) { "" }
         val answer = parseAnswer(out)
-        if (answer == null) { status = "看不懂 $name 的回覆（可能被安全審查擋下）"; return }
+        if (answer == null) { status = "看不懂 $name 的回覆（重複聽到的話）"; repeat(heard); return }
 
         synchronized(lock) {
             history += Msg(true, user)
@@ -172,10 +174,16 @@ class Responder(
         if (answer.optBoolean("reply") && say.isNotEmpty()) {
             status = "$name 回覆：$say"
             speak(say)
+        } else if (answer.optBoolean("reply")) {
+            status = "$name 不知道怎麼回，重複問題"
+            repeat(heard)
         } else {
             status = "$name 判斷不用回（${heard.last().take(20)}）"
         }
     }
+
+    /** AI 不知道怎麼回（或連不上）：像原本的鸚鵡一樣，重複聽到的話 */
+    private fun repeat(heard: List<String>) = speak(heard.joinToString("，"))
 
     private fun geminiBody(convo: List<Msg>) = JSONObject()
         .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))
