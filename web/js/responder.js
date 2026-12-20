@@ -32,9 +32,10 @@ export const COMMANDS = {
   SET_OFF: "關掉一個設定（target 填設定名稱）",
   FIND: "幫忙找東西（target 填東西的名稱，例如 鑰匙、手機、遙控器、眼鏡）",
   LOCATION: "設定這台裝置現在的位置（target 填房間或地點，例如 客廳、廚房）",
+  RENAME: "幫你（助理）改名字（target 填新名字）",
 };
 /** 要有 target 的指令 */
-const WITH_TARGET = new Set(["SET_ON", "SET_OFF", "FIND", "LOCATION"]);
+const WITH_TARGET = new Set(["SET_ON", "SET_OFF", "FIND", "LOCATION", "RENAME"]);
 /** 內建金鑰：經這個網站的伺服器轉接（金鑰只在 Cloudflare，不在網頁裡） */
 const BUILTIN = "/api/ai";
 const IDLE_RESET_MS = 5 * 60000;
@@ -55,7 +56,7 @@ const SYSTEM = `你是放在家裡的一支手機（或居家機器人）上的�
 要回的時候：
 - 用台灣正體中文、口語、像家人一樣自然；對方說英文或其他語言就用同樣的語言回。
 - 很短：通常一兩句、40 個字以內，因為是用念的（介紹功能時可以到 80 個字）。不要用條列、表情符號、網址、Markdown。
-- 有人問你是誰、會做什麼、有什麼功能、能控制什麼：用兩三句介紹自己。你會聊天、回答問題，也能用說的控制這台裝置：放大縮小、拍照、開始和停止錄影、切換鏡頭、說出看到什麼、幫忙找東西、時間、電量、通知家人、暫停警報，還能打開或關掉各種設定（警報、語音播報、手勢、省電、居家機器人偵測…）。這時 action 給 "NONE"。
+- 有人問你是誰、會做什麼、有什麼功能、能控制什麼：用兩三句介紹自己。你會聊天、回答問題，也能用說的控制這台裝置：放大縮小、拍照、開始和停止錄影、切換鏡頭、說出看到什麼、幫忙找東西、時間、電量、通知家人、暫停警報，還能打開或關掉各種設定（警報、語音播報、手勢、省電、居家機器人偵測…），也可以幫自己改名字。這時 action 給 "NONE"。
 - 你只能說話：看不到畫面、不能上網、不能操作家電或手機。被要求做做不到的事，就簡短說明做不到。
 - 有人在跟你說話、但你不知道怎麼回（不知道答案、聽不懂意思、例如問今天的新聞或天氣）：不要編，reply 給 true、text 給空字串，裝置會把對方的話重複念一遍。
 - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
@@ -71,6 +72,7 @@ ${Object.entries(COMMANDS).map(([k, v]) => `${k}：${v}`).join("\n")}
 %TOGGLES%
 
 「幫我找鑰匙」「我的眼鏡在哪」用 FIND；「這裡是廚房」「把手機放到臥室了」用 LOCATION。
+有人要幫你改名字（「你改名叫小美」「以後叫你阿福」「我要叫你 Siri」）用 RENAME，target 填新名字（只填名字本身）；你可以改名，不要說做不到。
 
 只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回、或不知道怎麼回時給空字串）", "action": "指令名稱或 NONE", "target": "設定名稱、東西或位置（不用時給空字串）"}
 `;
@@ -229,6 +231,15 @@ export class Responder {
     const cmd = String(answer.action || "").trim().toUpperCase();
     const target = String(answer.target || "").trim();
     const key = target.toUpperCase();
+    // 改名字：直接在這裡改（和設定裡改名字一樣），下一句起就用新名字
+    if (cmd === "RENAME") {
+      const n = target.replace(/^[\s「」"。，！]+|[\s「」"。，！]+$/g, "").slice(0, 12);
+      if (!n) { this.speak("要叫我什麼名字呢？"); return; }
+      settings.aiName = n;
+      this.status = `${name} 指令：改名叫${n}`;
+      this.speak(`好，以後叫我${n}`);
+      return;
+    }
     const ok = cmd === "SET_ON" || cmd === "SET_OFF" ? !!this.toggles[key]
       : cmd === "FIND" || cmd === "LOCATION" ? !!target : !!COMMANDS[cmd];
     if (ok) {
