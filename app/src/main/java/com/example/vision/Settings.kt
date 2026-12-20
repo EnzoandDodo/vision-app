@@ -196,6 +196,8 @@ class SoundSettings(context: Context) {
         // 0.9.48：AI 回覆只用內建金鑰，刪掉舊版存的金鑰、模型、選擇
         val old = prefs.all.keys.filter { it.startsWith("sound_ai_key") || it.startsWith("sound_ai_model_") || it == "sound_ai_provider" }
         if (old.isNotEmpty()) prefs.edit().apply { old.forEach { remove(it) } }.apply()
+        // Groq 改成優先：舊版記住的 Gemini 改回 Groq 一次
+        if (!prefs.getBoolean("ai_groq_first_v1", false)) prefs.edit().remove("sound_ai_last").putBoolean("ai_groq_first_v1", true).apply()
     }
 
     /** AI 助理的名字（叫它的名字就是在跟它說話） */
@@ -203,9 +205,9 @@ class SoundSettings(context: Context) {
         get() = prefs.getString("sound_ai_name", "小鸚") ?: "小鸚"
         set(v) = prefs.edit().putString("sound_ai_name", v.trim()).apply()
 
-    /** 上一次成功回覆的雲端 AI（Responder.GEMINI／GROQ），下次先用它 */
+    /** 優先用的雲端 AI（預設 Groq；按「切換到下一個雲端 AI」才會改），失敗時自動換另一個 */
     var aiLast: String
-        get() = prefs.getString("sound_ai_last", Responder.GEMINI) ?: Responder.GEMINI
+        get() = prefs.getString("sound_ai_last", Responder.GROQ) ?: Responder.GROQ
         set(v) { if (v != aiLast) prefs.edit().putString("sound_ai_last", v).apply() }
 
     /** 要發出警報的聲音類別（null = 用預設） */

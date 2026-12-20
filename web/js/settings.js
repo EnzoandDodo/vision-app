@@ -18,7 +18,7 @@ const DEFAULTS = {
   parrot: false,          // 鸚鵡模式：念出字幕說完的句子
   parrotAi: true,         // 鸚鵡改成 AI 回覆（免費 AI；文字會送到 Google 或 Groq）；預設打開
   aiName: "小鸚",         // AI 助理的名字
-  aiLast: "gemini",       // 上一次成功回覆的雲端 AI（gemini／groq），下次先用它
+  aiLast: "groq",         // 優先用的雲端 AI（預設 Groq；按「切換到下一個雲端 AI」才會改），失敗時自動換另一個
   voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
   voiceBreeze: false,     // 用台灣腔女聲 Breeze2（聯發科，在裝置上合成；選了才下載模型）
   voicePitch: 1,
@@ -43,6 +43,7 @@ function load() {
       save();
     }
     // 網頁版會把整份設定（含預設值）存起來：AI 回覆改成預設打開時，舊的「關」也改成開一次；之後照使用者的
+    if (!cache.aiGroqV1) { cache.aiLast = "groq"; cache.aiGroqV1 = true; save(); }   // Groq 改成優先
     if (!cache.aiOnV1) { cache.parrotAi = true; cache.aiOnV1 = true; save(); }
     if (!cache.statsOffV1) { cache.showStats = false; cache.statsOffV1 = true; save(); }
     if (!cache.pushTopic) {

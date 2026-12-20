@@ -1,12 +1,12 @@
 // 鸚鵡模式「AI 回覆」：字幕說完的句子送給免費的 AI（Google Gemini 或 Groq），由 AI 判斷要不要回、回什麼，再念出來。
 // 和 Android 版 Responder.kt 相同：預設關、用內建金鑰（經這個網站的伺服器轉接）；只送文字、時間、目前位置（不送畫面、人臉、家人名字）；
-// 記住上一次成功的 AI，下次先用它；失敗就換下一個，全部失敗才重複聽到的話；
+// Groq 優先（按「切換到下一個雲端 AI」可改）；失敗就換下一個，全部失敗才重複聽到的話；
 // 對話只在記憶體、只記最近幾輪，安靜 5 分鐘就忘掉；等回覆時又聽到的話先收著，之後一起送。
 import { settings } from "./settings.js";
 
 export const GEMINI = "gemini", GROQ = "groq";
-/** 輪流用的雲端 AI（上一次成功的先用） */
-const PROVIDERS = [GEMINI, GROQ];
+/** 雲端 AI 的優先順序（Groq 先） */
+const PROVIDERS = [GROQ, GEMINI];
 const NAMES = { [GEMINI]: "Gemini", [GROQ]: "Groq" };
 /** 使用的模型（都是免費的） */
 const MODEL = { [GEMINI]: "gemini-flash-lite-latest", [GROQ]: "openai/gpt-oss-120b" };
@@ -113,7 +113,7 @@ export class Responder {
     this.loop();
   }
 
-  /** 目前（上一次成功、下次先用）的雲端 AI 和模型，例如「Gemini（gemini-flash-lite-latest）」 */
+  /** 目前優先用的雲端 AI 和模型，例如「Gemini（gemini-flash-lite-latest）」 */
   current() {
     const p = PROVIDERS.includes(settings.aiLast) ? settings.aiLast : PROVIDERS[0];
     return `${NAMES[p]}（${MODEL[p]}）`;
@@ -210,7 +210,7 @@ export class Responder {
     const user = `時間：${time}\n${loc ? `位置：${loc}\n` : ""}聽到：\n${heard.map((t) => `「${t}」`).join("\n")}\n`;
     const convo = [...this.history, { user: true, text: user }];
 
-    // 從上一次成功的 AI 開始；失敗就換下一個，全部失敗才重複聽到的話
+    // 從優先的 AI 開始；失敗就換下一個（成功了也不改優先順序），全部失敗才重複聽到的話
     const i = Math.max(0, PROVIDERS.indexOf(settings.aiLast));
     const errors = [];
     let answer = null, name = "";
@@ -219,7 +219,7 @@ export class Responder {
       const t0 = performance.now();
       try { answer = await this.tryProvider(provider, convo); } catch (e) { errors.push(`${name} ${e.message || e}`); }
       this.lastMs = performance.now() - t0;
-      if (answer) { if (settings.aiLast !== provider) settings.aiLast = provider; break; }
+      if (answer) break;   // 備用的成功也不改優先順序：下次還是先用優先的（Groq）
     }
     if (!answer) { this.status = errors.join("；") + "（重複聽到的話）"; this.repeat(heard); return; }
 

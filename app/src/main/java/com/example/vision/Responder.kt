@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
  * 由 AI 判斷要不要回、回什麼，再用語音念出來。
  *
  * - 預設關閉；用內建的金鑰（經網頁版伺服器轉接，不用設定）。**聽到的文字會送到 Google 或 Groq**（聲音本身不送）。
- * - 記住上一次成功的 AI，下次先用它；失敗就換下一個，全部失敗才重複聽到的話。
+ * - Groq 優先（按「切換到下一個雲端 AI」可改）；失敗就換下一個，全部失敗才重複聽到的話。
  *   Gemini 免費版的內容 Google 可能拿去改進產品。
  * - 只送字幕文字、時間、設定裡的「目前位置」；不送畫面、人臉、家人名字。
  * - 對話記錄只在記憶體裡，不存檔；只記最近幾輪，安靜 5 分鐘就忘掉。
@@ -35,8 +35,8 @@ class Responder(
         private const val TAG = "Responder"
         const val GEMINI = "gemini"
         const val GROQ = "groq"
-        /** 輪流用的雲端 AI（上一次成功的先用） */
-        val PROVIDERS = listOf(GEMINI, GROQ)
+        /** 雲端 AI 的優先順序（Groq 先） */
+        val PROVIDERS = listOf(GROQ, GEMINI)
         /** 使用的模型（都是免費的） */
         const val GEMINI_MODEL = "gemini-flash-lite-latest"
         const val GROQ_MODEL = "openai/gpt-oss-120b"
@@ -139,7 +139,7 @@ class Responder(
         net.execute { loop() }
     }
 
-    /** 目前（上一次成功、下次先用）的雲端 AI 和模型，例如「Gemini（gemini-flash-lite-latest）」 */
+    /** 目前優先用的雲端 AI 和模型，例如「Gemini（gemini-flash-lite-latest）」 */
     fun current(): String {
         val p = sound.aiLast.takeIf { it in PROVIDERS } ?: PROVIDERS[0]
         return if (p == GROQ) "Groq（$GROQ_MODEL）" else "Gemini（$GEMINI_MODEL）"
@@ -213,7 +213,7 @@ class Responder(
             convo = history.toList() + Msg(true, user)
         }
 
-        // 從上一次成功的 AI 開始；失敗就換下一個，全部失敗才重複聽到的話
+        // 從優先的 AI 開始；失敗就換下一個（成功了也不改優先順序），全部失敗才重複聽到的話
         val first = sound.aiLast.takeIf { it in PROVIDERS } ?: PROVIDERS[0]
         val order = PROVIDERS.indexOf(first).let { i -> PROVIDERS.drop(i) + PROVIDERS.take(i) }
         val errors = ArrayList<String>()
@@ -230,7 +230,7 @@ class Responder(
             }
             lastMs = SystemClock.elapsedRealtime() - t0
             answer = r.getOrNull()
-            if (answer != null) { sound.aiLast = provider; break }
+            if (answer != null) break   // 備用的成功也不改優先順序：下次還是先用優先的（Groq）
             errors += "$name ${r.exceptionOrNull()?.message ?: "失敗"}"
         }
         if (answer == null) {
