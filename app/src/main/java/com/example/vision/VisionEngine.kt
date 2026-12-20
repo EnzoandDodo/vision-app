@@ -72,6 +72,8 @@ class VisionEngine(private val context: Context) : Closeable {
         fun gestureZoomTo(ratio: Float): Float
         /** 目前縮放倍數 */
         fun currentZoom(): Float
+        /** 曝光：+1 調亮、-1 調暗（約 1 EV）、0 回到自動，回傳要念的文字 */
+        fun gestureExposure(direction: Int): String
         /** 切換前後鏡頭 */
         fun gestureFlip(): String
         /** 正在錄影 */
@@ -675,6 +677,9 @@ class VisionEngine(private val context: Context) : Closeable {
             "回到 1 倍".also { speaker.say(it) }
         }
         GestureAction.FLIP -> (cameraActions?.gestureFlip() ?: "無法切換鏡頭").also { speaker.say(it) }
+        GestureAction.BRIGHTER -> (cameraActions?.gestureExposure(1) ?: "無法調整亮度").also { speaker.say(it) }
+        GestureAction.DARKER -> (cameraActions?.gestureExposure(-1) ?: "無法調整亮度").also { speaker.say(it) }
+        GestureAction.EXPOSURE_RESET -> (cameraActions?.gestureExposure(0) ?: "無法調整亮度").also { speaker.say(it) }
         GestureAction.TIME -> {
             val c = java.util.Calendar.getInstance()
             "現在 ${c.get(java.util.Calendar.HOUR_OF_DAY)} 點 ${c.get(java.util.Calendar.MINUTE)} 分".also { speaker.say(it) }

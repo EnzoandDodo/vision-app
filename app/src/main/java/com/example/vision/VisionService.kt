@@ -348,6 +348,27 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
 
     override fun currentZoom(): Float = zoomRatio
 
+    /** 曝光補償（index，單位是鏡頭的 step，通常 1/3 EV）；重新綁定相機後套用回去 */
+    @Volatile private var exposureIndex = 0
+
+    override fun gestureExposure(direction: Int): String {
+        val st = camera?.cameraInfo?.exposureState ?: return "相機還沒準備好"
+        if (!st.isExposureCompensationSupported) return "這個鏡頭不能調整曝光"
+        val range = st.exposureCompensationRange
+        val stepEv = st.exposureCompensationStep.toFloat().takeIf { it > 0f } ?: return "這個鏡頭不能調整曝光"
+        val perEv = maxOf(1, Math.round(1f / stepEv))            // 一次調約 1 EV
+        val target = if (direction == 0) 0 else (exposureIndex + direction * perEv).coerceIn(range.lower, range.upper)
+        if (direction != 0 && target == exposureIndex) return if (direction > 0) "已經最亮了" else "已經最暗了"
+        exposureIndex = target
+        main.post { camera?.cameraControl?.setExposureCompensationIndex(target) }
+        val ev = target * stepEv
+        return when {
+            target == 0 -> "亮度回到自動"
+            direction > 0 -> "調亮了，曝光 %+.1f".format(ev)
+            else -> "調暗了，曝光 %+.1f".format(ev)
+        }
+    }
+
     override fun gestureFlip(): String {
         if (isRecording) return "錄影中不能切換鏡頭"
         main.post { flipCamera() }
@@ -504,6 +525,10 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
             }
             camera = cam
             if (zoomRatio != 1f && !useUltraWide) cam.cameraControl.setZoomRatio(zoomRatio)   // 重新綁定後套用回去
+            if (exposureIndex != 0) cam.cameraInfo.exposureState.exposureCompensationRange.let { r ->
+                exposureIndex = exposureIndex.coerceIn(r.lower, r.upper)
+                cam.cameraControl.setExposureCompensationIndex(exposureIndex)
+            }
             cameraError = null
             return true
         } catch (e: Exception) {

@@ -52,9 +52,14 @@ class Settings(context: Context) {
 class MoreSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    /** 離開 App 後繼續在背景監看 */
+    /** 離開 App 後繼續在背景監看：預設關閉（舊版打開過的也關一次，之後照使用者的選擇） */
     var background: Boolean
-        get() = prefs.getBoolean("background", false)
+        get() {
+            if (!prefs.getBoolean("background_off_v1", false)) {
+                prefs.edit().putBoolean("background", false).putBoolean("background_off_v1", true).apply()
+            }
+            return prefs.getBoolean("background", false)
+        }
         set(v) = prefs.edit().putBoolean("background", v).apply()
 
     /** 推播到家人手機（ntfy）。預設關閉；只傳文字，不傳照片 */

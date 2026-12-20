@@ -716,6 +716,9 @@ export class Engine {
       case "ZOOM_OUT": return say(this.camera.zoomBy(-1));
       case "ZOOM_RESET": this.camera.zoomTo(1); return say("回到 1 倍");
       case "FLIP": return say(await this.camera.flip());
+      case "BRIGHTER": return say(await this.camera.exposure(1));
+      case "DARKER": return say(await this.camera.exposure(-1));
+      case "EXPOSURE_RESET": return say(await this.camera.exposure(0));
       case "TIME": { const d = new Date(); return say(`現在 ${d.getHours()} 點 ${d.getMinutes()} 分`); }
       case "BATTERY": {
         if (!caps.battery) return say("這個瀏覽器無法讀取電量");

@@ -52,8 +52,31 @@ async function startCamera() {
   cam.hwZoom = !ultra && c.zoom && c.zoom.max > c.zoom.min ? c.zoom : null;
   cam.zoom = ultra ? ULTRA_ZOOM : 1;
   applyZoom(cam.zoom);
+  // 曝光補償：相機支援才有（Android Chrome 通常可以；iPhone Safari、很多電腦鏡頭不行）
+  cam.hwEv = c.exposureCompensation && c.exposureCompensation.max > c.exposureCompensation.min ? c.exposureCompensation : null;
+  if (cam.hwEv && cam.ev) applyEv();
   video.style.transform = cam.facing === "user" ? "scaleX(-1)" : "";
   if (cam.ultraId === undefined) findUltraWide();
+}
+
+function applyEv() {
+  const r = cam.hwEv;
+  cam.ev = Math.min(Math.max(cam.ev || 0, r.min), r.max);
+  return cam.track.applyConstraints({ advanced: [{ exposureMode: "continuous", exposureCompensation: cam.ev }] });
+}
+
+/** 曝光：+1 調亮、-1 調暗（約 1 EV）、0 回到自動 */
+async function setExposure(dir) {
+  if (!cam.track) return "相機還沒打開";
+  if (!cam.hwEv) return "這個瀏覽器或鏡頭不能調整曝光";
+  const r = cam.hwEv, step = r.step > 0 ? r.step : 1 / 3;
+  const old = cam.ev || 0;
+  const next = dir === 0 ? 0 : Math.min(Math.max(old + dir * Math.max(step, Math.round(1 / step) * step), r.min), r.max);
+  if (dir !== 0 && Math.abs(next - old) < 1e-6) return dir > 0 ? "已經最亮了" : "已經最暗了";
+  cam.ev = next;
+  try { await applyEv(); } catch (e) { cam.ev = old; return "這個鏡頭不能調整曝光"; }
+  const ev = (cam.ev >= 0 ? "+" : "") + cam.ev.toFixed(1);
+  return cam.ev === 0 ? "亮度回到自動" : `${dir > 0 ? "調亮了" : "調暗了"}，曝光 ${ev}`;
 }
 
 function stopCamera() {
@@ -340,6 +363,7 @@ engine.camera = {
   },
   toggleRecord: () => toggleRecord(),
   isRecording: () => !!recorder.active,
+  exposure: (dir) => setExposure(dir),
   photo: (prefix) => takePhoto(prefix),
 };
 
