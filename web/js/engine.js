@@ -22,6 +22,7 @@ const VOICE_TOGGLES = {
   IDLE_SLOWDOWN: ["idleSlowdown", "閒置降速", false],
   VOICE: ["voice", "語音播報", false],
   GREET_FAMILY: ["voiceFamily", "家人出現時打招呼", false],
+  SHOP_GREET: ["voiceShop", "商店模式（客人來說歡迎光臨、離開說謝謝光臨）", false],
   GREET_PETS: ["voicePets", "寵物出現時唸名字", false],
   VOICE_ALERTS: ["voiceAlerts", "警報、找到東西時唸出來", false],
   OBJECTS: ["objects", "物體偵測（顯示物品的框）", false],
@@ -49,6 +50,7 @@ import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
+import { ShopGreeter } from "./shop.js";
 import { voicePrints } from "./voiceprint.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels } from "./robot.js";
 
@@ -110,6 +112,8 @@ export class Engine {
     this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t), (a) => { this.voiceAction = a; },
       Object.fromEntries(Object.entries(VOICE_TOGGLES).map(([k, v]) => [k, v[1]])),
       personMemory, () => this.familyOnCamera());
+    /** 商店模式：客人來說歡迎光臨、離開說謝謝光臨（語音播報關著也念） */
+    this.shop = new ShopGreeter((t) => { speaker.say(t, false, true); this.ui.onGesture?.("🛎️ " + t); });
     /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
     this.familySeen = new Map();
     this.caption.onStarted = () => this.syncVoiceprint();
@@ -283,6 +287,7 @@ export class Engine {
     this.alerts.check(objects, faces.faces);
     for (const f of faces.faces) if (f.state === "KNOWN" && f.name) this.familySeen.set(f.name, performance.now());
     speaker.greet(faces.faces, [...petNames.values()].map((s) => s.replace(/ \d+%$/, "")));
+    if (settings.voiceShop) this.shop.frame(performance.now(), objects, faces.faces);
 
     const now = performance.now();
     if (allObjects.length || faces.faces.length) this.lastActivity = now;
@@ -641,6 +646,7 @@ export class Engine {
   /** 用說的改設定（和設定畫面的開關一樣的效果） */
   setToggle(key, on) {
     settings[key] = on;
+    if (key === "voiceShop") this.shop.reset();
     if (key === "voicePrint") {
       this.syncVoiceprint();
       if (on && !this.caption.running) this.startVoiceOnly();

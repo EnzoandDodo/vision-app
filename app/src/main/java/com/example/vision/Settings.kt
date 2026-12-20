@@ -101,6 +101,11 @@ class VoiceSettings(context: Context) {
         get() = prefs.getBoolean("voice_family", true)
         set(v) = prefs.edit().putBoolean("voice_family", v).apply()
 
+    /** 商店模式：客人來說「歡迎光臨」、離開說「謝謝光臨」（預設關閉） */
+    var shopGreet: Boolean
+        get() = prefs.getBoolean("voice_shop", false)
+        set(v) = prefs.edit().putBoolean("voice_shop", v).apply()
+
     /** 登記的寵物出現時唸名字 */
     var greetPets: Boolean
         get() = prefs.getBoolean("voice_pets", true)

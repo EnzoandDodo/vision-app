@@ -130,6 +130,7 @@ class VisionEngine(private val context: Context) : Closeable {
         "IDLE_SLOWDOWN" to VoiceToggle("閒置降速", false, { settings.idleSlowdown }) { settings.idleSlowdown = it },
         "VOICE" to VoiceToggle("語音播報", false, { voice.enabled }) { voice.enabled = it },
         "GREET_FAMILY" to VoiceToggle("家人出現時打招呼", false, { voice.greetFamily }) { voice.greetFamily = it },
+        "SHOP_GREET" to VoiceToggle("商店模式（客人來說歡迎光臨、離開說謝謝光臨）", false, { voice.shopGreet }) { voice.shopGreet = it; shop.reset() },
         "GREET_PETS" to VoiceToggle("寵物出現時唸名字", false, { voice.greetPets }) { voice.greetPets = it },
         "VOICE_ALERTS" to VoiceToggle("警報、找到東西時唸出來", false, { voice.alerts }) { voice.alerts = it },
         "CUSTOM_ITEMS" to VoiceToggle("自訂物品偵測（鑰匙、眼鏡…）", false, { p7.customItems }) { p7.customItems = it; customItemsChanged = true },
@@ -149,6 +150,9 @@ class VisionEngine(private val context: Context) : Closeable {
     )
 
     /** 鸚鵡模式「AI 回覆」 */
+    /** 商店模式：客人來說歡迎光臨、離開說謝謝光臨（語音播報關著也念） */
+    val shop = ShopGreeter { t -> speaker.say(t, force = true); listener?.onGesture("🛎️ $t") }
+
     /** 助理對每個家人的記憶（只存在手機） */
     val personMemory = PersonMemory(context)
     /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
@@ -309,6 +313,7 @@ class VisionEngine(private val context: Context) : Closeable {
                 for (f in faces.faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = t }
             }
             speaker.greet(faces.faces, petNames.values)
+            if (voice.shopGreet) shop.update(SystemClock.elapsedRealtime(), objects, faces.faces)
 
             val now = SystemClock.elapsedRealtime()
             if (allObjects.isNotEmpty() || faces.faces.isNotEmpty()) governor.reportActivity(now)
