@@ -586,11 +586,14 @@ class MainActivity : AppCompatActivity() {
 
     /** 正在下載更新（下載中不顯示上方的「點這裡更新」橫幅） */
     private var downloadingUpdate = false
+    /** 已經下載好、交給系統安裝的版本：這次開著 App 期間不再顯示橫幅（取消安裝的話，設定 → 版本與更新 可以再更新；下次開 App 也會再提示） */
+    private var downloadedVersion = -1L
 
     /** 上方的「有新版本」橫幅：按「略過這版」、已經更新或正在下載就不顯示 */
     private fun refreshUpdateBanner() {
         val r = updater.known
-        if (r == null || r.versionCode == updater.skipped || !updater.autoCheck || downloadingUpdate) {
+        if (r == null || r.versionCode == updater.skipped || !updater.autoCheck || downloadingUpdate ||
+            r.versionCode == downloadedVersion) {
             updateBanner.visibility = View.GONE
         } else {
             updateBanner.text = "⬆ 有新版本 ${r.title.ifBlank { "v${r.versionCode}" }}　點這裡更新"
@@ -638,6 +641,7 @@ class MainActivity : AppCompatActivity() {
         updater.download(r, progress = { bar.progress = it; pct.text = "$it%" }) { file, err ->
             ui.dismiss()
             downloadingUpdate = false
+            if (file != null) downloadedVersion = r.versionCode   // 下載好了：橫幅不要再出現
             refreshUpdateBanner()
             if (file == null) toast("下載失敗：$err", long = true)
             else startActivity(updater.installIntent(file))
