@@ -926,15 +926,45 @@ class MainActivity : AppCompatActivity() {
         ui.info("目前版本：${BuildConfig.VERSION_NAME}（${updater.currentVersion}）")
         val known = updater.known
         if (known != null) ui.info("🆕 有新版本：${known.title.ifBlank { "v${known.versionCode}" }}")
-        ui.toggle("開 App 時自動檢查更新", "最多每小時一次，只連 GitHub；有新版本時上方會顯示提醒", { updater.autoCheck }) {
-            updater.autoCheck = it
-            refreshUpdateBanner()
-        }
-        if (known != null) ui.buttons(ui.button("檢查更新") { ui.dismiss(); checkUpdateNow() },
-            ui.button("更新到新版", SheetUi.Kind.PRIMARY) { ui.dismiss(); showUpdate(known) })
-        else ui.buttons(ui.button("檢查更新") { ui.dismiss(); checkUpdateNow() })
+        ui.note("開 App 時會自動檢查更新（最多每小時一次，只連 GitHub）；有新版本時上方會顯示提醒。")
+        if (known != null) ui.buttons(ui.button("更新到新版", SheetUi.Kind.PRIMARY) { ui.dismiss(); showUpdate(known) })
 
-        ui.show(SheetUi.Btn("關閉"))
+        // 最下方同一排：回到預設值、檢查更新、關閉
+        ui.show(
+            SheetUi.Btn("回到預設值", SheetUi.Kind.DANGER) { confirmResetSettings() },
+            SheetUi.Btn("檢查更新") { checkUpdateNow() },
+            SheetUi.Btn("關閉"),
+        )
+    }
+
+    /** 設定回到預設值：保留資料（家人、寵物、房間、錄影、模型）和推播頻道、位置 */
+    private fun confirmResetSettings() {
+        val ui = SheetUi(this)
+        ui.title("所有設定回到預設值？")
+        ui.note("所有設定（手勢動作也是）改回剛安裝時的樣子：麥克風、字幕、鸚鵡、推播、背景監看會關掉，警報、語音播報等回到預設。")
+        ui.note("會保留：登記的家人、寵物、房間、自訂物品清單、錄影和照片、下載的模型、推播頻道名稱、目前位置。")
+        ui.show(
+            SheetUi.Btn("取消") { showSettings() },
+            SheetUi.Btn("回到預設值", SheetUi.Kind.DANGER) {
+                if (SoundSettings(this).enabled) setSound(false)   // 先關麥克風（字幕、鸚鵡跟著停）
+                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last")
+                val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+                prefs.edit().apply {
+                    for (k in prefs.all.keys) if (k !in keep && !k.endsWith("_v1")) remove(k)
+                }.commit()
+                getSharedPreferences("robot", MODE_PRIVATE).edit().clear().commit()
+                getSharedPreferences("gesture_map", MODE_PRIVATE).edit().clear().commit()
+                engine?.let { e ->
+                    e.customItemsChanged = true
+                    e.speaker.applyVoice()
+                    e.responder.reset()
+                    e.attachCaptions()
+                }
+                stats.visibility = if (settings.showStats) View.VISIBLE else View.GONE
+                toast("已回到預設值")
+                showSettings()
+            },
+        )
     }
 
     // ---- 居家機器人：房間、居家檢查 ----

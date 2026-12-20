@@ -41,10 +41,8 @@ class Updater(private val context: Context) {
         context.packageManager.getPackageInfo(context.packageName, 0),
     )
 
-    /** 自動檢查更新（設定裡可關） */
-    var autoCheck: Boolean
-        get() = prefs.getBoolean("auto", true)
-        set(v) = prefs.edit().putBoolean("auto", v).apply()
+    /** 開 App 時一律自動檢查更新（不能關；舊版存的「關」不再理會） */
+    val autoCheck: Boolean get() = true
 
     /** 使用者按「略過這版」的版本 */
     var skipped: Long

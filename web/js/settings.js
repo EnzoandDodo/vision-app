@@ -57,6 +57,17 @@ function load() {
 
 function save() { localStorage.setItem("settings", JSON.stringify(cache)); }
 
+/** 回到預設值時保留的：推播頻道（等於密碼，家人已訂閱）、位置、自訂聲音描述、上次成功的 AI、自動測速的結果、一次性的升級記號 */
+const KEEP_ON_RESET = ["pushServer", "pushTopic", "location", "clapCustom", "aiLast", "maxWidth", "autoTuned"];
+
+/** 所有設定回到預設值（保留 KEEP_ON_RESET 和 …V1 記號） */
+export function resetSettings() {
+  const old = load();
+  const keep = Object.fromEntries(Object.entries(old).filter(([k]) => KEEP_ON_RESET.includes(k) || /V1$/.test(k)));
+  cache = { ...DEFAULTS, ...keep };
+  save();
+}
+
 export const settings = new Proxy({}, {
   get: (_, k) => load()[k],
   set: (_, k, v) => { load()[k] = v; save(); return true; },

@@ -1,6 +1,6 @@
 // 主畫面：相機、每幀辨識、畫框、按鈕與選單
 import { Engine, FEATURE_NAMES, BACKENDS } from "./engine.js";
-import { settings, caps, clapOn } from "./settings.js";
+import { settings, caps, clapOn, resetSettings } from "./settings.js";
 import { labelName, labelColor, FACE_COLORS, faceText, NAMES, CAT, DOG, Vocab } from "./labels.js";
 import { speaker, push, ago, FINDABLE, voiceGender } from "./alerts.js";
 import { breeze } from "./breeze.js";
@@ -868,7 +868,6 @@ function showSettings() {
     h("div", { class: "buttons" },
       updateInfo() ? h("button", { class: "btn primary", onclick: () => { closeSheet(); showUpdateSheet(); } }, "更新到新版") : null,
       isStandalone() ? null : h("button", { class: "btn primary", onclick: showInstallGuide }, "安裝到主畫面"),
-      h("button", { class: "btn", onclick: () => { closeSheet(); checkUpdateNow($("updateBanner")); } }, "檢查更新"),
       h("button", { class: "btn", onclick: () => confirmSheet("重新下載模型？", "會刪除已下載的模型快取，下次開啟時重新下載（名單和設定會保留）。", "刪除快取", async () => {
         for (const k of await caches.keys()) await caches.delete(k);
         localStorage.removeItem("backend");
@@ -880,6 +879,27 @@ function showSettings() {
         for (const k of await caches.keys()) await caches.delete(k);
         location.reload();
       }) }, "刪除所有資料")),
+  ], [
+    // 最下方同一排：回到預設值、檢查更新、關閉
+    { label: "回到預設值", kind: "danger", onClick: confirmResetSettings },
+    { label: "檢查更新", onClick: () => checkUpdateNow($("updateBanner")) },
+    { label: "關閉" },
+  ]);
+}
+
+/** 設定回到預設值：保留名單、錄影、模型、推播頻道、位置；重新載入讓麥克風、模型等照新設定開關 */
+function confirmResetSettings() {
+  sheet("所有設定回到預設值？", [
+    h("p", {}, "所有設定（手勢動作也是）改回剛開始的樣子：麥克風、字幕、鸚鵡、推播會關掉，警報、語音播報等回到預設。"),
+    h("p", { class: "note" }, "會保留：人臉、寵物名單、房間、自訂物品清單、錄影和照片、下載的模型、推播頻道名稱、目前位置。"),
+  ], [
+    { label: "取消", onClick: showSettings },
+    { label: "回到預設值", kind: "danger", onClick: () => {
+      resetSettings();
+      GestureMap.reset();
+      toast("已回到預設值");
+      setTimeout(() => location.reload(), 600);
+    } },
   ]);
 }
 
