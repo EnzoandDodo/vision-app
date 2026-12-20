@@ -52,13 +52,13 @@ export function robotModels(wantGpu) { return (models ??= new RobotModels(wantGp
 export function releaseRobotModels() { models?.release(); models = null; }
 
 /** canvas → NCHW 0..1 */
-function toNCHW(ctx, size) {
+export function toNCHW(ctx, size) {
   const d = ctx.getImageData(0, 0, size, size).data, hw = size * size, out = new Float32Array(3 * hw);
   for (let i = 0; i < hw; i++) { out[i] = d[i * 4] / 255; out[hw + i] = d[i * 4 + 1] / 255; out[2 * hw + i] = d[i * 4 + 2] / 255; }
   return out;
 }
 
-const canvas2d = (w, h) => {
+export const canvas2d = (w, h) => {
   const c = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), { width: w, height: h });
   return c.getContext("2d", { willReadFrequently: true });
 };
@@ -74,8 +74,19 @@ export const SceneVocab = {
     Object.assign(this, { kinds: j.kinds, keys: j.keys, names: j.names, logitScale: j.logitScale ?? 100, vecs: new Float32Array(bin) });
     return this;
   },
+  /** 先生／小姐：只在 gender 的描述之間比，夠確定才回傳名稱，不確定回傳 null */
+  gender(e, min = 0.85) {
+    const idx = this.kinds.map((k, i) => (k === "gender" ? i : -1)).filter((i) => i >= 0);
+    if (!idx.length) return null;
+    const s = idx.map((i) => dot(e, this.vecs, i * DIM) * this.logitScale), m = Math.max(...s);
+    const by = {}, name = {};
+    idx.forEach((i, j) => { by[this.keys[i]] = (by[this.keys[i]] || 0) + Math.exp(s[j] - m); name[this.keys[i]] = this.names[i]; });
+    const sum = Object.values(by).reduce((a, b) => a + b, 0);
+    const [k, v] = Object.entries(by).sort((a, b) => b[1] - a[1])[0];
+    return v / sum >= min ? name[k] : null;
+  },
   probs(e) {
-    const s = this.kinds.map((_, i) => dot(e, this.vecs, i * DIM) * this.logitScale);
+    const s = this.kinds.map((k, i) => (k === "gender" ? -Infinity : dot(e, this.vecs, i * DIM) * this.logitScale));
     const m = Math.max(...s), ex = s.map((v) => Math.exp(v - m)), sum = ex.reduce((a, b) => a + b, 0);
     return ex.map((v) => v / sum);
   },

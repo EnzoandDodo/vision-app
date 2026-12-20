@@ -4,6 +4,7 @@ import { KNIFE, SCISSORS, NAMES, Vocab, labelName } from "./labels.js";
 import { idb } from "./storage.js";
 import { breeze } from "./breeze.js";
 import { hasLatin } from "./speechtext.js";
+import { timeWord } from "./shop.js";
 
 // ---- 語音 ----
 const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
@@ -102,7 +103,7 @@ export const speaker = {
       return true;
     };
     if (settings.voiceFamily) {
-      for (const n of new Set(faces.filter((f) => f.state === "KNOWN").map((f) => f.name))) if (cooled("p:" + n)) this.say(`${n}，你好`);
+      for (const n of new Set(faces.filter((f) => f.state === "KNOWN").map((f) => f.name))) if (cooled("p:" + n)) this.say(`${n}，${timeWord()}`);
     }
     if (settings.voicePets) {
       for (const n of new Set(petNames)) if (cooled("a:" + n)) this.say(`看到${n}`);

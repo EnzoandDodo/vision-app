@@ -50,9 +50,9 @@ import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
-import { ShopGreeter } from "./shop.js";
+import { ShopGreeter, timeWord } from "./shop.js";
 import { voicePrints } from "./voiceprint.js";
-import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels } from "./robot.js";
+import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels, robotModels, SceneVocab, toNCHW, canvas2d } from "./robot.js";
 
 const PAUSE_MS = 10 * 60000;
 const IDLE_AFTER_MS = 5000;
@@ -113,7 +113,7 @@ export class Engine {
       Object.fromEntries(Object.entries(VOICE_TOGGLES).map(([k, v]) => [k, v[1]])),
       personMemory, () => this.familyOnCamera());
     /** 商店模式：客人來說歡迎光臨、離開說謝謝光臨（語音播報關著也念） */
-    this.shop = new ShopGreeter((t) => { speaker.say(t, false, true); this.ui.onGesture?.("🛎️ " + t); });
+    this.shop = new ShopGreeter();
     /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
     this.familySeen = new Map();
     this.caption.onStarted = () => this.syncVoiceprint();
@@ -287,7 +287,10 @@ export class Engine {
     this.alerts.check(objects, faces.faces);
     for (const f of faces.faces) if (f.state === "KNOWN" && f.name) this.familySeen.set(f.name, performance.now());
     speaker.greet(faces.faces, [...petNames.values()].map((s) => s.replace(/ \d+%$/, "")));
-    if (settings.voiceShop) this.shop.frame(performance.now(), objects, faces.faces);
+    if (settings.voiceShop) {
+      const ev = this.shop.frame(performance.now(), objects, faces.faces);
+      if (ev) this.shopSay(ev.event, ev.target, faces.faces, frame);
+    }
 
     const now = performance.now();
     if (allObjects.length || faces.faces.length) this.lastActivity = now;
@@ -560,7 +563,7 @@ export class Engine {
 
   /** 關掉場景／距離時釋放背景執行緒 */
   stopRobotModels() {
-    if (settings.robotScene || settings.robotDepth || settings.robotObstacles || this.scene?.isTeaching) return;
+    if (settings.robotScene || settings.robotDepth || settings.robotObstacles || this.scene?.isTeaching || settings.voiceShop) return;
     releaseRobotModels(); this.scene = null; this.depth = null; this.ui.onRobot?.(null); this.lastRobotText = null;
   }
 
@@ -659,6 +662,43 @@ export class Engine {
   }
 
   /** 說「幫我找○○」：先說上次在哪裡看到，再開始找（看到時提醒） */
+  /** 商店模式要說的話：時段問候＋先生／小姐（先生／小姐在背景執行緒算，算完才說） */
+  async shopSay(event, target, faces, frame) {
+    const hi = timeWord();
+    let text;
+    if (event === "WELCOME") {
+      const g = settings.voiceShopGender !== false && target ? await this.genderOf(target, faces, frame) : null;
+      text = `${hi}，${g || ""}您好，歡迎光臨`;
+    } else if (event === "WELCOME_MANY") text = `${hi}，各位好，歡迎光臨`;
+    else if (event === "THANKS") text = "謝謝光臨，歡迎再來";
+    else if (event === "CARE") { if (settings.voiceShopCare === false) return; text = "請問需要幫忙嗎？有需要可以跟我說"; }
+    if (!text) return;
+    speaker.say(text, false, true);
+    this.ui.onGesture?.("🛎️ " + text);
+  }
+
+  /** 用場景辨識的 MobileCLIP 看客人的臉（看不到臉就看上半身），不確定回傳 null（只說「您好」） */
+  async genderOf(o, faces, frame) {
+    try {
+      const W = frame.videoWidth || frame.width, H = frame.videoHeight || frame.height;
+      const f = faces.find((f) => { const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2; return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom; });
+      let l, t, r, b;
+      if (f) {
+        const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2, hw = (f.right - f.left) * 0.8, hh = (f.bottom - f.top) * 0.8;
+        [l, t, r, b] = [cx - hw, cy - hh, cx + hw, cy + hh];
+      } else [l, t, r, b] = [o.left, o.top, o.right, o.top + (o.bottom - o.top) * 0.45];
+      const cx = (l + r) / 2 * W, cy = (t + b) / 2 * H, side = Math.max((r - l) * W, (b - t) * H, 8);
+      const ctx = (this.genderCtx ??= canvas2d(256, 256));
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 256, 256);
+      ctx.drawImage(frame, cx - side / 2, cy - side / 2, side, side, 0, 0, 256, 256);
+      const data = toNCHW(ctx, 256);
+      await SceneVocab.load();
+      const res = await robotModels(this.detector?.ep !== "wasm").call("embed", data);
+      const e = res.out, n = Math.hypot(...e) || 1;
+      return SceneVocab.gender(Array.from(e, (x) => x / n));
+    } catch (e) { console.error("分辨先生小姐失敗", e); return null; }
+  }
+
   /** 現在（最近 10 秒）鏡頭前認出的登記家人 */
   familyOnCamera(withinMs = 10000) {
     const now = performance.now();

@@ -148,7 +148,7 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
         val now = SystemClock.elapsedRealtime()
         if (voice.greetFamily) {
             faces.filter { it.state == FaceLabel.State.KNOWN }.mapNotNull { it.name }.distinct().forEach { name ->
-                if (cooled("p:$name", now)) say("$name，你好")
+                if (cooled("p:$name", now)) say("$name，${ShopGreeter.timeWord()}")
             }
         }
         if (voice.greetPets) {

@@ -152,7 +152,56 @@ class VisionEngine(private val context: Context) : Closeable {
 
     /** 鸚鵡模式「AI 回覆」 */
     /** 商店模式：客人來說歡迎光臨、離開說謝謝光臨（語音播報關著也念） */
-    val shop = ShopGreeter { t -> speaker.say(t, force = true); listener?.onGesture("🛎️ $t") }
+    val shop = ShopGreeter()
+
+    // 先生／小姐：用場景辨識的 MobileCLIP 看客人的臉（看不到臉就看上半身），不確定就只說「您好」。
+    // 自己開一份模型（場景辨識在另一條執行緒用它的那份），商店模式打開、第一次歡迎時才載入
+    private var genderClip: SceneClip? = null
+    private var genderVocab: SceneVocab? = null
+    private var genderBmp: Bitmap? = null
+    private var genderError = false
+
+    private fun genderOf(o: TrackedObject, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int): String? {
+        if (genderError) return null
+        return try {
+            val clip = genderClip ?: SceneClip(context).also { genderClip = it }
+            val vocab = genderVocab ?: SceneVocab(context).also { genderVocab = it }
+            val f = faces.firstOrNull { f ->
+                val cx = (f.left + f.right) / 2; val cy = (f.top + f.bottom) / 2
+                cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom
+            }
+            val crop = if (f != null) {
+                // 臉放大 1.6 倍（含頭髮、脖子），和測試用的 FairFace 照片差不多
+                val cx = (f.left + f.right) / 2; val cy = (f.top + f.bottom) / 2
+                val hw = (f.right - f.left) * 0.8f; val hh = (f.bottom - f.top) * 0.8f
+                SceneClip.cropBox(bitmap, rotation, cx - hw, cy - hh, cx + hw, cy + hh, genderBmp)
+            } else {
+                SceneClip.cropBox(bitmap, rotation, o.left, o.top, o.right, o.top + (o.bottom - o.top) * 0.45f, genderBmp)
+            }
+            genderBmp = crop
+            vocab.gender(clip.embed(crop))
+        } catch (t: Throwable) {
+            Log.e(TAG, "分辨先生小姐失敗", t)
+            genderError = true
+            null
+        }
+    }
+
+    /** 商店模式要說的話（分析執行緒）：時段問候＋先生／小姐 */
+    private fun shopSay(ev: ShopGreeter.Event, target: TrackedObject?, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int) {
+        val hi = ShopGreeter.timeWord()
+        val text = when (ev) {
+            ShopGreeter.Event.WELCOME -> {
+                val g = if (voice.shopGender && target != null) genderOf(target, faces, bitmap, rotation) else null
+                "$hi，${g ?: ""}您好，歡迎光臨"
+            }
+            ShopGreeter.Event.WELCOME_MANY -> "$hi，各位好，歡迎光臨"
+            ShopGreeter.Event.THANKS -> "謝謝光臨，歡迎再來"
+            ShopGreeter.Event.CARE -> if (voice.shopCare) "請問需要幫忙嗎？有需要可以跟我說" else return
+        }
+        speaker.say(text, force = true)
+        listener?.onGesture("🛎️ $text")
+    }
 
     /** 助理對每個家人的記憶（只存在手機） */
     val personMemory = PersonMemory(context)
@@ -315,7 +364,9 @@ class VisionEngine(private val context: Context) : Closeable {
                 for (f in faces.faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = t }
             }
             speaker.greet(faces.faces, petNames.values)
-            if (voice.shopGreet) shop.update(SystemClock.elapsedRealtime(), objects, faces.faces)
+            if (voice.shopGreet) shop.update(SystemClock.elapsedRealtime(), objects, faces.faces)?.let { (ev, who) ->
+                shopSay(ev, who, faces.faces, bitmap, rotation)
+            }
 
             val now = SystemClock.elapsedRealtime()
             if (allObjects.isNotEmpty() || faces.faces.isNotEmpty()) governor.reportActivity(now)
@@ -763,7 +814,7 @@ class VisionEngine(private val context: Context) : Closeable {
         var face: FacePipeline? = null
         var pet: PetPipeline? = null
         val alerts = AlertManager(context, settings).also { a -> a.onAlert = { msg -> this@VisionEngine.alerts.onAlert?.invoke(msg) } }
-        val shop = ShopGreeter { t -> speaker.say(t, force = true); listener?.onGesture("🛎️ $t") }
+        val shop = ShopGreeter()
         var lastAt = 0L
         var frames = 0; var windowStart = 0L
         fun close() { face?.close(); pet?.close() }
@@ -812,7 +863,7 @@ class VisionEngine(private val context: Context) : Closeable {
             s.alerts.check(objects, faces, bitmap, rotation)
             for (f in faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = now }
             speaker.greet(faces, petNames.values)
-            if (voice.shopGreet) s.shop.update(now, objects, faces)
+            if (voice.shopGreet) s.shop.update(now, objects, faces)?.let { (ev, who) -> shopSay(ev, who, faces, bitmap, rotation) }
             if (objects.isNotEmpty() || faces.isNotEmpty()) governor.reportActivity(now)
 
             if (s.windowStart == 0L) s.windowStart = now
@@ -1060,6 +1111,7 @@ class VisionEngine(private val context: Context) : Closeable {
 
     override fun close() {
         closeSecond(); closePendingSecond()
+        genderClip?.close(); genderClip = null
         stopSound()
         captioner?.close(); captioner = null
         voicePrint.close()

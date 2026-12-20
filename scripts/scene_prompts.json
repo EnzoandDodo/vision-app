@@ -1,19 +1,123 @@
 {
-  "_說明": "場景辨識（MobileCLIP-S0）的文字描述。room：認房間（不用教就會的房間種類）；hazard：危險狀況；bg：常見的正常畫面（降低誤報）。改這個檔，雲端會重新計算特徵。",
+  "_說明": "場景辨識（MobileCLIP-S0）的文字描述。room：認房間（不用教就會的房間種類）；hazard：危險狀況；bg：常見的正常畫面（降低誤報）。改這個檔，雲端會重新計算特徵。 gender：商店模式分辨先生／小姐（只在這兩組之間比；FairFace 800 張實測：機率 ≥0.85 時涵蓋約 90%、正確約 97%）。",
   "template": "a photo of a {}",
   "rooms": [
-    ["客廳", "living room"], ["廚房", "kitchen"], ["臥室", "bedroom"], ["浴室", "bathroom"],
-    ["餐廳", "dining room"], ["走廊", "hallway"], ["書房", "home office"], ["玄關", "entryway with a front door"],
-    ["陽台", "balcony"], ["洗衣間", "laundry room"], ["樓梯", "staircase"], ["車庫", "garage"], ["儲藏室", "storage closet"]
+    [
+      "客廳",
+      "living room"
+    ],
+    [
+      "廚房",
+      "kitchen"
+    ],
+    [
+      "臥室",
+      "bedroom"
+    ],
+    [
+      "浴室",
+      "bathroom"
+    ],
+    [
+      "餐廳",
+      "dining room"
+    ],
+    [
+      "走廊",
+      "hallway"
+    ],
+    [
+      "書房",
+      "home office"
+    ],
+    [
+      "玄關",
+      "entryway with a front door"
+    ],
+    [
+      "陽台",
+      "balcony"
+    ],
+    [
+      "洗衣間",
+      "laundry room"
+    ],
+    [
+      "樓梯",
+      "staircase"
+    ],
+    [
+      "車庫",
+      "garage"
+    ],
+    [
+      "儲藏室",
+      "storage closet"
+    ]
   ],
   "hazards": [
-    ["fire", "火焰或濃煙", ["flames of a fire", "a fire burning in a house", "a kitchen fire", "thick smoke filling a room", "smoke rising from a fire"]],
-    ["water", "地上有水", ["a puddle of water on the floor", "water spilled on the floor", "a flooded floor"]]
+    [
+      "fire",
+      "火焰或濃煙",
+      [
+        "flames of a fire",
+        "a fire burning in a house",
+        "a kitchen fire",
+        "thick smoke filling a room",
+        "smoke rising from a fire"
+      ]
+    ],
+    [
+      "water",
+      "地上有水",
+      [
+        "a puddle of water on the floor",
+        "water spilled on the floor",
+        "a flooded floor"
+      ]
+    ]
   ],
   "bg": [
-    "a lamp glowing", "warm orange light", "a sunset", "a cloudy sky", "a white wall", "a foggy window",
-    "steam from a cooking pot", "a candle", "a gas stove with a small blue flame while cooking",
-    "a shiny polished floor", "a clean tiled floor", "a wooden floor", "a rug on the floor", "a glass table",
-    "a reflection of light on the floor", "a person", "a dog", "a cat", "a television screen"
+    "a lamp glowing",
+    "warm orange light",
+    "a sunset",
+    "a cloudy sky",
+    "a white wall",
+    "a foggy window",
+    "steam from a cooking pot",
+    "a candle",
+    "a gas stove with a small blue flame while cooking",
+    "a shiny polished floor",
+    "a clean tiled floor",
+    "a wooden floor",
+    "a rug on the floor",
+    "a glass table",
+    "a reflection of light on the floor",
+    "a person",
+    "a dog",
+    "a cat",
+    "a television screen"
+  ],
+  "gender": [
+    [
+      "male",
+      "先生",
+      [
+        "a photo of a man",
+        "a photo of a boy",
+        "a photo of an old man",
+        "a photo of a male person"
+      ]
+    ],
+    [
+      "female",
+      "小姐",
+      [
+        "a photo of a woman",
+        "a photo of a girl",
+        "a photo of an old woman",
+        "a photo of a female person"
+      ]
+    ]
   ]
 }

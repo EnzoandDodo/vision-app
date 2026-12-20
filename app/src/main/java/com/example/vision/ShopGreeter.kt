@@ -1,52 +1,77 @@
 package com.example.vision
 
 /**
- * 商店模式：客人來的時候說「歡迎光臨」，離開的時候說「謝謝光臨」。
+ * 商店模式：客人來的時候「早安，先生您好，歡迎光臨」，離開的時候「謝謝光臨」，待久了主動問「需要幫忙嗎」。
  *
  * 不靠追蹤 ID（人被擋住一下 ID 就會換，會一直重複歡迎），而是看「畫面上有幾個客人」：
  * - 客人 = 畫面上的人，但臉被認出是登記家人（店員）的不算
- * - 人數比之前多、而且維持 [ARRIVE_MS] → 歡迎光臨；比之前少、而且維持 [LEAVE_MS] → 謝謝光臨
- * - 同一句至少隔 [REPEAT_MS] 才再說（一群人陸續進來只說一次）
+ * - 人數比之前多、而且維持 [ARRIVE_MS] → 歡迎（多一個人：對最新出現的那個人說；多好幾個：「各位好」）
+ * - 比之前少、而且維持 [LEAVE_MS] → 謝謝光臨；同一句至少隔 [REPEAT_MS] 才再說（一群人陸續進來只說一次）
+ * - 有客人連續待了 [CARE_MS] → 主動關心一次（客人都走了才重新算）
+ * 這裡只決定「什麼時候說哪一種」，要說的話（早安／午安／晚安、先生／小姐）由 VisionEngine 組。
  * 和網頁版 web/js/shop.js 相同規則。
  */
-class ShopGreeter(private val say: (String) -> Unit) {
+class ShopGreeter {
     companion object {
         const val ARRIVE_MS = 1_000L
         const val LEAVE_MS = 3_000L
         const val REPEAT_MS = 5_000L
-        const val WELCOME = "歡迎光臨"
-        const val THANKS = "謝謝光臨"
+        const val CARE_MS = 60_000L
+
+        /** 現在該說早安、午安還是晚安（5～10 點早安，11～17 點午安，其他晚安） */
+        fun timeWord(hour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) = when (hour) {
+            in 5..10 -> "早安"
+            in 11..17 -> "午安"
+            else -> "晚安"
+        }
     }
+
+    enum class Event { WELCOME, WELCOME_MANY, THANKS, CARE }
 
     private var stable = 0
     private var changeSince = 0L
     private var lastWelcome = -REPEAT_MS
     private var lastThanks = -REPEAT_MS
+    private var visitStart = 0L
+    private var cared = false
 
-    fun reset() { stable = 0; changeSince = 0L }
+    fun reset() { stable = 0; changeSince = 0L; visitStart = 0L; cared = false }
 
-    /** 每一幀呼叫：objects 是追蹤中的物體，faces 是人臉（座標都是 0..1） */
-    fun update(now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>) {
+    /** 每一幀呼叫（座標都是 0..1）。回傳這一幀要說的（沒有就 null）和對象（最新出現的客人） */
+    fun update(now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>): Pair<Event, TrackedObject?>? {
         val family = faces.filter { it.state == FaceLabel.State.KNOWN }
-        val count = objects.count { o ->
+        val customers = objects.filter { o ->
             o.cls == Labels.PERSON && family.none { f ->
                 val cx = (f.left + f.right) / 2; val cy = (f.top + f.bottom) / 2
                 cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom
             }
         }
-        update(now, count)
+        return update(now, customers.size)?.let { it to customers.maxByOrNull { c -> c.id } }
     }
 
-    fun update(now: Long, count: Int) {
-        if (count == stable) { changeSince = 0L; return }
+    fun update(now: Long, count: Int): Event? {
+        if (count == stable) {
+            changeSince = 0L
+            if (stable > 0 && !cared && visitStart > 0 && now - visitStart >= CARE_MS) { cared = true; return Event.CARE }
+            return null
+        }
         if (changeSince == 0L) changeSince = now
         val held = now - changeSince
         if (count > stable && held >= ARRIVE_MS) {
+            val more = count - stable
+            if (stable == 0) { visitStart = now; cared = false }
             stable = count; changeSince = 0L
-            if (now - lastWelcome >= REPEAT_MS) { lastWelcome = now; say(WELCOME) }
-        } else if (count < stable && held >= LEAVE_MS) {
-            stable = count; changeSince = 0L
-            if (now - lastThanks >= REPEAT_MS) { lastThanks = now; say(THANKS) }
+            if (now - lastWelcome < REPEAT_MS) return null
+            lastWelcome = now
+            return if (more >= 2) Event.WELCOME_MANY else Event.WELCOME
         }
+        if (count < stable && held >= LEAVE_MS) {
+            stable = count; changeSince = 0L
+            if (count == 0) visitStart = 0L
+            if (now - lastThanks < REPEAT_MS) return null
+            lastThanks = now
+            return Event.THANKS
+        }
+        return null
     }
 }

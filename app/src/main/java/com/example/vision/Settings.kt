@@ -111,6 +111,16 @@ class VoiceSettings(context: Context) {
         get() = prefs.getBoolean("voice_shop", false)
         set(v) = prefs.edit().putBoolean("voice_shop", v).apply()
 
+    /** 商店模式：歡迎時分辨先生／小姐（不確定就只說「您好」） */
+    var shopGender: Boolean
+        get() = prefs.getBoolean("voice_shop_gender", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_gender", v).apply()
+
+    /** 商店模式：客人待了 1 分鐘主動問「需要幫忙嗎」 */
+    var shopCare: Boolean
+        get() = prefs.getBoolean("voice_shop_care", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_care", v).apply()
+
     /** 登記的寵物出現時唸名字 */
     var greetPets: Boolean
         get() = prefs.getBoolean("voice_pets", true)
@@ -149,8 +159,14 @@ class P7Settings(context: Context) {
     /** 自訂物品每幾幀跑一次（省電模式自動加倍） */
     val customEvery: Int get() = 4
 
+    /** 手勢控制：預設關閉（舊版打開過的也關一次，之後照使用者的選擇） */
     var gestures: Boolean
-        get() = prefs.getBoolean("gestures", true)
+        get() {
+            if (!prefs.getBoolean("gestures_off_v1", false)) {
+                prefs.edit().putBoolean("gestures", false).putBoolean("gestures_off_v1", true).apply()
+            }
+            return prefs.getBoolean("gestures", false)
+        }
         set(v) = prefs.edit().putBoolean("gestures", v).apply()
 
     /** 只接受登記家人的手勢（避免陌生人用手勢暫停警報） */

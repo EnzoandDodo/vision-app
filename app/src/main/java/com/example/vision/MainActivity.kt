@@ -878,7 +878,10 @@ class MainActivity : AppCompatActivity() {
         ui.toggle("家人出現時打招呼", "同一人 10 分鐘一次", { voice.greetFamily }) { voice.greetFamily = it }
         ui.toggle("🛎️ 商店模式：客人來說「歡迎光臨」、離開說「謝謝光臨」",
             "畫面上的人變多（維持 1 秒）說歡迎光臨，變少（維持 3 秒）說謝謝光臨；臉被認出是登記家人（店員）的不算客人。" +
-                "語音播報關著也會說。鏡頭對著門口效果最好", { voice.shopGreet }) { voice.shopGreet = it; engine?.shop?.reset() }
+                "語音播報關著也會說。鏡頭對著門口效果最好；會依時間說早安、午安、晚安", { voice.shopGreet }) { voice.shopGreet = it; engine?.shop?.reset() }
+        ui.toggle("　分辨先生／小姐（「先生您好」「小姐您好」）",
+            "用畫面在手機上判斷，不上傳；不確定時只說「您好」。看錯難免，介意可以關掉", { voice.shopGender }) { voice.shopGender = it }
+        ui.toggle("　主動關心客人", "客人待了 1 分鐘問「請問需要幫忙嗎」（每位客人一次）", { voice.shopCare }) { voice.shopCare = it }
         ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
         ui.toggle("警報、找到東西時唸出來", null, { voice.alerts }) { voice.alerts = it }
         ui.note("語音引擎：" + e.speaker.status)

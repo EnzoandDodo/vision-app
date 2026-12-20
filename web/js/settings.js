@@ -7,9 +7,9 @@ const DEFAULTS = {
   // 推播（預設關閉，只傳文字）
   pushEnabled: false, pushServer: "https://ntfy.sh", pushTopic: "", location: "",
   // 語音
-  voice: true, voiceFamily: true, voiceShop: false, voicePets: true, voiceAlerts: true,
+  voice: true, voiceFamily: true, voiceShop: false, voiceShopGender: true, voiceShopCare: true, voicePets: true, voiceAlerts: true,
   // 功能開關（跑不動可以關掉）
-  objects: true, faces: true, pets: true, customItems: true, gestures: true, memory: true,
+  objects: true, faces: true, pets: true, customItems: true, gestures: false, memory: true,
   // 手勢
   gestureFamilyOnly: true, gesturePinchZoom: true, gestureSwapHands: false,
   // 聲音辨識（麥克風預設關閉；不錄音、不存檔、不上傳）
@@ -48,6 +48,7 @@ function load() {
     if (!cache.breezeOnV2) { cache.voiceBreeze = true; cache.breezeOnV1 = cache.breezeOnV2 = true; save(); }
     if (!cache.aiGroqV1) { cache.aiLast = "groq"; cache.aiGroqV1 = true; save(); }   // Groq 改成優先
     if (!cache.aiOnV1) { cache.parrotAi = true; cache.aiOnV1 = true; save(); }
+    if (!cache.gesturesOffV1) { cache.gestures = false; cache.gesturesOffV1 = true; save(); }   // 手勢控制改成預設關閉（關一次）
     if (!cache.statsOffV1) { cache.showStats = false; cache.statsOffV1 = true; save(); }
     if (!cache.pushTopic) {
       const chars = "abcdefghijkmnpqrstuvwxyz23456789";

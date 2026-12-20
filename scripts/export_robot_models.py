@@ -196,6 +196,9 @@ def scene():
             entries.append(("hazard", key, name, p))
     for p in P["bg"]:
         entries.append(("bg", "bg", "", p))
+    for key, name, prompts in P.get("gender", []):   # 商店模式：先生／小姐（App 裡只在這組之間比）
+        for p in prompts:
+            entries.append(("gender", key, name, p))
     vecs = []
     for e in entries:
         v = txt.run(None, {"input_ids": np.array([tokenize(tok, e[3])], np.int64)})[0][0]

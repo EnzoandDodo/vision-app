@@ -25,6 +25,23 @@ class SceneClip(context: Context) : Closeable {
         const val SIZE = 256
         const val DIM = 512
 
+        /** 相機原始畫面 → 轉正後，取框（0..1）外接的正方形，縮成 256×256 */
+        fun cropBox(frame: Bitmap, rotationDegrees: Int, l: Float, t: Float, r: Float, b: Float, out: Bitmap?): Bitmap {
+            val bmp = out ?: Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+            val rotated = rotationDegrees % 180 != 0
+            val upW = if (rotated) frame.height else frame.width
+            val upH = if (rotated) frame.width else frame.height
+            val cx = (l + r) / 2 * upW; val cy = (t + b) / 2 * upH
+            val side = maxOf((r - l) * upW, (b - t) * upH, 8f)
+            val m = Matrix().apply {
+                setUpright(frame.width, frame.height, rotationDegrees)
+                postTranslate(-(cx - side / 2), -(cy - side / 2))
+                postScale(SIZE / side, SIZE / side)
+            }
+            Canvas(bmp).apply { drawColor(android.graphics.Color.BLACK) }.drawBitmap(frame, m, Paint(Paint.FILTER_BITMAP_FLAG))
+            return bmp
+        }
+
         /** 相機原始畫面 → 轉正、短邊 256、取中間的 256×256 */
         fun crop(frame: Bitmap, rotationDegrees: Int, out: Bitmap?): Bitmap {
             val bmp = out ?: Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
@@ -97,14 +114,28 @@ class SceneVocab(context: Context) {
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(vecs)
     }
 
-    /** 每個描述的機率（全部一起 softmax） */
+    /** 每個描述的機率（場景的描述一起 softmax；先生／小姐的描述不算在內，機率是 0） */
     fun probs(e: FloatArray): FloatArray {
-        val s = FloatArray(kinds.size) { dot(e, vecs, it * SceneClip.DIM) * logitScale }
+        val s = FloatArray(kinds.size) { if (kinds[it] == "gender") Float.NEGATIVE_INFINITY else dot(e, vecs, it * SceneClip.DIM) * logitScale }
         val m = s.max()
         var sum = 0f
         for (i in s.indices) { s[i] = exp(s[i] - m); sum += s[i] }
         for (i in s.indices) s[i] /= sum
         return s
+    }
+
+    /** 先生／小姐：只在 gender 的描述之間比（每組幾個描述合起來），夠確定才回傳名稱，不確定回傳 null */
+    fun gender(e: FloatArray, min: Float = 0.85f): String? {
+        val byKey = LinkedHashMap<String, Double>()
+        val name = HashMap<String, String>()
+        val idx = kinds.indices.filter { kinds[it] == "gender" }
+        if (idx.isEmpty()) return null
+        val s = idx.map { (dot(e, vecs, it * SceneClip.DIM) * logitScale).toDouble() }
+        val m = s.max()
+        for ((j, i) in idx.withIndex()) { byKey[keys[i]] = (byKey[keys[i]] ?: 0.0) + exp(s[j] - m); name[keys[i]] = names[i] }
+        val sum = byKey.values.sum()
+        val best = byKey.maxByOrNull { it.value } ?: return null
+        return if (best.value / sum >= min) name[best.key] else null
     }
 
     /** 危險狀況 key → 機率（同一個 key 的幾個描述加總） */
