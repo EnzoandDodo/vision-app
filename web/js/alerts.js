@@ -38,7 +38,8 @@ export const speaker = {
       : (all ? "沒有中文語音，請到系統設定下載" : "載入中…");
   },
   init() {
-    if (settings.voiceBreeze) this.loadBreeze();
+    // 台灣腔女聲：開 App 3 秒後才載入，不和畫面辨識的模型搶下載；載好之前先用瀏覽器的聲音
+    if (settings.voiceBreeze) setTimeout(() => this.loadBreeze().catch(() => {}), 3000);
     if (!("speechSynthesis" in window)) { if (!settings.voiceBreeze) this.status = "這個瀏覽器沒有語音功能"; return; }
     this.applyVoice();
     speechSynthesis.onvoiceschanged = () => this.applyVoice();

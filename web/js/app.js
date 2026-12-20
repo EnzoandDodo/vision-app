@@ -937,7 +937,7 @@ const BREEZE_MB = 124;
 /** 台灣腔女聲（聯發科 Breeze2）：在這台裝置上合成，選了才下載模型 */
 function breezeToggle() {
   return toggleRow("🇹🇼 台灣腔女聲（Breeze2，推薦）",
-    `聯發科開源的台灣中文語音，在這台裝置上合成、不用網路；第一次要下載約 ${BREEZE_MB} MB（手機上比較慢、比較耗電）`,
+    `聯發科開源的台灣中文語音，在這台裝置上合成、不用網路；預設打開，第一次會自動下載約 ${BREEZE_MB} MB（手機上比較慢、比較耗電，不想用可以關掉）`,
     settings.voiceBreeze, async (v) => {
       settings.voiceBreeze = v;
       if (!v) { breeze.ready && breeze.stop(); speaker.applyVoice(); speaker.say("改回原本的聲音", true, true); return; }
