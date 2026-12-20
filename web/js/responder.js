@@ -91,6 +91,12 @@ export class Responder {
     this.loop();
   }
 
+  /** 目前（上一次成功、下次先用）的雲端 AI 和模型，例如「Gemini（gemini-flash-lite-latest）」 */
+  current() {
+    const p = PROVIDERS.includes(settings.aiLast) ? settings.aiLast : PROVIDERS[0];
+    return `${NAMES[p]}（${MODEL[p]}）`;
+  }
+
   /** 清掉對話記錄（開關 AI 回覆時） */
   reset() { this.history = []; this.pending = []; }
 

@@ -885,12 +885,14 @@ class MainActivity : AppCompatActivity() {
             engine?.responder?.reset()
             if (on && !sound.parrot) toast("也要打開上面的「鸚鵡模式」")
         }
+        // 開關正下方：目前的雲端 AI、模型和最後一次的狀態
+        engine?.responder?.let { r ->
+            ui.note("☁ 目前雲端 AI：${r.current()}\n狀態：${r.status ?: "還沒用過"}" +
+                (r.lastMs.takeIf { it > 0 }?.let { "（${it} ms）" } ?: ""))
+        }
         ui.note("使用內建的免費雲端 AI（Google Gemini、Groq），不用設定：記住上一次成功的，失敗就自動換另一個，都失敗就重複聽到的話。" +
             "大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；" +
             "不送畫面、人臉或家人名字。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。")
-        engine?.responder?.status?.let { st ->
-            ui.note("AI 回覆狀態：$st" + (engine?.responder?.lastMs?.takeIf { it > 0 }?.let { "（${it} ms）" } ?: ""))
-        }
         ui.note("字幕也是在這支手機上辨識，聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。" +
             "要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。")
         engine?.captionError?.let { ui.note("⚠️ 字幕：$it") }

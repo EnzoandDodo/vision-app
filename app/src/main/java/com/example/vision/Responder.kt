@@ -122,6 +122,12 @@ class Responder(
         net.execute { loop() }
     }
 
+    /** 目前（上一次成功、下次先用）的雲端 AI 和模型，例如「Gemini（gemini-flash-lite-latest）」 */
+    fun current(): String {
+        val p = sound.aiLast.takeIf { it in PROVIDERS } ?: PROVIDERS[0]
+        return if (p == GROQ) "Groq（$GROQ_MODEL）" else "Gemini（$GEMINI_MODEL）"
+    }
+
     /** 清掉對話記錄（開關 AI 回覆時） */
     fun reset() = synchronized(lock) { history.clear(); pending.clear() }
 
