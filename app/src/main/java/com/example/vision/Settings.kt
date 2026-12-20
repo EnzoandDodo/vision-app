@@ -182,6 +182,16 @@ class SoundSettings(context: Context) {
         get() = prefs.getBoolean("sound_parrot", false)
         set(v) = prefs.edit().putBoolean("sound_parrot", v).apply()
 
+    /** 鸚鵡模式改成「AI 回覆」：聽到的文字送給 Claude 判斷要不要回、回什麼（預設關；文字會送到 Anthropic） */
+    var parrotAi: Boolean
+        get() = prefs.getBoolean("sound_parrot_ai", false)
+        set(v) = prefs.edit().putBoolean("sound_parrot_ai", v).apply()
+
+    /** AI 回覆用的 Anthropic API 金鑰（只存在 App 私有空間；不備份） */
+    var aiKey: String
+        get() = prefs.getString("sound_ai_key", "") ?: ""
+        set(v) = prefs.edit().putString("sound_ai_key", v.trim()).apply()
+
     /** 要發出警報的聲音類別（null = 用預設） */
     var alertKeys: Set<String>?
         get() = prefs.getStringSet("sound_alert_keys", null)

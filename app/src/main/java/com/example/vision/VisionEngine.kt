@@ -99,6 +99,8 @@ class VisionEngine(private val context: Context) : Closeable {
 
     // ---- 聲音辨識（YAMNet）----
     val sound = SoundSettings(context)
+    /** 鸚鵡模式「AI 回覆」 */
+    val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) })
     val soundGroups by lazy { SoundGroups(context) }
     private var soundMonitor: SoundMonitor? = null
     private val soundSeen = HashMap<String, Long>()
@@ -632,7 +634,7 @@ class VisionEngine(private val context: Context) : Closeable {
         val want = sound.captions && Captioner.modelReady(context)
         if (want && captioner == null) {
             captioner = Captioner(context, { t -> listener?.onCaption(t) }, { listener != null },
-                onFinal = { t -> if (sound.parrot) speaker.parrot(t) })
+                onFinal = { t -> if (sound.parrot) { if (sound.parrotAi) responder.heard(t) else speaker.parrot(t) } })
         } else if (!want && captioner != null) {
             captioner?.close(); captioner = null
             listener?.onCaption(null)
@@ -838,6 +840,7 @@ class VisionEngine(private val context: Context) : Closeable {
         fallDetector?.close(); fallDetector = null
         depthEstimator?.close(); depthEstimator = null
         speaker.close()
+        responder.close()
         alerts.close()
         notifier.close()
     }

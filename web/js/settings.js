@@ -16,6 +16,8 @@ const DEFAULTS = {
   soundEnabled: false, soundShow: true, soundPetVoice: true, soundAlertKeys: null,
   clapEnabled: null, clapCustom: [], clapAlerts: [],
   parrot: false,          // 鸚鵡模式：念出字幕說完的句子
+  parrotAi: false,        // 鸚鵡改成 AI 回覆（Claude；文字會送到 Anthropic）
+  aiKey: "",              // AI 回覆用的 Anthropic API 金鑰（只存在這台裝置）
   voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
   voicePitch: 1,
   captions: false,        // 說話字幕（語音轉文字，只顯示在畫面上）   // clapEnabled null：電腦預設開、手機預設關

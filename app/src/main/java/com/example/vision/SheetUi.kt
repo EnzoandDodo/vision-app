@@ -138,7 +138,7 @@ class SheetUi(private val context: Context) {
     }
 
     /** 文字欄位（深色圓角） */
-    fun field(label: String, value: String, hint: String = "", watcher: TextWatcher) {
+    fun field(label: String, value: String, hint: String = "", watcher: TextWatcher, secret: Boolean = false) {
         body.addView(text(label, 15f, TEXT).apply { setPadding(0, dp(8), 0, dp(4)) })
         body.addView(EditText(context).apply {
             setText(value)
@@ -146,7 +146,8 @@ class SheetUi(private val context: Context) {
             setTextColor(TEXT)
             setHintTextColor(DIM)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            inputType = InputType.TYPE_CLASS_TEXT or
+                if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI
             background = rounded(FIELD, 8, LINE)
             setPadding(dp(10), dp(10), dp(10), dp(10))
             addTextChangedListener(watcher)

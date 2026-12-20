@@ -14,6 +14,7 @@ import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./
 import { VERSION } from "./version.js";
 import { REMIND_NIGHT, REMIND_UNATTENDED } from "./robot.js";
 import { CAPTION_MB } from "./caption.js";
+import { AI_MODEL } from "./responder.js";
 import { loadSoundGroups } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
@@ -815,6 +816,7 @@ function showSettings() {
       ? "iPhone／iPad 記憶體不夠跑這個模型（約 240 MB），請用 Android App 或電腦"
       : "這個瀏覽器不支援", false, () => {}, true),
     caps.captions ? parrotToggle() : null,
+    caps.captions ? aiReplyRows() : null,
     h("p", { class: "note" }, "字幕也是在這台裝置上辨識（中文、英文、粵語、日文、韓文），聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。"),
     engine.caption.error ? h("p", { class: "note" }, "⚠️ 字幕：" + engine.caption.error) : null,
     tg("soundPetVoice", "寵物叫時唸名字", "聽到狗叫或貓叫、畫面上也看到登記的寵物時唸「○○在叫」"),
@@ -915,6 +917,23 @@ function parrotToggle() {
     if (v && !settings.captions) toast("要先打開上面的「說話字幕」");
     else if (v) toast("對著麥克風說一句話試試看（建議戴耳機或把音量轉小，避免回音）", 4000);
   });
+}
+
+function aiReplyRows() {
+  const r = engine.responder;
+  const key = h("input", { type: "password", value: settings.aiKey, placeholder: "sk-ant-…", autocomplete: "off",
+    onchange: (e) => { const v = e.target.value.trim(); if (v !== settings.aiKey) { settings.aiKey = v; r.reset(); } } });
+  return h("div", {},
+    toggleRow("🤖 鸚鵡改成 AI 回覆（Claude）", "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲。要連網、要填 API 金鑰", settings.parrotAi, (v) => {
+      settings.parrotAi = v;
+      r.reset();
+      if (v && !settings.aiKey) toast("請在下面填 Anthropic API 金鑰");
+      else if (v && !settings.parrot) toast("也要打開上面的「鸚鵡模式」");
+    }),
+    h("div", { class: "row" }, h("div", { class: "label" }, "Anthropic API 金鑰"), key),
+    h("p", { class: "note" }, `⚠️ 打開 AI 回覆後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Anthropic（Claude 的公司）判斷怎麼回；不送畫面、人臉或家人名字。使用 ${AI_MODEL}，費用由這把金鑰的帳號支付（每句約新台幣幾角）。金鑰到 console.anthropic.com 申請，只存在這個瀏覽器裡（同一台裝置的人打開這個網頁的設定就看得到，請勿在共用電腦上填）。對話記錄只在記憶體，安靜 5 分鐘就忘掉。`),
+    r.status ? h("p", { class: "note" }, `AI 回覆狀態：${r.status}${r.lastMs ? `（${Math.round(r.lastMs)} ms）` : ""}`) : null,
+  );
 }
 
 function captionToggle() {

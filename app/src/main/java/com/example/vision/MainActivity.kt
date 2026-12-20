@@ -874,6 +874,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
         parrotSwitchRef = parrotSwitch
+        ui.toggle("🤖 鸚鵡改成 AI 回覆（Claude）",
+            "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲。要連網、要填 API 金鑰",
+            { sound.parrotAi }) { on ->
+            sound.parrotAi = on
+            engine?.responder?.reset()
+            if (on && sound.aiKey.isBlank()) toast("請在下面填 Anthropic API 金鑰")
+            else if (on && !sound.parrot) toast("也要打開上面的「鸚鵡模式」")
+        }
+        ui.field("Anthropic API 金鑰", sound.aiKey, "sk-ant-…", afterChangeText {
+            if (it.trim() != sound.aiKey) { sound.aiKey = it; engine?.responder?.reset() }
+        }, secret = true)
+        ui.note("⚠️ 打開 AI 回覆後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Anthropic（Claude 的公司）判斷怎麼回；" +
+            "不送畫面、人臉或家人名字。使用 ${Responder.MODEL}，費用由這把金鑰的帳號支付（每句約新台幣幾角）。" +
+            "金鑰到 console.anthropic.com 申請，只存在這支手機的 App 裡。對話記錄只在記憶體，安靜 5 分鐘就忘掉。")
+        engine?.responder?.status?.let { st ->
+            ui.note("AI 回覆狀態：$st" + (engine?.responder?.lastMs?.takeIf { it > 0 }?.let { "（${it} ms）" } ?: ""))
+        }
         ui.note("字幕也是在這支手機上辨識，聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。" +
             "要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。")
         engine?.captionError?.let { ui.note("⚠️ 字幕：$it") }

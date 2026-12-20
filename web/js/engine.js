@@ -13,6 +13,7 @@ import { fetchModelText, fetchModelBuffer, BACKENDS, gpuBroken } from "./runtime
 import { SoundMonitor } from "./sound.js";
 import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
+import { Responder } from "./responder.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels } from "./robot.js";
 
 const PAUSE_MS = 10 * 60000;
@@ -67,7 +68,12 @@ export class Engine {
     this.caption = new CaptionMonitor(this.sound, (t) => this.ui.onCaption?.(t));
     this.caption.onStatus = (t) => this.ui.onCaption?.(t);
     this.caption.muted = () => speaker.busy();
-    this.caption.onFinal = (t) => { if (settings.parrot) speaker.parrot(t); };
+    // 鸚鵡模式：照念，或交給 AI 判斷要不要回、回什麼
+    this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t));
+    this.caption.onFinal = (t) => {
+      if (!settings.parrot) return;
+      if (settings.parrotAi) this.responder.heard(t); else speaker.parrot(t);
+    };
   }
 
   async init() {
