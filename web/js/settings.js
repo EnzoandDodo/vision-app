@@ -17,9 +17,7 @@ const DEFAULTS = {
   clapEnabled: null, clapCustom: [], clapAlerts: [],
   parrot: false,          // 鸚鵡模式：念出字幕說完的句子
   parrotAi: false,        // 鸚鵡改成 AI 回覆（免費 AI；文字會送到 Google 或 Groq）
-  aiProvider: "gemini",   // gemini 或 groq
-  aiKeys: {},             // 各家的 API 金鑰（只存在這台裝置）
-  aiModels: {},           // 各家的模型名稱（空白＝預設）
+  aiLast: "gemini",       // 上一次成功回覆的雲端 AI（gemini／groq），下次先用它
   voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
   voicePitch: 1,
   captions: false,        // 說話字幕（語音轉文字，只顯示在畫面上）   // clapEnabled null：電腦預設開、手機預設關
@@ -37,8 +35,11 @@ function load() {
   if (!cache) {
     try { cache = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("settings") || "{}") }; } catch { cache = { ...DEFAULTS }; }
     // 0.9.33：速度統計改成預設關閉（已存的舊設定也關一次；之後使用者自己打開就照使用者的）
-    // 0.9.44：AI 回覆不再用 Claude，刪掉舊版存的 Anthropic 金鑰
-    if ("aiKey" in cache) { delete cache.aiKey; save(); }
+    // AI 回覆只用內建金鑰：刪掉舊版存的金鑰、模型、選擇
+    if (["aiKey", "aiKeys", "aiModels", "aiProvider"].some((k) => k in cache)) {
+      for (const k of ["aiKey", "aiKeys", "aiModels", "aiProvider"]) delete cache[k];
+      save();
+    }
     if (!cache.statsOffV1) { cache.showStats = false; cache.statsOffV1 = true; save(); }
     if (!cache.pushTopic) {
       const chars = "abcdefghijkmnpqrstuvwxyz23456789";

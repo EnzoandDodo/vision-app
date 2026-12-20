@@ -15,7 +15,8 @@ import java.util.concurrent.Executors
  * 鸚鵡模式「AI 回覆」：把字幕說完的句子送給免費的 AI（Google Gemini 或 Groq），
  * 由 AI 判斷要不要回、回什麼，再用語音念出來。
  *
- * - 預設關閉；要在設定裡填自己的免費 API 金鑰才會用。**聽到的文字會送到 Google 或 Groq**（聲音本身不送）。
+ * - 預設關閉；用內建的金鑰（經網頁版伺服器轉接，不用設定）。**聽到的文字會送到 Google 或 Groq**（聲音本身不送）。
+ * - 記住上一次成功的 AI，下次先用它；失敗就換下一個，全部失敗才重複聽到的話。
  *   Gemini 免費版的內容 Google 可能拿去改進產品。
  * - 只送字幕文字、時間、設定裡的「目前位置」；不送畫面、人臉、家人名字。
  * - 對話記錄只在記憶體裡，不存檔；只記最近幾輪，安靜 5 分鐘就忘掉。
@@ -32,10 +33,12 @@ class Responder(
         private const val TAG = "Responder"
         const val GEMINI = "gemini"
         const val GROQ = "groq"
-        /** 預設模型（免費版的模型常換，設定裡可以改） */
+        /** 輪流用的雲端 AI（上一次成功的先用） */
+        val PROVIDERS = listOf(GEMINI, GROQ)
+        /** 使用的模型（都是免費的） */
         const val GEMINI_MODEL = "gemini-flash-lite-latest"
         const val GROQ_MODEL = "openai/gpt-oss-120b"
-        /** 內建金鑰：沒填自己的金鑰時經網頁版的伺服器轉接（金鑰只在 Cloudflare，不在 App 裡） */
+        /** 內建金鑰：經網頁版的伺服器轉接（金鑰只在 Cloudflare，不在 App 裡） */
         private const val BUILTIN = "https://vision-app-pwa.pages.dev/api/ai"
         /** 說話可以下的指令：和手勢的動作相同，另外把錄影分成開始／停止 */
         val COMMANDS = linkedMapOf(
@@ -119,7 +122,7 @@ class Responder(
         net.execute { loop() }
     }
 
-    /** 清掉對話記錄（換金鑰、換 AI、開關 AI 回覆時） */
+    /** 清掉對話記錄（開關 AI 回覆時） */
     fun reset() = synchronized(lock) { history.clear(); pending.clear() }
 
     private fun loop() {
@@ -154,45 +157,31 @@ class Responder(
             convo = history.toList() + Msg(true, user)
         }
 
-        val provider = sound.aiProvider
-        val key = sound.aiKeyFor(provider)
-        val model = sound.aiModelFor(provider)
-        val t0 = SystemClock.elapsedRealtime()
-        val own = key.isNotBlank()
-        val (code, text) = if (provider == GROQ) post(
-            if (own) "https://api.groq.com/openai/v1/chat/completions" else "$BUILTIN/groq",
-            if (own) mapOf("Authorization" to "Bearer $key") else emptyMap(), groqBody(model, convo),
-        ) else post(
-            if (own) "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent" else "$BUILTIN/gemini/$model",
-            if (own) mapOf("x-goog-api-key" to key) else emptyMap(), geminiBody(convo),
-        )
-        lastMs = SystemClock.elapsedRealtime() - t0
-        val name = if (provider == GROQ) "Groq" else "Gemini"
-
-        if (code !in 200..299) {
-            val msg = try { JSONObject(text).optJSONObject("error")?.optString("message") } catch (e: Exception) { null }
-            status = when (code) {
-                400, 401, 403 -> if (msg?.contains("key", true) == true || code != 400) "$name 金鑰不對（HTTP $code）" else "HTTP $code：$msg"
-                404 -> "$name 找不到模型「$model」，請到設定改模型名稱"
-                503 -> "內建的 $name 金鑰還沒設定，請自己填金鑰或改用另一個 AI"
-                429 -> "$name 免費額度用完或太頻繁，請晚點再試（HTTP 429）"
-                else -> "$name HTTP $code${msg?.let { "：$it" } ?: ""}"
-            } + "（重複聽到的話）"
+        // 從上一次成功的 AI 開始；失敗就換下一個，全部失敗才重複聽到的話
+        val first = sound.aiLast.takeIf { it in PROVIDERS } ?: PROVIDERS[0]
+        val order = PROVIDERS.indexOf(first).let { i -> PROVIDERS.drop(i) + PROVIDERS.take(i) }
+        val errors = ArrayList<String>()
+        var answer: JSONObject? = null
+        var name = ""
+        for (provider in order) {
+            name = if (provider == GROQ) "Groq" else "Gemini"
+            val t0 = SystemClock.elapsedRealtime()
+            val r = try {
+                tryProvider(provider, convo)
+            } catch (e: Exception) {
+                Log.w(TAG, "$name 失敗", e)
+                Result.failure(e)
+            }
+            lastMs = SystemClock.elapsedRealtime() - t0
+            answer = r.getOrNull()
+            if (answer != null) { sound.aiLast = provider; break }
+            errors += "$name ${r.exceptionOrNull()?.message ?: "失敗"}"
+        }
+        if (answer == null) {
+            status = errors.joinToString("；") + "（重複聽到的話）"
             repeat(heard)
             return
         }
-
-        val out = try {
-            val res = JSONObject(text)
-            if (provider == GROQ) res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
-            else {
-                val parts = res.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                (0 until parts.length()).map { parts.getJSONObject(it) }
-                    .filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
-            }
-        } catch (e: Exception) { "" }
-        val answer = parseAnswer(out)
-        if (answer == null) { status = "看不懂 $name 的回覆（重複聽到的話）"; repeat(heard); return }
 
         synchronized(lock) {
             history += Msg(true, user)
@@ -218,6 +207,30 @@ class Responder(
 
     /** AI 不知道怎麼回（或連不上）：像原本的鸚鵡一樣，重複聽到的話 */
     private fun repeat(heard: List<String>) = speak(heard.joinToString("，"))
+
+    /** 問一個 AI（經內建的轉接，金鑰只在 Cloudflare）：成功回傳 AI 的 JSON 答案 */
+    private fun tryProvider(provider: String, convo: List<Msg>): Result<JSONObject> {
+        val (code, text) = if (provider == GROQ) post("$BUILTIN/groq", emptyMap(), groqBody(GROQ_MODEL, convo))
+        else post("$BUILTIN/gemini/$GEMINI_MODEL", emptyMap(), geminiBody(convo))
+        if (code !in 200..299) {
+            val msg = try { JSONObject(text).optJSONObject("error")?.optString("message") } catch (e: Exception) { null }
+            return Result.failure(Exception(when (code) {
+                429 -> "免費額度用完或太頻繁"
+                503 -> "內建金鑰還沒設定"
+                else -> "HTTP $code${msg?.let { "：${it.take(60)}" } ?: ""}"
+            }))
+        }
+        val out = try {
+            val res = JSONObject(text)
+            if (provider == GROQ) res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+            else {
+                val parts = res.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                (0 until parts.length()).map { parts.getJSONObject(it) }
+                    .filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
+            }
+        } catch (e: Exception) { "" }
+        return parseAnswer(out)?.let { Result.success(it) } ?: Result.failure(Exception("回覆看不懂"))
+    }
 
     private fun geminiBody(convo: List<Msg>) = JSONObject()
         .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))

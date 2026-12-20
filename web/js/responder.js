@@ -1,13 +1,15 @@
 // 鸚鵡模式「AI 回覆」：字幕說完的句子送給免費的 AI（Google Gemini 或 Groq），由 AI 判斷要不要回、回什麼，再念出來。
-// 和 Android 版 Responder.kt 相同：預設關、要自己的免費金鑰；只送文字、時間、目前位置（不送畫面、人臉、家人名字）；
+// 和 Android 版 Responder.kt 相同：預設關、用內建金鑰（經這個網站的伺服器轉接）；只送文字、時間、目前位置（不送畫面、人臉、家人名字）；
+// 記住上一次成功的 AI，下次先用它；失敗就換下一個，全部失敗才重複聽到的話；
 // 對話只在記憶體、只記最近幾輪，安靜 5 分鐘就忘掉；等回覆時又聽到的話先收著，之後一起送。
 import { settings } from "./settings.js";
 
 export const GEMINI = "gemini", GROQ = "groq";
-/** 預設模型（免費版的模型常換，設定裡可以改） */
-export const DEFAULT_MODEL = { [GEMINI]: "gemini-flash-lite-latest", [GROQ]: "openai/gpt-oss-120b" };
-export const aiKey = (p) => (settings.aiKeys || {})[p] || "";
-export const aiModel = (p) => ((settings.aiModels || {})[p] || "").trim() || DEFAULT_MODEL[p];
+/** 輪流用的雲端 AI（上一次成功的先用） */
+const PROVIDERS = [GEMINI, GROQ];
+const NAMES = { [GEMINI]: "Gemini", [GROQ]: "Groq" };
+/** 使用的模型（都是免費的） */
+const MODEL = { [GEMINI]: "gemini-flash-lite-latest", [GROQ]: "openai/gpt-oss-120b" };
 /** 說話可以下的指令：和手勢的動作相同，另外把錄影分成開始／停止 */
 export const COMMANDS = {
   ZOOM_IN: "放大（zoom in、拉近）",
@@ -27,7 +29,7 @@ export const COMMANDS = {
   CALL_FAMILY: "通知家人過來（需要幫忙、叫家人）",
   VOICE_TOGGLE: "開／關語音播報",
 };
-/** 內建金鑰：沒填自己的金鑰時經這個網站的伺服器轉接（金鑰只在 Cloudflare，不在網頁裡） */
+/** 內建金鑰：經這個網站的伺服器轉接（金鑰只在 Cloudflare，不在網頁裡） */
 const BUILTIN = "/api/ai";
 const IDLE_RESET_MS = 5 * 60000;
 const MAX_MESSAGES = 20;
@@ -89,7 +91,7 @@ export class Responder {
     this.loop();
   }
 
-  /** 清掉對話記錄（換金鑰、換 AI、開關 AI 回覆時） */
+  /** 清掉對話記錄（開關 AI 回覆時） */
   reset() { this.history = []; this.pending = []; }
 
   async loop() {
@@ -108,33 +110,22 @@ export class Responder {
   /** AI 不知道怎麼回（或連不上）：像原本的鸚鵡一樣，重複聽到的話 */
   repeat(heard) { this.speak(heard.join("，")); }
 
-  async ask(heard) {
-    if (performance.now() - this.lastAt > IDLE_RESET_MS) this.history = [];
-    while (this.history.length > MAX_MESSAGES) this.history.shift();
-    if (this.history.length && !this.history[0].user) this.history.shift();   // 要從使用者那句開始
-    const time = new Date().toLocaleString("zh-TW", { month: "numeric", day: "numeric", weekday: "long", hour: "2-digit", minute: "2-digit", hour12: false });
-    const loc = (this.location() || "").trim();
-    const user = `時間：${time}\n${loc ? `位置：${loc}\n` : ""}聽到：\n${heard.map((t) => `「${t}」`).join("\n")}\n`;
-    const convo = [...this.history, { user: true, text: user }];
-
-    const provider = settings.aiProvider === GROQ ? GROQ : GEMINI;
-    const key = aiKey(provider), model = aiModel(provider);
-    const name = provider === GROQ ? "Groq" : "Gemini";
-    const t0 = performance.now();
+  /** 問一個 AI（經內建的轉接，金鑰只在 Cloudflare）：成功回傳 AI 的 JSON 答案，失敗丟出錯誤 */
+  async tryProvider(provider, convo) {
+    const model = MODEL[provider];
     const r = provider === GROQ
-      ? await fetch(key ? "https://api.groq.com/openai/v1/chat/completions" : BUILTIN + "/groq", {
+      ? await fetch(BUILTIN + "/groq", {
         method: "POST",
-        headers: { "content-type": "application/json", ...(key ? { authorization: "Bearer " + key } : {}) },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({
           model, max_tokens: 2048, response_format: { type: "json_object" },
           ...(model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {}),
           messages: [{ role: "system", content: SYSTEM }, ...convo.map((m) => ({ role: m.user ? "user" : "assistant", content: m.text }))],
         }),
       })
-      : await fetch(key ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
-        : `${BUILTIN}/gemini/${encodeURIComponent(model)}`, {
+      : await fetch(`${BUILTIN}/gemini/${encodeURIComponent(model)}`, {
         method: "POST",
-        headers: { "content-type": "application/json", ...(key ? { "x-goog-api-key": key } : {}) },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: SYSTEM }] },
           contents: convo.map((m) => ({ role: m.user ? "user" : "model", parts: [{ text: m.text }] })),
@@ -148,23 +139,39 @@ export class Responder {
           },
         }),
       });
-    this.lastMs = performance.now() - t0;
     const res = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const msg = res.error?.message || "";
-      this.status = r.status === 503 ? `內建的 ${name} 金鑰還沒設定，請自己填金鑰或改用另一個 AI`
-        : r.status === 404 ? `${name} 找不到模型「${model}」，請到設定改模型名稱`
-        : r.status === 429 ? `${name} 免費額度用完或太頻繁，請晚點再試（HTTP 429）`
-        : r.status === 401 || r.status === 403 || /key/i.test(msg) ? `${name} 金鑰不對（HTTP ${r.status}）`
-        : `${name} HTTP ${r.status}${msg ? "：" + msg : ""}`;
-      this.status += "（重複聽到的話）";
-      this.repeat(heard);
-      return;
+      throw new Error(r.status === 429 ? "免費額度用完或太頻繁" : r.status === 503 ? "內建金鑰還沒設定"
+        : `HTTP ${r.status}${res.error?.message ? "：" + res.error.message.slice(0, 60) : ""}`);
     }
     const out = provider === GROQ ? res.choices?.[0]?.message?.content || ""
       : (res.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
     const answer = parseAnswer(out);
-    if (!answer) { this.status = `看不懂 ${name} 的回覆（重複聽到的話）`; this.repeat(heard); return; }
+    if (!answer) throw new Error("回覆看不懂");
+    return answer;
+  }
+
+  async ask(heard) {
+    if (performance.now() - this.lastAt > IDLE_RESET_MS) this.history = [];
+    while (this.history.length > MAX_MESSAGES) this.history.shift();
+    if (this.history.length && !this.history[0].user) this.history.shift();   // 要從使用者那句開始
+    const time = new Date().toLocaleString("zh-TW", { month: "numeric", day: "numeric", weekday: "long", hour: "2-digit", minute: "2-digit", hour12: false });
+    const loc = (this.location() || "").trim();
+    const user = `時間：${time}\n${loc ? `位置：${loc}\n` : ""}聽到：\n${heard.map((t) => `「${t}」`).join("\n")}\n`;
+    const convo = [...this.history, { user: true, text: user }];
+
+    // 從上一次成功的 AI 開始；失敗就換下一個，全部失敗才重複聽到的話
+    const i = Math.max(0, PROVIDERS.indexOf(settings.aiLast));
+    const errors = [];
+    let answer = null, name = "";
+    for (const provider of [...PROVIDERS.slice(i), ...PROVIDERS.slice(0, i)]) {
+      name = NAMES[provider];
+      const t0 = performance.now();
+      try { answer = await this.tryProvider(provider, convo); } catch (e) { errors.push(`${name} ${e.message || e}`); }
+      this.lastMs = performance.now() - t0;
+      if (answer) { if (settings.aiLast !== provider) settings.aiLast = provider; break; }
+    }
+    if (!answer) { this.status = errors.join("；") + "（重複聽到的話）"; this.repeat(heard); return; }
 
     this.history.push({ user: true, text: user }, { user: false, text: JSON.stringify(answer) });
     this.lastAt = performance.now();

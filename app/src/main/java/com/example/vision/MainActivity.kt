@@ -885,24 +885,9 @@ class MainActivity : AppCompatActivity() {
             engine?.responder?.reset()
             if (on && !sound.parrot) toast("也要打開上面的「鸚鵡模式」")
         }
-        ui.choice("Google Gemini", "Groq", selected = if (sound.aiProvider == Responder.GROQ) 1 else 0)
-            .forEachIndexed { i, rb ->
-                rb.setOnCheckedChangeListener { _, c ->
-                    if (c) { sound.aiProvider = if (i == 1) Responder.GROQ else Responder.GEMINI; engine?.responder?.reset() }
-                }
-            }
-        for ((p, name) in listOf(Responder.GEMINI to "Gemini", Responder.GROQ to "Groq")) {
-            ui.field("$name API 金鑰（空白＝用內建的）", sound.aiKeyFor(p), if (p == Responder.GROQ) "gsk_…" else "AIza…", afterChangeText {
-                if (it.trim() != sound.aiKeyFor(p)) { sound.setAiKey(p, it); engine?.responder?.reset() }
-            }, secret = true)
-            ui.field("$name 模型（空白＝預設）", sound.aiModelFor(p).takeIf { it != (if (p == Responder.GROQ) Responder.GROQ_MODEL else Responder.GEMINI_MODEL) } ?: "",
-                if (p == Responder.GROQ) Responder.GROQ_MODEL else Responder.GEMINI_MODEL,
-                afterChangeText { sound.setAiModel(p, it) })
-        }
-        ui.note("金鑰空白時用內建的（不用設定，但大家共用免費額度，可能用完）。想用自己的額度再填自己的免費金鑰：Gemini 到 aistudio.google.com 按「Get API key」；Groq 到 console.groq.com 的 API Keys。" +
-            "免費版有每分鐘、每天的次數限制，用完會暫停到隔天；模型名稱改了的話在上面改。" +
-            "⚠️ 打開後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面、人臉或家人名字。" +
-            "Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。金鑰只存在這支手機的 App 裡；對話只在記憶體，安靜 5 分鐘就忘掉。")
+        ui.note("使用內建的免費雲端 AI（Google Gemini、Groq），不用設定：記住上一次成功的，失敗就自動換另一個，都失敗就重複聽到的話。" +
+            "大家共用免費額度，用完會暫停到隔天。⚠️ 字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；" +
+            "不送畫面、人臉或家人名字。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。對話只在記憶體，安靜 5 分鐘就忘掉。")
         engine?.responder?.status?.let { st ->
             ui.note("AI 回覆狀態：$st" + (engine?.responder?.lastMs?.takeIf { it > 0 }?.let { "（${it} ms）" } ?: ""))
         }

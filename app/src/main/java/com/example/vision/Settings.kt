@@ -188,23 +188,15 @@ class SoundSettings(context: Context) {
         set(v) = prefs.edit().putBoolean("sound_parrot_ai", v).apply()
 
     init {
-        // 0.9.44：AI 回覆不再用 Claude，刪掉舊版存的 Anthropic 金鑰
-        if (prefs.contains("sound_ai_key")) prefs.edit().remove("sound_ai_key").apply()
+        // 0.9.48：AI 回覆只用內建金鑰，刪掉舊版存的金鑰、模型、選擇
+        val old = prefs.all.keys.filter { it.startsWith("sound_ai_key") || it.startsWith("sound_ai_model_") || it == "sound_ai_provider" }
+        if (old.isNotEmpty()) prefs.edit().apply { old.forEach { remove(it) } }.apply()
     }
 
-    /** 用哪個免費 AI：Responder.GEMINI 或 Responder.GROQ */
-    var aiProvider: String
-        get() = prefs.getString("sound_ai_provider", Responder.GEMINI) ?: Responder.GEMINI
-        set(v) = prefs.edit().putString("sound_ai_provider", v).apply()
-
-    /** 各家的 API 金鑰（只存在 App 私有空間；不備份） */
-    fun aiKeyFor(p: String): String = prefs.getString("sound_ai_key_$p", "") ?: ""
-    fun setAiKey(p: String, v: String) = prefs.edit().putString("sound_ai_key_$p", v.trim()).apply()
-
-    /** 各家的模型名稱（空白＝預設；免費模型常換，可以自己改） */
-    fun aiModelFor(p: String): String = prefs.getString("sound_ai_model_$p", "")?.trim().orEmpty()
-        .ifEmpty { if (p == Responder.GROQ) Responder.GROQ_MODEL else Responder.GEMINI_MODEL }
-    fun setAiModel(p: String, v: String) = prefs.edit().putString("sound_ai_model_$p", v.trim()).apply()
+    /** 上一次成功回覆的雲端 AI（Responder.GEMINI／GROQ），下次先用它 */
+    var aiLast: String
+        get() = prefs.getString("sound_ai_last", Responder.GEMINI) ?: Responder.GEMINI
+        set(v) { if (v != aiLast) prefs.edit().putString("sound_ai_last", v).apply() }
 
     /** 要發出警報的聲音類別（null = 用預設） */
     var alertKeys: Set<String>?
