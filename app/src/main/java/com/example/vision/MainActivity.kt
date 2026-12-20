@@ -578,10 +578,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 上方的「有新版本」橫幅：按「略過這版」或已經更新就不顯示 */
+    /** 正在下載更新（下載中不顯示上方的「點這裡更新」橫幅） */
+    private var downloadingUpdate = false
+
+    /** 上方的「有新版本」橫幅：按「略過這版」、已經更新或正在下載就不顯示 */
     private fun refreshUpdateBanner() {
         val r = updater.known
-        if (r == null || r.versionCode == updater.skipped || !updater.autoCheck) {
+        if (r == null || r.versionCode == updater.skipped || !updater.autoCheck || downloadingUpdate) {
             updateBanner.visibility = View.GONE
         } else {
             updateBanner.text = "⬆ 有新版本 ${r.title.ifBlank { "v${r.versionCode}" }}　點這裡更新"
@@ -624,8 +627,12 @@ class MainActivity : AppCompatActivity() {
         val pct = TextView(this).apply { setTextColor(SheetUi.DIM); text = "0%" }
         ui.body.addView(pct)
         ui.show(cancelable = false)
+        downloadingUpdate = true
+        refreshUpdateBanner()
         updater.download(r, progress = { bar.progress = it; pct.text = "$it%" }) { file, err ->
             ui.dismiss()
+            downloadingUpdate = false
+            refreshUpdateBanner()
             if (file == null) toast("下載失敗：$err", long = true)
             else startActivity(updater.installIntent(file))
         }
