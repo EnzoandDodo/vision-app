@@ -54,6 +54,7 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onSound(text: String?) {}                     // 聽到的聲音（null = 沒有）
         fun onRobot(text: String?) {}                     // 房間、前方障礙物（null = 沒有）
         fun onCaption(text: String?) {}                   // 說話字幕（null = 清掉）
+        fun onSecondFrame(frame: Frame?) {}               // 雙鏡頭：第二個鏡頭的結果（null = 關掉了）
     }
 
     @Volatile var listener: Listener? = null
@@ -248,6 +249,7 @@ class VisionEngine(private val context: Context) : Closeable {
 
     fun analyze(image: ImageProxy) {
         val arrivedAt = SystemClock.elapsedRealtime()   // 錄影記錄用：這幀進來的時間
+        closePendingSecond()
         image.use {
             val det = try {
                 ensureDetector(image)
@@ -336,6 +338,7 @@ class VisionEngine(private val context: Context) : Closeable {
                         (gestureError?.let { "手勢模型錯誤：$it\n" } ?: "") +
                         soundStats() + robotStats() +
                         (if (location().isNotEmpty()) "位置：${location()}\n" else "") +
+                        (if (secondOn) "第二鏡頭 %.1f fps\n".format(secondFps) else "") +
                         powerMonitor.read(),
                 )
                 resetStats()
@@ -738,18 +741,98 @@ class VisionEngine(private val context: Context) : Closeable {
     }
 
     /** RGBA 畫面轉 Bitmap，重複使用同一個 Bitmap。 */
-    private fun toBitmap(image: ImageProxy): Bitmap {
+    private fun toBitmap(image: ImageProxy, second: Boolean = false): Bitmap {
         val plane = image.planes[0]
         if (plane.rowStride != image.width * 4) return image.toBitmap()
-        var bmp = frameBitmap
+        var bmp = if (second) secondBitmap else frameBitmap
         if (bmp == null || bmp.width != image.width || bmp.height != image.height) {
             bmp = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
-            frameBitmap = bmp
+            if (second) secondBitmap = bmp else frameBitmap = bmp
         }
         plane.buffer.rewind()
         bmp.copyPixelsFromBuffer(plane.buffer)
         return bmp
     }
+
+    // ---- 雙鏡頭：第二個鏡頭 ----
+    // 和主鏡頭在同一條分析執行緒上輪流跑（共用物體模型）；有自己的追蹤、人臉、寵物、警報（陌生人、危險物品）。
+    // 家人打招呼、商店模式、找東西的記憶、搜尋和主鏡頭共用。手勢、自訂物品、居家機器人、錄影只有主鏡頭。
+
+    private inner class Second {
+        val tracker = ObjectTracker(startId = 3_000_000)
+        var face: FacePipeline? = null
+        var pet: PetPipeline? = null
+        val alerts = AlertManager(context, settings).also { a -> a.onAlert = { msg -> this@VisionEngine.alerts.onAlert?.invoke(msg) } }
+        val shop = ShopGreeter { t -> speaker.say(t, force = true); listener?.onGesture("🛎️ $t") }
+        var lastAt = 0L
+        var frames = 0; var windowStart = 0L
+        fun close() { face?.close(); pet?.close() }
+    }
+    private var second: Second? = null
+    /** 雙鏡頭開著（VisionService 綁好第二個鏡頭時設定）；關掉後晚到的幀不再處理 */
+    @Volatile var secondOn = false
+    private var secondBitmap: Bitmap? = null
+    /** 第二個鏡頭的處理速度（給統計） */
+    @Volatile var secondFps = 0f; private set
+
+    /** 第二個鏡頭的一幀（分析執行緒） */
+    fun analyzeSecond(image: ImageProxy) {
+        image.use {
+            closePendingSecond()
+            if (!secondOn) return
+            val det = detector ?: return            // 主鏡頭載入模型之後才開始
+            val now = SystemClock.elapsedRealtime()
+            val s = second ?: Second().also { second = it }
+            // 和主鏡頭搶同一條執行緒：最多 10 fps，偏熱、省電、閒置時更慢
+            val minGap = when {
+                governor.mode.contains("熱") -> 500L
+                governor.mode != "全速" -> 250L
+                else -> 100L
+            }
+            if (now - s.lastAt < minGap) return
+            s.lastAt = now
+
+            val bitmap = toBitmap(image, second = true)
+            val rotation = image.imageInfo.rotationDegrees
+            val r = det.detect(bitmap, rotation)
+            val objects = s.tracker.update(r.detections)
+            val fp = s.face ?: (if (faceError == null) try { FacePipeline(context, faceDb, startTrackId = 3_000_000).also { s.face = it } } catch (e: Throwable) { null } else null)
+            val faces = fp?.process(bitmap, rotation, objects.any { it.cls == Labels.PERSON })?.faces ?: emptyList()
+            val pp = s.pet ?: (if (petError == null) try { PetPipeline(context, petDb).also { s.pet = it } } catch (e: Throwable) { null } else null)
+            val petNames = pp?.process(bitmap, rotation, objects, r.frameWidth, r.frameHeight) ?: emptyMap()
+
+            memory.update(objects, bitmap, rotation, location(), System.currentTimeMillis())
+            searchCls?.let { c ->
+                if (objects.any { it.cls == c }) {
+                    searchCls = null
+                    alerts.found("🔍 找到了：${Labels.name(c)}（另一個鏡頭）")
+                }
+            }
+            s.alerts.pausedUntil = alerts.pausedUntil
+            s.alerts.check(objects, faces, bitmap, rotation)
+            for (f in faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = now }
+            speaker.greet(faces, petNames.values)
+            if (voice.shopGreet) s.shop.update(now, objects, faces)
+            if (objects.isNotEmpty() || faces.isNotEmpty()) governor.reportActivity(now)
+
+            if (s.windowStart == 0L) s.windowStart = now
+            s.frames++
+            if (now - s.windowStart >= 1000) { secondFps = s.frames * 1000f / (now - s.windowStart); s.frames = 0; s.windowStart = now }
+            listener?.onSecondFrame(Frame(objects, faces, petNames, r.frameWidth, r.frameHeight, ""))
+        }
+    }
+
+    /** 第二個鏡頭關掉了（在分析執行緒或主執行緒都可以；模型留到下次用時重開） */
+    fun closeSecond() {
+        secondOn = false
+        val s = second ?: return
+        second = null
+        secondFps = 0f
+        closingSecond = s       // 正在用的模型交給分析執行緒下一幀再關（不能在別的執行緒關）
+        listener?.onSecondFrame(null)
+    }
+    @Volatile private var closingSecond: Second? = null
+    private fun closePendingSecond() { closingSecond?.let { closingSecond = null; it.close() } }
 
     /** 只能在分析執行緒上呼叫 */
     // ---- 聲音辨識 ----
@@ -976,6 +1059,7 @@ class VisionEngine(private val context: Context) : Closeable {
     }
 
     override fun close() {
+        closeSecond(); closePendingSecond()
         stopSound()
         captioner?.close(); captioner = null
         voicePrint.close()

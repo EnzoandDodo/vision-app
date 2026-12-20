@@ -35,6 +35,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var previewView: PreviewView
     private lateinit var overlay: OverlayView
+    private lateinit var secondBox: View
+    private lateinit var secondPreview: PreviewView
+    private lateinit var secondOverlay: OverlayView
     private lateinit var stats: TextView
     private lateinit var alertBanner: TextView
     private lateinit var updateBanner: TextView
@@ -92,6 +95,10 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val uiListener = object : VisionEngine.Listener {
+        override fun onSecondFrame(frame: VisionEngine.Frame?) = runOnUiThread {
+            if (frame == null) secondOverlay.setResults(emptyList(), emptyList(), emptyMap(), 1, 1, emptyMap())
+            else secondOverlay.setResults(frame.objects, frame.faces, frame.petNames, frame.frameWidth, frame.frameHeight, frame.distances)
+        }
         override fun onFrame(frame: VisionEngine.Frame) = runOnUiThread {
             overlay.setResults(frame.objects, frame.faces, frame.petNames, frame.frameWidth, frame.frameHeight, frame.distances)
             stats.text = frame.stats
@@ -132,11 +139,14 @@ class MainActivity : AppCompatActivity() {
             s.engine.listener = uiListener
             s.onRecordingChanged = { runOnUiThread { updateRecordingUi() } }
             s.onZoomChanged = { runOnUiThread { updateZoomLabel(it) } }
-            s.onCameraChanged = { runOnUiThread { overlay.mirror = s.useFrontCamera } }
+            s.onCameraChanged = { runOnUiThread { overlay.mirror = s.useFrontCamera; secondOverlay.mirror = !s.useFrontCamera } }
+            s.onDualChanged = { runOnUiThread { updateDualUi() } }
+            s.attachSecondPreview(secondPreview.surfaceProvider)
             updateZoomLabel(s.zoomRatio)
             s.attachPreview(previewView.surfaceProvider)
             updateRecordingUi()
             overlay.mirror = s.useFrontCamera
+            updateDualUi()
             s.cameraError?.let { stats.text = "相機啟動失敗：$it" }
             updateSearchStatus()
         }
@@ -151,6 +161,13 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         previewView = findViewById(R.id.preview)
         overlay = findViewById(R.id.overlay)
+        secondBox = findViewById(R.id.secondBox)
+        secondPreview = findViewById<PreviewView>(R.id.secondPreview).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE   // 疊在主畫面上要用 TextureView
+        }
+        secondOverlay = findViewById(R.id.secondOverlay)
+        // 點小視窗：前後鏡頭交換（主畫面換成另一個）
+        secondBox.setOnClickListener { findViewById<Button>(R.id.btnFlip).performClick() }
         stats = findViewById(R.id.stats)
         alertBanner = findViewById(R.id.alertBanner)
         updateBanner = findViewById(R.id.updateBanner)
@@ -184,7 +201,7 @@ class MainActivity : AppCompatActivity() {
                 if (it.isRecording) {
                     Toast.makeText(this, "錄影中不能翻轉鏡頭，請先停止錄影", Toast.LENGTH_SHORT).show()
                 } else {
-                    it.flipCamera(); overlay.mirror = it.useFrontCamera
+                    it.flipCamera(); overlay.mirror = it.useFrontCamera; secondOverlay.mirror = !it.useFrontCamera
                 }
             }
         }
@@ -227,7 +244,9 @@ class MainActivity : AppCompatActivity() {
             it.onRecordingChanged = null
             it.onZoomChanged = null
             it.onCameraChanged = null
+            it.onDualChanged = null
             it.engine.listener = null
+            it.detachSecondPreview()
             it.detachPreview()
         }
         if (bound) { unbindService(connection); bound = false }
@@ -521,6 +540,15 @@ class MainActivity : AppCompatActivity() {
             ui.buttons(ui.button("忘掉${p}的全部記憶") { confirmDelete("${p}的全部記憶") { m.clear(p); ui.dismiss(); showPersonMemory() } })
         }
         ui.show(SheetUi.Btn("關閉"))
+    }
+
+    /** 雙鏡頭開著才顯示小視窗 */
+    private fun updateDualUi() {
+        val s = service
+        val on = s?.dualActive == true
+        secondBox.visibility = if (on) View.VISIBLE else View.GONE
+        if (s != null) secondOverlay.mirror = !s.useFrontCamera
+        if (!on) secondOverlay.setResults(emptyList(), emptyList(), emptyMap(), 1, 1, emptyMap())
     }
 
     private fun showFaceList() {
@@ -982,6 +1010,21 @@ class MainActivity : AppCompatActivity() {
             ui.button("選擇警報聲音") { ui.dismiss(); showSoundAlerts() },
         )
         engine?.soundError?.let { ui.note("⚠️ $it") }
+
+        ui.section("雙鏡頭")
+        val dualOk = service?.dualSupported()
+        ui.toggle("📷📷 同時開前後鏡頭（兩個都辨識）",
+            when (dualOk) {
+                false -> "這支手機不支援同時開兩個鏡頭（要手機硬體支援，例如 Pixel 7 以後、部分三星旗艦機）"
+                else -> "主畫面是一個鏡頭，右上角小視窗是另一個（點小視窗前後交換）。兩個都辨識物體、人臉、寵物，陌生人、危險物品警報、" +
+                    "家人打招呼、商店模式也都算；手勢、自訂物品、居家機器人只用主畫面。錄影時暫時改回單鏡頭。比較耗電、發熱，建議接電源"
+            },
+            { more.dualCamera }) { on ->
+            more.dualCamera = on
+            service?.refreshCamera()
+            if (on && dualOk == false) toast("這支手機不支援同時開前後鏡頭", long = true)
+        }
+        service?.dualError?.let { if (more.dualCamera) ui.note("⚠️ $it") }
 
         ui.section("背景監看")
         ui.toggle("離開 App 後繼續監看", "狀態列會有常駐通知，可從通知停止。比較耗電；關螢幕時也會繼續辨識、警報、推播",

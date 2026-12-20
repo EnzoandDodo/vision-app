@@ -32,7 +32,7 @@ data class FaceResult(val faces: List<FaceLabel>, val ms: Float)
  *
  * 只能在分析執行緒上呼叫（startEnroll / cancelEnroll 除外）。
  */
-class FacePipeline(context: Context, private val db: FaceDatabase) : Closeable {
+class FacePipeline(context: Context, private val db: FaceDatabase, startTrackId: Int = 1) : Closeable {
 
     companion object {
         private const val STRANGER_RECHECK_MS = 700L
@@ -59,7 +59,7 @@ class FacePipeline(context: Context, private val db: FaceDatabase) : Closeable {
         var strangerStreak: Int = 0,
     )
     private val tracks = ArrayList<Track>()
-    private var nextTrackId = 1
+    private var nextTrackId = startTrackId
 
     // ---- 登記 ----
     /** 登記進度回報：(訊息, 是否結束) */

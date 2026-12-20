@@ -62,6 +62,11 @@ class MoreSettings(context: Context) {
         }
         set(v) = prefs.edit().putBoolean("background", v).apply()
 
+    /** 同時開前後鏡頭（部分手機才支援；兩個都辨識，比較耗電）。預設關閉 */
+    var dualCamera: Boolean
+        get() = prefs.getBoolean("dual_camera", false)
+        set(v) = prefs.edit().putBoolean("dual_camera", v).apply()
+
     /** 推播到家人手機（ntfy）。預設關閉；只傳文字，不傳照片 */
     var pushEnabled: Boolean
         get() = prefs.getBoolean("push_enabled", false)

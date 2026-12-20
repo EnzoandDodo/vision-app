@@ -32,6 +32,8 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -122,6 +124,102 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
 
     /** 相機相關的訊息（拍照、錄影結果）要給畫面顯示 */
     private fun toast(msg: String) = main.post { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+
+    // ---- 雙鏡頭（同時開前後鏡頭，部分手機才支援）----
+    private var analysis2: ImageAnalysis? = null
+    private var secondSurface: Preview.SurfaceProvider? = null
+    /** 第二個鏡頭開著（畫面要顯示小視窗） */
+    @Volatile var dualActive = false
+        private set
+    /** 想開雙鏡頭但開不起來的原因 */
+    var dualError: String? = null
+        private set
+    /** 雙鏡頭開了或關了（主執行緒） */
+    var onDualChanged: (() -> Unit)? = null
+
+    /** 這支手機能同時開的一組前後鏡頭（後, 前）；不支援回傳 null */
+    private fun concurrentPair(): Pair<CameraSelector, CameraSelector>? {
+        val p = provider ?: return null
+        if (!packageManager.hasSystemFeature("android.hardware.camera.concurrent")) return null
+        return try {
+            p.availableConcurrentCameraInfos.firstNotNullOfOrNull { combo ->
+                val back = combo.firstOrNull { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+                val front = combo.firstOrNull { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+                if (back != null && front != null) back.cameraSelector to front.cameraSelector else null
+            }
+        } catch (e: Exception) { Log.w(TAG, "查詢雙鏡頭失敗", e); null }
+    }
+
+    /** 這支手機能不能同時開前後鏡頭（相機還沒準備好時是 null） */
+    fun dualSupported(): Boolean? = if (provider == null) null else concurrentPair() != null
+
+    /** 雙鏡頭設定改了：重新接上相機 */
+    fun refreshCamera() { main.post { bindCamera() } }
+
+    /** 畫面上的小視窗（第二個鏡頭的預覽） */
+    fun attachSecondPreview(surface: Preview.SurfaceProvider) { secondSurface = surface; if (dualActive) bindCamera() }
+    fun detachSecondPreview() { secondSurface = null }
+
+    private fun newPreview(surface: Preview.SurfaceProvider) = Preview.Builder()
+        .setResolutionSelector(
+            ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                .build()
+        )
+        .build()
+        .also { it.setSurfaceProvider(surface) }
+
+    private fun newAnalysis(analyzer: (androidx.camera.core.ImageProxy) -> Unit) = ImageAnalysis.Builder()
+        .setResolutionSelector(
+            ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                )
+                .build()
+        )
+        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+        .build()
+        .also { it.setAnalyzer(executor) { img -> analyzer(img) } }
+
+    /** 同時接上前後鏡頭：主鏡頭（辨識＋預覽）和第二個鏡頭（辨識＋小視窗）。錄影、高解析度拍照、超廣角這時不用 */
+    private fun bindDual(p: ProcessCameraProvider, a: ImageAnalysis): Boolean {
+        val pair = concurrentPair() ?: run { dualError = "這支手機不支援同時開前後鏡頭"; return false }
+        val (mainSel, secSel) = if (useFrontCamera) pair.second to pair.first else pair
+        val a2 = analysis2 ?: newAnalysis { img -> engine.analyzeSecond(img) }.also { analysis2 = it }
+        val g1 = UseCaseGroup.Builder().addUseCase(a).apply { previewSurface?.let { addUseCase(newPreview(it)) } }.build()
+        val g2 = UseCaseGroup.Builder().addUseCase(a2).apply { secondSurface?.let { addUseCase(newPreview(it)) } }.build()
+        return try {
+            p.unbindAll()
+            imageCaptureBound = false
+            useUltraWide = false
+            engine.secondOn = true
+            val cc = p.bindToLifecycle(listOf(
+                ConcurrentCamera.SingleCameraConfig(mainSel, g1, this),
+                ConcurrentCamera.SingleCameraConfig(secSel, g2, this),
+            ))
+            val cam = cc.cameras[0]
+            camera = cam
+            if (zoomRatio != 1f) {
+                val r = cam.cameraInfo.zoomState.value
+                zoomRatio = r?.let { zoomRatio.coerceIn(it.minZoomRatio, it.maxZoomRatio) } ?: 1f
+                cam.cameraControl.setZoomRatio(zoomRatio)
+                onZoomChanged?.invoke(zoomRatio)
+            }
+            if (exposureIndex != 0) cam.cameraControl.setExposureCompensationIndex(exposureIndex)
+            if (!dualActive) { dualActive = true; onDualChanged?.invoke() }
+            dualError = null
+            cameraError = null
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "雙鏡頭無法啟動，改用單鏡頭", e)
+            dualError = "雙鏡頭無法啟動：${e.message ?: e.javaClass.simpleName}"
+            engine.closeSecond()
+            try { p.unbindAll() } catch (_: Exception) {}
+            false
+        }
+    }
 
     /** 相機啟動失敗時的訊息（給畫面顯示） */
     var cameraError: String? = null
@@ -264,7 +362,7 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
         if (useUltraWide) {
             // 超廣角：拉回 1× 以上就切回主鏡頭
             if (ratio < 1f || !switchLens(false)) { onZoomChanged?.invoke(zoomRatio); return zoomRatio }
-        } else if (ratio < 0.9f && !useFrontCamera && zoomRange.start > 0.95f && ultraWide() != null) {
+        } else if (ratio < 0.9f && !useFrontCamera && !dualActive && zoomRange.start > 0.95f && ultraWide() != null) {
             if (switchLens(true)) { onZoomChanged?.invoke(zoomRatio); return zoomRatio }
         }
         val r = zoomRange
@@ -476,6 +574,10 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
             .also { it.setAnalyzer(executor) { img -> engine.analyze(img) }; analysis = it }
+
+        // 雙鏡頭：設定打開、沒在錄影時試試看；開不起來就用單鏡頭
+        if (MoreSettings(this).dualCamera && videoCapture == null && bindDual(p, a)) return true
+        if (dualActive) { dualActive = false; engine.closeSecond(); onDualChanged?.invoke() }
 
         val useCases = ArrayList<UseCase>()
         useCases.add(a)
