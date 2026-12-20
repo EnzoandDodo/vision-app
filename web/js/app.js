@@ -14,7 +14,7 @@ import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./
 import { VERSION } from "./version.js";
 import { REMIND_NIGHT, REMIND_UNATTENDED } from "./robot.js";
 import { CAPTION_MB } from "./caption.js";
-import { AI_MODEL } from "./responder.js";
+import { GEMINI, GROQ, DEFAULT_MODEL, aiKey } from "./responder.js";
 import { loadSoundGroups } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
@@ -921,17 +921,26 @@ function parrotToggle() {
 
 function aiReplyRows() {
   const r = engine.responder;
-  const key = h("input", { type: "password", value: settings.aiKey, placeholder: "sk-ant-…", autocomplete: "off",
-    onchange: (e) => { const v = e.target.value.trim(); if (v !== settings.aiKey) { settings.aiKey = v; r.reset(); } } });
+  const setIn = (field, p, v) => { settings[field] = { ...(settings[field] || {}), [p]: v }; };
+  const providerRows = [[GEMINI, "Gemini", "AIza…"], [GROQ, "Groq", "gsk_…"]].map(([p, name, hint]) => h("div", {},
+    h("div", { class: "row" }, h("div", { class: "label" }, `${name} API 金鑰`),
+      h("input", { type: "password", value: aiKey(p), placeholder: hint, autocomplete: "off",
+        onchange: (e) => { const v = e.target.value.trim(); if (v !== aiKey(p)) { setIn("aiKeys", p, v); r.reset(); } } })),
+    h("div", { class: "row" }, h("div", { class: "label" }, `${name} 模型（空白＝預設）`),
+      h("input", { type: "text", value: (settings.aiModels || {})[p] || "", placeholder: DEFAULT_MODEL[p],
+        onchange: (e) => setIn("aiModels", p, e.target.value.trim()) }))));
   return h("div", {},
-    toggleRow("🤖 鸚鵡改成 AI 回覆（Claude）", "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲。要連網、要填 API 金鑰", settings.parrotAi, (v) => {
+    toggleRow("🤖 鸚鵡改成 AI 回覆（免費 AI）", "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲。要連網、要填免費的 API 金鑰", settings.parrotAi, (v) => {
       settings.parrotAi = v;
       r.reset();
-      if (v && !settings.aiKey) toast("請在下面填 Anthropic API 金鑰");
+      if (v && !aiKey(settings.aiProvider)) toast("請在下面填免費的 API 金鑰");
       else if (v && !settings.parrot) toast("也要打開上面的「鸚鵡模式」");
     }),
-    h("div", { class: "row" }, h("div", { class: "label" }, "Anthropic API 金鑰"), key),
-    h("p", { class: "note" }, `⚠️ 打開 AI 回覆後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Anthropic（Claude 的公司）判斷怎麼回；不送畫面、人臉或家人名字。使用 ${AI_MODEL}，費用由這把金鑰的帳號支付（每句約新台幣幾角）。金鑰到 console.anthropic.com 申請，只存在這個瀏覽器裡（同一台裝置的人打開這個網頁的設定就看得到，請勿在共用電腦上填）。對話記錄只在記憶體，安靜 5 分鐘就忘掉。`),
+    h("div", { class: "row" }, h("div", { class: "label" }, "用哪個 AI"),
+      h("select", { style: "width:auto", onchange: (e) => { settings.aiProvider = e.target.value; r.reset(); } },
+        [[GEMINI, "Google Gemini"], [GROQ, "Groq"]].map(([v, t]) => h("option", { value: v, selected: settings.aiProvider === v }, t)))),
+    ...providerRows,
+    h("p", { class: "note" }, "免費金鑰：Gemini 到 aistudio.google.com 按「Get API key」；Groq 到 console.groq.com 的 API Keys。免費版有每分鐘、每天的次數限制，用完會暫停到隔天；模型名稱改了的話在上面改。⚠️ 打開後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面、人臉或家人名字。Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。金鑰只存在這個瀏覽器裡（請勿在共用電腦上填）；對話只在記憶體，安靜 5 分鐘就忘掉。"),
     r.status ? h("p", { class: "note" }, `AI 回覆狀態：${r.status}${r.lastMs ? `（${Math.round(r.lastMs)} ms）` : ""}`) : null,
   );
 }

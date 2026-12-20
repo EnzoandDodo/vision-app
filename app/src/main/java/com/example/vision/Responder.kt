@@ -12,12 +12,13 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * 鸚鵡模式「AI 回覆」：把字幕說完的句子送給 Claude（Anthropic API），由 AI 判斷要不要回、回什麼，再用語音念出來。
+ * 鸚鵡模式「AI 回覆」：把字幕說完的句子送給免費的 AI（Google Gemini 或 Groq），
+ * 由 AI 判斷要不要回、回什麼，再用語音念出來。
  *
- * - 預設關閉；要在設定裡填自己的 Anthropic API 金鑰才會用。**聽到的文字會送到 Anthropic**（聲音本身不送）。
+ * - 預設關閉；要在設定裡填自己的免費 API 金鑰才會用。**聽到的文字會送到 Google 或 Groq**（聲音本身不送）。
+ *   Gemini 免費版的內容 Google 可能拿去改進產品。
  * - 只送字幕文字、時間、設定裡的「目前位置」；不送畫面、人臉、家人名字。
- * - 對話記錄只在記憶體裡，不存檔；安靜 5 分鐘或聊太久就重新開始。
- * - 對話記錄只往後加（不刪中間、不改前面），API 才能沿用之前的思考。
+ * - 對話記錄只在記憶體裡，不存檔；只記最近幾輪，安靜 5 分鐘就忘掉。
  * - 上一句還在等回覆時又聽到新的話：先收著，回覆回來後一起送。
  */
 class Responder(
@@ -27,12 +28,15 @@ class Responder(
 ) {
     companion object {
         private const val TAG = "Responder"
-        private const val URL_MESSAGES = "https://api.anthropic.com/v1/messages"
-        const val MODEL = "claude-opus-5-5"
+        const val GEMINI = "gemini"
+        const val GROQ = "groq"
+        /** 預設模型（免費版的模型常換，設定裡可以改） */
+        const val GEMINI_MODEL = "gemini-flash-lite-latest"
+        const val GROQ_MODEL = "openai/gpt-oss-120b"
         private const val IDLE_RESET_MS = 5 * 60_000L
-        private const val MAX_TURNS = 30
+        private const val MAX_MESSAGES = 20
 
-        private val SYSTEM = """
+        val SYSTEM = """
             你是放在家裡的一支手機（或居家機器人）上的語音助理，名字叫「小鸚」。
             麥克風聽到的說話，已經在裝置上轉成文字交給你；你的回覆會用台灣中文的語音念出來。
 
@@ -51,20 +55,22 @@ class Responder(
             - 不知道的事（例如今天的新聞、天氣）就說不知道，不要編。
             - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
 
-            用 JSON 回答：reply 是要不要出聲；text 是要念的話（reply 是 false 時給空字串）。
+            只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回時給空字串）"}
         """.trimIndent()
 
-        private val SCHEMA = JSONObject("""
-            {"type":"object",
-             "properties":{"reply":{"type":"boolean"},"text":{"type":"string"}},
-             "required":["reply","text"],"additionalProperties":false}
-        """.trimIndent())
+        /** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
+        fun parseAnswer(out: String): JSONObject? {
+            val a = out.indexOf('{'); val b = out.lastIndexOf('}')
+            if (a < 0 || b <= a) return null
+            return try { JSONObject(out.substring(a, b + 1)) } catch (e: Exception) { null }
+        }
     }
+
+    private class Msg(val user: Boolean, val text: String)
 
     private val net = Executors.newSingleThreadExecutor()
     private val lock = Any()
-    /** 這次對話（只往後加） */
-    private val messages = JSONArray()
+    private val history = ArrayList<Msg>()
     private var lastAt = 0L
     private val pending = ArrayList<String>()
     private var inFlight = false
@@ -77,7 +83,7 @@ class Responder(
     fun heard(text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
-        if (sound.aiKey.isBlank()) { status = "還沒填 API 金鑰"; return }
+        if (sound.aiKeyFor(sound.aiProvider).isBlank()) { status = "還沒填 API 金鑰"; return }
         synchronized(lock) {
             pending += t
             if (inFlight) return
@@ -86,11 +92,8 @@ class Responder(
         net.execute { loop() }
     }
 
-    /** 清掉對話記錄（換金鑰、關掉 AI 回覆時） */
-    fun reset() = synchronized(lock) {
-        while (messages.length() > 0) messages.remove(messages.length() - 1)
-        pending.clear()
-    }
+    /** 清掉對話記錄（換金鑰、換 AI、開關 AI 回覆時） */
+    fun reset() = synchronized(lock) { history.clear(); pending.clear() }
 
     private fun loop() {
         while (true) {
@@ -100,21 +103,13 @@ class Responder(
                 heard = pending.toList(); pending.clear()
             }
             try { ask(heard) } catch (e: Exception) {
-                dropUnanswered()
                 Log.w(TAG, "AI 回覆失敗", e)
                 status = "連線失敗：${e.message ?: e.javaClass.simpleName}"
             }
         }
     }
 
-    /** 這句沒送成：從對話拿掉（它是最後一個，不影響前面的） */
-    private fun dropUnanswered() = synchronized(lock) {
-        val n = messages.length()
-        if (n > 0 && messages.getJSONObject(n - 1).optString("role") == "user") messages.remove(n - 1)
-    }
-
     private fun ask(heard: List<String>) {
-        val now = SystemClock.elapsedRealtime()
         val time = SimpleDateFormat("M 月 d 日 EEEE HH:mm", Locale.TAIWAN).format(Date())
         val loc = location().trim()
         val user = buildString {
@@ -123,81 +118,106 @@ class Responder(
             append("聽到：\n")
             heard.forEach { append("「").append(it).append("」\n") }
         }
-
-        val body: JSONObject
+        val convo: List<Msg>
         synchronized(lock) {
-            // 安靜太久、或聊太久：重新開始（整段丟掉，不從中間刪）
-            if (now - lastAt > IDLE_RESET_MS || messages.length() >= MAX_TURNS * 2) {
-                while (messages.length() > 0) messages.remove(messages.length() - 1)
-            }
-            messages.put(JSONObject().put("role", "user").put("content", user))
-            body = JSONObject()
-                .put("model", MODEL)
-                .put("max_tokens", 4000)
-                .put("system", SYSTEM)
-                .put("messages", JSONArray(messages.toString()))
-                .put("output_config", JSONObject()
-                    .put("effort", "low")
-                    .put("format", JSONObject().put("type", "json_schema").put("schema", SCHEMA)))
-                // 安全審查擋下時，自動改用其他模型回答
-                .put("fallbacks", "default")
+            if (SystemClock.elapsedRealtime() - lastAt > IDLE_RESET_MS) history.clear()
+            while (history.size > MAX_MESSAGES) history.removeAt(0)
+            if (history.isNotEmpty() && !history[0].user) history.removeAt(0)   // 要從使用者那句開始
+            convo = history.toList() + Msg(true, user)
         }
 
+        val provider = sound.aiProvider
+        val key = sound.aiKeyFor(provider)
+        val model = sound.aiModelFor(provider)
         val t0 = SystemClock.elapsedRealtime()
-        val conn = URL(URL_MESSAGES).openConnection() as HttpURLConnection
-        val code: Int
-        val text: String
+        val (code, text) = if (provider == GROQ) post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            mapOf("Authorization" to "Bearer $key"), groqBody(model, convo),
+        ) else post(
+            "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
+            mapOf("x-goog-api-key" to key), geminiBody(convo),
+        )
+        lastMs = SystemClock.elapsedRealtime() - t0
+        val name = if (provider == GROQ) "Groq" else "Gemini"
+
+        if (code !in 200..299) {
+            val msg = try { JSONObject(text).optJSONObject("error")?.optString("message") } catch (e: Exception) { null }
+            status = when (code) {
+                400, 401, 403 -> if (msg?.contains("key", true) == true || code != 400) "$name 金鑰不對（HTTP $code）" else "HTTP $code：$msg"
+                404 -> "$name 找不到模型「$model」，請到設定改模型名稱"
+                429 -> "$name 免費額度用完或太頻繁，請晚點再試（HTTP 429）"
+                else -> "$name HTTP $code${msg?.let { "：$it" } ?: ""}"
+            }
+            return
+        }
+
+        val out = try {
+            val res = JSONObject(text)
+            if (provider == GROQ) res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+            else {
+                val parts = res.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                (0 until parts.length()).map { parts.getJSONObject(it) }
+                    .filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
+            }
+        } catch (e: Exception) { "" }
+        val answer = parseAnswer(out)
+        if (answer == null) { status = "看不懂 $name 的回覆（可能被安全審查擋下）"; return }
+
+        synchronized(lock) {
+            history += Msg(true, user)
+            history += Msg(false, answer.toString())
+            lastAt = SystemClock.elapsedRealtime()
+        }
+        val say = answer.optString("text").trim()
+        if (answer.optBoolean("reply") && say.isNotEmpty()) {
+            status = "$name 回覆：$say"
+            speak(say)
+        } else {
+            status = "$name 判斷不用回（${heard.last().take(20)}）"
+        }
+    }
+
+    private fun geminiBody(convo: List<Msg>) = JSONObject()
+        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))
+        .put("contents", JSONArray().apply {
+            convo.forEach { m ->
+                put(JSONObject().put("role", if (m.user) "user" else "model")
+                    .put("parts", JSONArray().put(JSONObject().put("text", m.text))))
+            }
+        })
+        .put("generationConfig", JSONObject()
+            .put("maxOutputTokens", 2048)
+            .put("responseMimeType", "application/json")
+            .put("responseSchema", JSONObject("""
+                {"type":"OBJECT","properties":{"reply":{"type":"BOOLEAN"},"text":{"type":"STRING"}},"required":["reply","text"]}
+            """.trimIndent())))
+
+    private fun groqBody(model: String, convo: List<Msg>) = JSONObject()
+        .put("model", model)
+        .put("max_tokens", 2048)
+        .put("response_format", JSONObject().put("type", "json_object"))
+        .put("messages", JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", SYSTEM))
+            convo.forEach { m -> put(JSONObject().put("role", if (m.user) "user" else "assistant").put("content", m.text)) }
+        })
+        .apply { if (model.startsWith("openai/gpt-oss")) put("reasoning_effort", "low") }
+
+    private fun post(url: String, headers: Map<String, String>, body: JSONObject): Pair<Int, String> {
+        val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
             conn.connectTimeout = 15_000
             conn.readTimeout = 60_000
             conn.doOutput = true
-            conn.setRequestProperty("content-type", "application/json")
-            conn.setRequestProperty("x-api-key", sound.aiKey.trim())
-            conn.setRequestProperty("anthropic-version", "2026-10-21")
-            conn.setRequestProperty("anthropic-beta", "server-side-fallback-2026-07-01")
+            conn.setRequestProperty("Content-Type", "application/json")
+            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            code = conn.responseCode
-            text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            return code to text
         } finally {
             conn.disconnect()
-        }
-        lastMs = SystemClock.elapsedRealtime() - t0
-
-        if (code !in 200..299) {
-            dropUnanswered()
-            val msg = try { JSONObject(text).optJSONObject("error")?.optString("message") } catch (e: Exception) { null }
-            status = when (code) {
-                401 -> "API 金鑰不對（HTTP 401）"
-                429 -> "太頻繁或額度用完（HTTP 429）"
-                else -> "HTTP $code${msg?.let { "：$it" } ?: ""}"
-            }
-            return
-        }
-
-        val res = JSONObject(text)
-        val content = res.optJSONArray("content") ?: JSONArray()
-        synchronized(lock) {
-            // 回覆原封不動放回對話（含思考區塊），下一句才接得上
-            messages.put(JSONObject().put("role", "assistant").put("content", content))
-            lastAt = SystemClock.elapsedRealtime()
-        }
-
-        when (res.optString("stop_reason")) {
-            "refusal" -> { status = "AI 拒絕回答這句"; return }
-            "max_tokens" -> { status = "回覆太長被截斷"; return }
-        }
-        val out = (0 until content.length()).map { content.getJSONObject(it) }
-            .filter { it.optString("type") == "text" }.joinToString("") { it.optString("text") }
-        val answer = try { JSONObject(out) } catch (e: Exception) { null }
-        if (answer == null) { status = "看不懂 AI 的回覆"; return }
-        val say = answer.optString("text").trim()
-        if (answer.optBoolean("reply") && say.isNotEmpty()) {
-            status = "回覆：$say"
-            speak(say)
-        } else {
-            status = "判斷不用回（${heard.last().take(20)}）"
         }
     }
 

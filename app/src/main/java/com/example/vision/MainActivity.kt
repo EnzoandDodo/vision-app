@@ -874,20 +874,32 @@ class MainActivity : AppCompatActivity() {
             }
         }
         parrotSwitchRef = parrotSwitch
-        ui.toggle("🤖 鸚鵡改成 AI 回覆（Claude）",
-            "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲。要連網、要填 API 金鑰",
+        ui.toggle("🤖 鸚鵡改成 AI 回覆（免費 AI）",
+            "不再照念，而是讓 AI 判斷要不要回、回什麼：有人在跟它說話才回，家人聊天、電視聲音就不出聲。要連網、要填免費的 API 金鑰",
             { sound.parrotAi }) { on ->
             sound.parrotAi = on
             engine?.responder?.reset()
-            if (on && sound.aiKey.isBlank()) toast("請在下面填 Anthropic API 金鑰")
+            if (on && sound.aiKeyFor(sound.aiProvider).isBlank()) toast("請在下面填免費的 API 金鑰")
             else if (on && !sound.parrot) toast("也要打開上面的「鸚鵡模式」")
         }
-        ui.field("Anthropic API 金鑰", sound.aiKey, "sk-ant-…", afterChangeText {
-            if (it.trim() != sound.aiKey) { sound.aiKey = it; engine?.responder?.reset() }
-        }, secret = true)
-        ui.note("⚠️ 打開 AI 回覆後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Anthropic（Claude 的公司）判斷怎麼回；" +
-            "不送畫面、人臉或家人名字。使用 ${Responder.MODEL}，費用由這把金鑰的帳號支付（每句約新台幣幾角）。" +
-            "金鑰到 console.anthropic.com 申請，只存在這支手機的 App 裡。對話記錄只在記憶體，安靜 5 分鐘就忘掉。")
+        ui.choice("Google Gemini", "Groq", selected = if (sound.aiProvider == Responder.GROQ) 1 else 0)
+            .forEachIndexed { i, rb ->
+                rb.setOnCheckedChangeListener { _, c ->
+                    if (c) { sound.aiProvider = if (i == 1) Responder.GROQ else Responder.GEMINI; engine?.responder?.reset() }
+                }
+            }
+        for ((p, name) in listOf(Responder.GEMINI to "Gemini", Responder.GROQ to "Groq")) {
+            ui.field("$name API 金鑰", sound.aiKeyFor(p), if (p == Responder.GROQ) "gsk_…" else "AIza…", afterChangeText {
+                if (it.trim() != sound.aiKeyFor(p)) { sound.setAiKey(p, it); engine?.responder?.reset() }
+            }, secret = true)
+            ui.field("$name 模型（空白＝預設）", sound.aiModelFor(p).takeIf { it != (if (p == Responder.GROQ) Responder.GROQ_MODEL else Responder.GEMINI_MODEL) } ?: "",
+                if (p == Responder.GROQ) Responder.GROQ_MODEL else Responder.GEMINI_MODEL,
+                afterChangeText { sound.setAiModel(p, it) })
+        }
+        ui.note("免費金鑰：Gemini 到 aistudio.google.com 按「Get API key」；Groq 到 console.groq.com 的 API Keys。" +
+            "免費版有每分鐘、每天的次數限制，用完會暫停到隔天；模型名稱改了的話在上面改。" +
+            "⚠️ 打開後，字幕聽到的「文字」（不是聲音）、時間和目前位置會送到 Google 或 Groq；不送畫面、人臉或家人名字。" +
+            "Gemini 免費版的內容 Google 可能拿去改進產品，不要對它說私密的事。金鑰只存在這支手機的 App 裡；對話只在記憶體，安靜 5 分鐘就忘掉。")
         engine?.responder?.status?.let { st ->
             ui.note("AI 回覆狀態：$st" + (engine?.responder?.lastMs?.takeIf { it > 0 }?.let { "（${it} ms）" } ?: ""))
         }

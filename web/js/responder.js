@@ -1,12 +1,15 @@
-// 鸚鵡模式「AI 回覆」：字幕說完的句子送給 Claude（Anthropic API），由 AI 判斷要不要回、回什麼，再念出來。
-// 和 Android 版 Responder.kt 相同：預設關、要自己的 API 金鑰；只送文字、時間、目前位置（不送畫面、人臉、家人名字）；
-// 對話只在記憶體、只往後加；安靜 5 分鐘或聊太久就重新開始；等回覆時又聽到的話先收著，之後一起送。
+// 鸚鵡模式「AI 回覆」：字幕說完的句子送給免費的 AI（Google Gemini 或 Groq），由 AI 判斷要不要回、回什麼，再念出來。
+// 和 Android 版 Responder.kt 相同：預設關、要自己的免費金鑰；只送文字、時間、目前位置（不送畫面、人臉、家人名字）；
+// 對話只在記憶體、只記最近幾輪，安靜 5 分鐘就忘掉；等回覆時又聽到的話先收著，之後一起送。
 import { settings } from "./settings.js";
 
-export const AI_MODEL = "claude-opus-5-5";
-const URL_MESSAGES = "https://api.anthropic.com/v1/messages";
+export const GEMINI = "gemini", GROQ = "groq";
+/** 預設模型（免費版的模型常換，設定裡可以改） */
+export const DEFAULT_MODEL = { [GEMINI]: "gemini-flash-lite-latest", [GROQ]: "openai/gpt-oss-120b" };
+export const aiKey = (p) => (settings.aiKeys || {})[p] || "";
+export const aiModel = (p) => ((settings.aiModels || {})[p] || "").trim() || DEFAULT_MODEL[p];
 const IDLE_RESET_MS = 5 * 60000;
-const MAX_TURNS = 30;
+const MAX_MESSAGES = 20;
 
 const SYSTEM = `你是放在家裡的一支手機（或居家機器人）上的語音助理，名字叫「小鸚」。
 麥克風聽到的說話，已經在裝置上轉成文字交給你；你的回覆會用台灣中文的語音念出來。
@@ -26,21 +29,22 @@ const SYSTEM = `你是放在家裡的一支手機（或居家機器人）上的�
 - 不知道的事（例如今天的新聞、天氣）就說不知道，不要編。
 - 聽起來像緊急狀況（有人受傷、跌倒、失火、喊救命）：回一句簡短、冷靜的建議，例如請對方打 119。
 
-用 JSON 回答：reply 是要不要出聲；text 是要念的話（reply 是 false 時給空字串）。`;
+只輸出一個 JSON 物件，不要其他文字：{"reply": true 或 false, "text": "要念的話（不回時給空字串）"}
+`;
 
-const SCHEMA = {
-  type: "object",
-  properties: { reply: { type: "boolean" }, text: { type: "string" } },
-  required: ["reply", "text"],
-  additionalProperties: false,
-};
+/** 從 AI 的文字裡取出 JSON 物件（有些模型會多包 ```json） */
+function parseAnswer(out) {
+  const a = out.indexOf("{"), b = out.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try { return JSON.parse(out.slice(a, b + 1)); } catch { return null; }
+}
 
 export class Responder {
   /** location：目前位置；speak：念出來 */
   constructor(location, speak) {
     this.location = location;
     this.speak = speak;
-    this.messages = [];      // 這次對話（只往後加）
+    this.history = [];       // { user: bool, text }
     this.lastAt = 0;
     this.pending = [];
     this.inFlight = false;
@@ -52,22 +56,21 @@ export class Responder {
   heard(text) {
     const t = (text || "").trim();
     if (!t) return;
-    if (!settings.aiKey) { this.status = "還沒填 API 金鑰"; return; }
+    if (!aiKey(settings.aiProvider)) { this.status = "還沒填 API 金鑰"; return; }
     this.pending.push(t);
     if (this.inFlight) return;
     this.inFlight = true;
     this.loop();
   }
 
-  /** 清掉對話記錄（換金鑰、開關 AI 回覆時） */
-  reset() { this.messages = []; this.pending = []; }
+  /** 清掉對話記錄（換金鑰、換 AI、開關 AI 回覆時） */
+  reset() { this.history = []; this.pending = []; }
 
   async loop() {
     try {
       while (this.pending.length) {
         const heard = this.pending.splice(0);
         try { await this.ask(heard); } catch (e) {
-          this.dropUnanswered();
           console.warn("AI 回覆失敗", e);
           this.status = "連線失敗：" + (e.message || e);
         }
@@ -75,65 +78,64 @@ export class Responder {
     } finally { this.inFlight = false; }
   }
 
-  /** 這句沒送成：從對話拿掉（它是最後一個，不影響前面的） */
-  dropUnanswered() {
-    if (this.messages.at(-1)?.role === "user") this.messages.pop();
-  }
-
   async ask(heard) {
-    const now = performance.now();
-    if (now - this.lastAt > IDLE_RESET_MS || this.messages.length >= MAX_TURNS * 2) this.messages = [];
+    if (performance.now() - this.lastAt > IDLE_RESET_MS) this.history = [];
+    while (this.history.length > MAX_MESSAGES) this.history.shift();
+    if (this.history.length && !this.history[0].user) this.history.shift();   // 要從使用者那句開始
     const time = new Date().toLocaleString("zh-TW", { month: "numeric", day: "numeric", weekday: "long", hour: "2-digit", minute: "2-digit", hour12: false });
     const loc = (this.location() || "").trim();
     const user = `時間：${time}\n${loc ? `位置：${loc}\n` : ""}聽到：\n${heard.map((t) => `「${t}」`).join("\n")}\n`;
-    this.messages.push({ role: "user", content: user });
+    const convo = [...this.history, { user: true, text: user }];
 
+    const provider = settings.aiProvider === GROQ ? GROQ : GEMINI;
+    const key = aiKey(provider), model = aiModel(provider);
+    const name = provider === GROQ ? "Groq" : "Gemini";
     const t0 = performance.now();
-    const r = await fetch(URL_MESSAGES, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": settings.aiKey,
-        "anthropic-version": "2026-10-21",
-        "anthropic-beta": "server-side-fallback-2026-07-01",
-        // 網頁直接呼叫 API（金鑰是使用者自己的、只存在這台裝置）
-        "anthropic-dangerous-direct-browser-access": "true",
-      },
-      body: JSON.stringify({
-        model: AI_MODEL,
-        max_tokens: 4000,
-        system: SYSTEM,
-        messages: this.messages,
-        output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
-        fallbacks: "default",   // 安全審查擋下時，自動改用其他模型回答
-      }),
-    });
+    const r = provider === GROQ
+      ? await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + key },
+        body: JSON.stringify({
+          model, max_tokens: 2048, response_format: { type: "json_object" },
+          ...(model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {}),
+          messages: [{ role: "system", content: SYSTEM }, ...convo.map((m) => ({ role: m.user ? "user" : "assistant", content: m.text }))],
+        }),
+      })
+      : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM }] },
+          contents: convo.map((m) => ({ role: m.user ? "user" : "model", parts: [{ text: m.text }] })),
+          generationConfig: {
+            maxOutputTokens: 2048, responseMimeType: "application/json",
+            responseSchema: { type: "OBJECT", properties: { reply: { type: "BOOLEAN" }, text: { type: "STRING" } }, required: ["reply", "text"] },
+          },
+        }),
+      });
     this.lastMs = performance.now() - t0;
     const res = await r.json().catch(() => ({}));
     if (!r.ok) {
-      this.dropUnanswered();
-      this.status = r.status === 401 ? "API 金鑰不對（HTTP 401）"
-        : r.status === 429 ? "太頻繁或額度用完（HTTP 429）"
-        : `HTTP ${r.status}${res.error?.message ? "：" + res.error.message : ""}`;
+      const msg = res.error?.message || "";
+      this.status = r.status === 404 ? `${name} 找不到模型「${model}」，請到設定改模型名稱`
+        : r.status === 429 ? `${name} 免費額度用完或太頻繁，請晚點再試（HTTP 429）`
+        : r.status === 401 || r.status === 403 || /key/i.test(msg) ? `${name} 金鑰不對（HTTP ${r.status}）`
+        : `${name} HTTP ${r.status}${msg ? "：" + msg : ""}`;
       return;
     }
+    const out = provider === GROQ ? res.choices?.[0]?.message?.content || ""
+      : (res.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
+    const answer = parseAnswer(out);
+    if (!answer) { this.status = `看不懂 ${name} 的回覆（可能被安全審查擋下）`; return; }
 
-    const content = res.content || [];
-    // 回覆原封不動放回對話（含思考區塊），下一句才接得上
-    this.messages.push({ role: "assistant", content });
+    this.history.push({ user: true, text: user }, { user: false, text: JSON.stringify(answer) });
     this.lastAt = performance.now();
-
-    if (res.stop_reason === "refusal") { this.status = "AI 拒絕回答這句"; return; }
-    if (res.stop_reason === "max_tokens") { this.status = "回覆太長被截斷"; return; }
-    let answer = null;
-    try { answer = JSON.parse(content.filter((b) => b.type === "text").map((b) => b.text).join("")); } catch { /* 下面處理 */ }
-    if (!answer) { this.status = "看不懂 AI 的回覆"; return; }
-    const say = (answer.text || "").trim();
+    const say = String(answer.text || "").trim();
     if (answer.reply && say) {
-      this.status = "回覆：" + say;
+      this.status = `${name} 回覆：${say}`;
       this.speak(say);
     } else {
-      this.status = `判斷不用回（${heard.at(-1).slice(0, 20)}）`;
+      this.status = `${name} 判斷不用回（${heard.at(-1).slice(0, 20)}）`;
     }
   }
 }
