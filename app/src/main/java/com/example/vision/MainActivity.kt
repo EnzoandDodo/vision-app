@@ -797,10 +797,13 @@ class MainActivity : AppCompatActivity() {
         ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
         ui.toggle("警報、找到東西時唸出來", null, { voice.alerts }) { voice.alerts = it }
         ui.note("語音引擎：" + e.speaker.status)
-        ui.buttons(ui.button("試聽") {
-            if (!voice.enabled) Toast.makeText(this, "請先打開語音播報", Toast.LENGTH_SHORT).show()
-            else e.speaker.say("你好，我是 VisionApp", urgent = true)
-        })
+        ui.buttons(
+            ui.button("選擇聲音") { ui.dismiss(); showVoicePicker(e.speaker, voice) },
+            ui.button("試聽") {
+                if (!voice.enabled) Toast.makeText(this, "請先打開語音播報", Toast.LENGTH_SHORT).show()
+                else e.speaker.say("你好，我是 VisionApp", urgent = true)
+            },
+        )
 
         ui.section("手勢控制")
         ui.toggle("只接受登記的家人比手勢", "建議打開，避免陌生人用手勢暫停警報",
@@ -852,13 +855,25 @@ class MainActivity : AppCompatActivity() {
         ui.note("聲音只在這支手機的記憶體裡即時分析：不錄音、不存檔、不上傳；沒打開下面的「說話字幕」時不辨識說話內容（只知道「有人說話」）。")
         ui.toggle("畫面上顯示聽到的聲音", null, { sound.showLabel }) { sound.showLabel = it }
         lateinit var captionSwitch: androidx.appcompat.widget.SwitchCompat
+        var parrotSwitchRef: androidx.appcompat.widget.SwitchCompat? = null
         captionSwitch = ui.toggle("說話字幕（語音轉文字）",
             "把說話的內容即時顯示在畫面上（中文、英文、粵語、日文、韓文）" +
                 if (Captioner.modelReady(this)) "" else "；第一次要下載約 ${Captioner.DOWNLOAD_MB} MB",
             { sound.captions && Captioner.modelReady(this) }) { on ->
-            if (!on) { sound.captions = false; engine?.attachCaptions(); return@toggle }
+            if (!on) { sound.captions = false; engine?.attachCaptions(); parrotSwitchRef?.isChecked = false; return@toggle }
             enableCaptions { ok -> if (!ok) captionSwitch.isChecked = false }
         }
+        lateinit var parrotSwitch: androidx.appcompat.widget.SwitchCompat
+        parrotSwitch = ui.toggle("🦜 鸚鵡模式（念出聽到的話）",
+            "每說完一句，就用語音念一遍字幕的內容。要用字幕；手機自己在念的時候不聽，不會一直重複自己",
+            { sound.parrot && sound.captions && Captioner.modelReady(this) }) { on ->
+            if (!on) { sound.parrot = false; return@toggle }
+            if (sound.captions && Captioner.modelReady(this) && sound.enabled) { sound.parrot = true; return@toggle }
+            enableCaptions { ok ->
+                if (ok) { sound.parrot = true; captionSwitch.isChecked = true } else parrotSwitch.isChecked = false
+            }
+        }
+        parrotSwitchRef = parrotSwitch
         ui.note("字幕也是在這支手機上辨識，聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。" +
             "要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。")
         engine?.captionError?.let { ui.note("⚠️ 字幕：$it") }
@@ -1036,6 +1051,46 @@ class MainActivity : AppCompatActivity() {
             else { SoundSettings(this).enabled = false; toast("需要麥克風權限才能辨識聲音", long = true); done(false) }
         }
         micPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    /** 選擇語音播報（和鸚鵡模式）的聲音：列出手機裡的中文聲音，點了就試聽 */
+    private fun showVoicePicker(speaker: Speaker, voice: VoiceSettings) {
+        val ui = SheetUi(this)
+        ui.title("選擇聲音")
+        val list = speaker.voices()
+        ui.note("點一個聲音就會試聽並選用。手機的語音 API 沒有標示男女，請用聽的挑；" +
+            "Google 語音服務的「中文（台灣）」通常有好幾個女聲和男聲。只列出不用網路的聲音。")
+        ui.info("音高")
+        val pitches = floatArrayOf(1f, 1.15f, 1.3f)
+        val cur = pitches.indices.minByOrNull { kotlin.math.abs(pitches[it] - voice.pitch) } ?: 0
+        ui.choice("正常", "高一點", "更高", selected = cur).forEachIndexed { i, rb ->
+            rb.setOnCheckedChangeListener { _, on ->
+                if (on) { voice.pitch = pitches[i]; speaker.applyVoice(); speaker.say("這樣的聲音可以嗎", urgent = true, force = true) }
+            }
+        }
+        val sample = "你好，我是台灣的聲音，今天天氣很好"
+        ui.item(if (voice.voiceName.isEmpty()) "✓ 自動（台灣中文）" else "自動（台灣中文）", "用語音引擎預設的台灣中文聲音") {
+            voice.voiceName = ""; speaker.applyVoice(); speaker.say(sample, urgent = true, force = true)
+            toast("已選：自動")
+        }
+        var n = 0
+        var lastCountry = ""
+        for (v in list) {
+            if (v.locale.country != lastCountry) { lastCountry = v.locale.country; n = 0 }
+            n++
+            val mark = if (v.name == voice.voiceName) "✓ " else ""
+            ui.item("$mark${v.locale.getDisplayName(java.util.Locale.TAIWAN)} 聲音 $n", v.name) {
+                voice.voiceName = v.name; speaker.applyVoice(); speaker.say(sample, urgent = true, force = true)
+                toast("已選：${v.locale.getDisplayName(java.util.Locale.TAIWAN)} 聲音 $n（不喜歡可以再選）", long = true)
+            }
+        }
+        if (list.none { it.locale.country.equals("TW", true) }) {
+            ui.note("⚠️ 這支手機還沒有台灣中文聲音：請到手機設定 → 系統 → 語言 → 文字轉語音 → Google 語音服務 → 安裝語音資料 → 中文（台灣），下載後回來再選。")
+        }
+        ui.buttons(ui.button("開啟手機的語音設定") {
+            try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (_: Exception) { toast("找不到語音設定") }
+        })
+        ui.show()
     }
 
     /** 打開說話字幕：沒有模型先下載；也會打開「聽聲音」 */

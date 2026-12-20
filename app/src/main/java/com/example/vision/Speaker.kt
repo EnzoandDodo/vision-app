@@ -3,6 +3,7 @@ package com.example.vision
 import android.content.Context
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import android.util.Log
 import java.util.Locale
 
@@ -18,6 +19,7 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
     companion object {
         private const val TAG = "Speaker"
         private const val GREET_COOLDOWN_MS = 10 * 60_000L
+        private const val ECHO_TAIL_MS = 800L
         private val EMOJI = Regex("[\\p{So}\\p{Cn}\\uFE0F\\u200D]")
     }
 
@@ -26,6 +28,7 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
     @Volatile var status = "初始化中…"; private set
     private val lastGreet = HashMap<String, Long>()
     private var utterance = 0
+    @Volatile private var lastActive = 0L
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { code ->
         if (code != TextToSpeech.SUCCESS) {
@@ -34,7 +37,38 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
         }
         ready = true
         status = pickLanguage()
+        applyVoice()
     }
+
+    /**
+     * 這支手機可用的中文聲音（台灣優先），只列不用網路的：
+     * 念的內容可能有家人名字，不送到雲端。
+     */
+    fun voices(): List<Voice> {
+        if (!ready) return emptyList()
+        val all = try { tts.voices?.toList() ?: emptyList() } catch (e: Exception) { emptyList() }
+        return all.filter { v ->
+            v.locale.language in setOf("zh", "cmn") && !v.isNetworkConnectionRequired &&
+                TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in (v.features ?: emptySet())
+        }.sortedWith(compareBy({ if (isTW(it)) 0 else 1 }, { it.locale.toString() }, { it.name }))
+    }
+
+    private fun isTW(v: Voice) = v.locale.country.equals("TW", true)
+
+    /** 套用設定裡選的聲音和音高（設定改了也呼叫） */
+    fun applyVoice(): String {
+        if (!ready) return status
+        tts.setPitch(voice.pitch)
+        val name = voice.voiceName
+        val chosen = voices().firstOrNull { it.name == name }
+        if (chosen != null && tts.setVoice(chosen) == TextToSpeech.SUCCESS) {
+            status = "可用（${voiceLabel(chosen)}）"
+        } else status = pickLanguage()
+        return status
+    }
+
+    /** 給人看的名稱：例如「中文（台灣）· cmn-tw-x-ctc-local」 */
+    fun voiceLabel(v: Voice) = "${v.locale.getDisplayName(Locale.TAIWAN)} · ${v.name}"
 
     private fun pickLanguage(): String {
         for (loc in listOf(Locale.TAIWAN, Locale("zh", "TW"), Locale.CHINESE, Locale.SIMPLIFIED_CHINESE)) {
@@ -47,12 +81,34 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
     }
 
     /** @param urgent 警報：插隊，打斷正在唸的 */
-    fun say(text: String, urgent: Boolean = false) {
-        if (!voice.enabled || !ready) return
+    /** @param force 試聽：語音播報關著也念 */
+    fun say(text: String, urgent: Boolean = false, force: Boolean = false) {
+        if ((!voice.enabled && !force) || !ready) return
         val clean = text.replace(EMOJI, "").trim()
         if (clean.isEmpty()) return
         val mode = if (urgent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        lastActive = SystemClock.elapsedRealtime()
         tts.speak(clean, mode, null, "u${utterance++}")
+    }
+
+    /** 鸚鵡模式：念出聽到的話（不看「語音播報」開關，只看鸚鵡模式自己的開關） */
+    fun parrot(text: String) {
+        if (!ready) return
+        val clean = text.replace(EMOJI, "").trim()
+        if (clean.isEmpty()) return
+        lastActive = SystemClock.elapsedRealtime()
+        tts.speak(clean, TextToSpeech.QUEUE_ADD, null, "p${utterance++}")
+    }
+
+    /**
+     * 正在念（或剛念完 0.8 秒內）：這段時間麥克風聽到的是自己的聲音，
+     * 字幕不辨識，免得鸚鵡一直重複自己說的話。
+     */
+    fun busy(): Boolean {
+        if (!ready) return false
+        val now = SystemClock.elapsedRealtime()
+        if (tts.isSpeaking) lastActive = now
+        return now - lastActive < ECHO_TAIL_MS
     }
 
     fun stop() {

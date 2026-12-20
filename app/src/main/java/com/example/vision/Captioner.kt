@@ -33,6 +33,8 @@ class Captioner(
     private val onText: (String?) -> Unit,
     /** 畫面有沒有開著（沒開就不辨識，省電） */
     private val visible: () -> Boolean,
+    /** 說完一句（定稿）時呼叫：鸚鵡模式用 */
+    private val onFinal: (String) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "Captioner"
@@ -123,14 +125,17 @@ class Captioner(
     private val finals = ArrayDeque<Pair<Long, String>>()
     private var shown: String? = null
 
-    /** 聲音執行緒每 0.5 秒呼叫一次（16 kHz） */
-    fun feed(samples: FloatArray) {
+    /**
+     * 聲音執行緒每 0.5 秒呼叫一次（16 kHz）。
+     * @param muted 手機自己正在念（語音播報、鸚鵡）：這段聲音不辨識
+     */
+    fun feed(samples: FloatArray, muted: Boolean = false) {
         if (error != null) return
         if (!visible()) { if (shown != null || speech != null) executor.execute { reset() }; return }
         if (queued.get() > 20) { executor.execute { reset() }; return }   // 積了 10 秒以上：手機太慢，重新開始
         queued.incrementAndGet()
         executor.execute {
-            try { process(samples) } catch (t: Throwable) {
+            try { if (muted) mute() else process(samples) } catch (t: Throwable) {
                 Log.e(TAG, "字幕失敗", t)
                 error = t.message ?: t.javaClass.simpleName
                 onText(null)
@@ -158,6 +163,12 @@ class Captioner(
         }
     }
 
+    /** 自己在念的時候：丟掉正在收的那句（裡面混了自己的聲音），只讓舊字幕照常消失 */
+    private fun mute() {
+        speech = null; pending = FloatArray(0); preRoll.clear(); silence = 0
+        show(null, SystemClock.elapsedRealtime(), onlyExpire = true)
+    }
+
     private fun process(chunk: FloatArray) {
         ensure()
         val v = vad!!
@@ -182,7 +193,7 @@ class Captioner(
                 if (silence >= END_SILENCE || sp.size >= MAX_SENTENCE) {
                     val text = decode(sp.toArray())
                     speech = null
-                    if (text.isNotEmpty()) finals.addLast(now to text)
+                    if (text.isNotEmpty()) { finals.addLast(now to text); onFinal(text) }
                     while (finals.size > 2) finals.removeFirst()
                     show(null, now)
                 }

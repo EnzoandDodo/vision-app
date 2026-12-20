@@ -220,6 +220,13 @@ async function decode(chunks) {
   return text;
 }
 
+// 裝置自己在念（語音播報、鸚鵡模式）：丟掉正在收的那句，免得把自己的聲音當成有人說話
+function mute(rate) {
+  resampler ??= new Resampler(rate);
+  pending = new Float32Array(0); preRoll = []; speech = null; silence = 0;
+  show(null, performance.now(), true);
+}
+
 async function feed(raw, rate) {
   resampler ??= new Resampler(rate);
   const x = resampler.push(raw);
@@ -241,7 +248,7 @@ async function feed(raw, rate) {
       if (silence >= END_SILENCE || speech.size >= MAX_SENTENCE) {
         const text = await decode(speech.chunks);
         speech = null;
-        if (text) finals.push([now, text]);
+        if (text) { finals.push([now, text]); postMessage({ type: "final", text }); }
         while (finals.length > 2) finals.shift();
         show(null, now);
       }
@@ -272,7 +279,7 @@ onmessage = (e) => {
   chain = chain.then(async () => {
     try {
       if (m.type === "init") { await init(); postMessage({ type: "ready" }); }
-      else if (m.type === "audio") await feed(m.samples, m.rate);
+      else if (m.type === "audio") { if (m.muted) mute(m.rate); else await feed(m.samples, m.rate); }
       else if (m.type === "reset") reset();
       else if (m.type === "recognize") { const t = await recognize(m.samples); postMessage({ type: "result", id: m.id, text: t, tw: convert(t) }); }
     } catch (err) {

@@ -2,7 +2,7 @@
 import { Engine, FEATURE_NAMES, BACKENDS } from "./engine.js";
 import { settings, caps, clapOn } from "./settings.js";
 import { labelName, labelColor, FACE_COLORS, faceText, NAMES, CAT, DOG, Vocab } from "./labels.js";
-import { speaker, push, ago, FINDABLE } from "./alerts.js";
+import { speaker, push, ago, FINDABLE, voiceGender } from "./alerts.js";
 import { Recorder, RecordingStore, formatTime, entryAt, exportVideo } from "./recorder.js";
 import { GESTURE_LABELS, ACTIONS, GestureMap } from "./gesture.js";
 import { petSpecies, petName } from "./pet.js";
@@ -797,8 +797,9 @@ function showSettings() {
     tg("voiceFamily", "家人出現時打招呼（同一人 10 分鐘一次）"),
     tg("voicePets", "登記的寵物出現時唸名字"),
     tg("voiceAlerts", "警報、找到東西時唸出來"),
+    voiceRows(),
     h("p", { class: "note" }, "語音引擎：" + speaker.status),
-    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: () => settings.voice ? speaker.say("你好，我是即時辨識") : toast("請先打開語音播報") }, "試聽")),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: () => speaker.say("你好，我是台灣的聲音，今天天氣很好", true, true) }, "試聽")),
 
     h("h3", {}, "手勢控制"),
     tg("gestureFamilyOnly", "只接受登記的家人比手勢"),
@@ -813,6 +814,7 @@ function showSettings() {
     caps.captions ? captionToggle() : toggleRow("說話字幕（語音轉文字）", caps.isIOS
       ? "iPhone／iPad 記憶體不夠跑這個模型（約 240 MB），請用 Android App 或電腦"
       : "這個瀏覽器不支援", false, () => {}, true),
+    caps.captions ? parrotToggle() : null,
     h("p", { class: "note" }, "字幕也是在這台裝置上辨識（中文、英文、粵語、日文、韓文），聲音不上傳；文字只顯示在畫面上，不存檔、不寫進錄影記錄、不推播。要先打開「聽聲音」。請尊重別人的談話隱私：未經同意監聽他人的對話可能違法。"),
     engine.caption.error ? h("p", { class: "note" }, "⚠️ 字幕：" + engine.caption.error) : null,
     tg("soundPetVoice", "寵物叫時唸名字", "聽到狗叫或貓叫、畫面上也看到登記的寵物時唸「○○在叫」"),
@@ -890,6 +892,29 @@ function soundToggle() {
     else row.querySelector("input").checked = false;
   });
   return row;
+}
+
+/** 選聲音和音高（台灣女聲排前面；名字看不出男女的請用試聽挑） */
+function voiceRows() {
+  const vs = speaker.voices();
+  const label = (v) => `${v.name.replace(/^Microsoft\s*/, "").replace(/\s*-\s*Chinese.*$/, "")}${voiceGender(v) ? "（" + voiceGender(v) + "）" : ""}${v.localService ? "" : " ☁"}`;
+  const opts = [["", "自動（台灣、不連網、女聲優先）"], ...vs.map((v) => [v.name, label(v)])];
+  return h("div", {},
+    h("div", { class: "row" }, h("div", { class: "label" }, "聲音"),
+      pick(opts, settings.voiceName || "", (v) => { settings.voiceName = v; speaker.applyVoice(); speaker.say("你好，我是台灣的聲音", true, true); })),
+    h("div", { class: "row" }, h("div", { class: "label" }, "音高"),
+      pick([[1, "正常"], [1.15, "高一點"], [1.3, "更高"]], settings.voicePitch || 1, (v) => { settings.voicePitch = v; speaker.say("這樣的聲音可以嗎", true, true); })),
+    vs.some((v) => !v.localService) ? h("p", { class: "note" }, "☁ 是線上語音：念的文字會送到瀏覽器廠商（例如微軟、Google）的伺服器。想完全不連網請選沒有 ☁ 的。") : null,
+    vs.some((v) => /zh[-_]TW/i.test(v.lang)) ? null : h("p", { class: "note" }, "⚠️ 這台裝置沒有台灣中文聲音。Windows：設定 → 時間與語言 → 語音 → 新增語音 → 中文（台灣）；iPhone：設定 → 輔助使用 → 朗讀內容 → 聲音 → 中文（台灣）→ 美佳。"),
+  );
+}
+
+function parrotToggle() {
+  return toggleRow("🦜 鸚鵡模式（念出聽到的話）", "每說完一句，就用語音念一遍字幕；裝置自己在念的時候不聽，不會一直重複自己", settings.parrot, (v) => {
+    settings.parrot = v;
+    if (v && !settings.captions) toast("要先打開上面的「說話字幕」");
+    else if (v) toast("對著麥克風說一句話試試看（建議戴耳機或把音量轉小，避免回音）", 4000);
+  });
 }
 
 function captionToggle() {

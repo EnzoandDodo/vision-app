@@ -105,6 +105,16 @@ class VoiceSettings(context: Context) {
     var alerts: Boolean
         get() = prefs.getBoolean("voice_alerts", true)
         set(v) = prefs.edit().putBoolean("voice_alerts", v).apply()
+
+    /** 選的聲音（語音引擎裡的名稱，空白＝自動選台灣中文） */
+    var voiceName: String
+        get() = prefs.getString("voice_name", "") ?: ""
+        set(v) = prefs.edit().putString("voice_name", v).apply()
+
+    /** 音高：1.0 正常，越大越高（聽起來比較像女生、小孩） */
+    var pitch: Float
+        get() = prefs.getFloat("voice_pitch", 1f)
+        set(v) = prefs.edit().putFloat("voice_pitch", v).apply()
 }
 
 /** P7：自訂物品、手勢 */
@@ -166,6 +176,11 @@ class SoundSettings(context: Context) {
     var captions: Boolean
         get() = prefs.getBoolean("sound_captions", false)
         set(v) = prefs.edit().putBoolean("sound_captions", v).apply()
+
+    /** 鸚鵡模式：把字幕說完的句子用語音念出來（要先開字幕） */
+    var parrot: Boolean
+        get() = prefs.getBoolean("sound_parrot", false)
+        set(v) = prefs.edit().putBoolean("sound_parrot", v).apply()
 
     /** 要發出警報的聲音類別（null = 用預設） */
     var alertKeys: Set<String>?

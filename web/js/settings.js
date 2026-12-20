@@ -15,6 +15,9 @@ const DEFAULTS = {
   // 聲音辨識（麥克風預設關閉；不錄音、不存檔、不上傳）
   soundEnabled: false, soundShow: true, soundPetVoice: true, soundAlertKeys: null,
   clapEnabled: null, clapCustom: [], clapAlerts: [],
+  parrot: false,          // 鸚鵡模式：念出字幕說完的句子
+  voiceName: "",          // 語音播報的聲音（空白＝自動，優先台灣女聲）
+  voicePitch: 1,
   captions: false,        // 說話字幕（語音轉文字，只顯示在畫面上）   // clapEnabled null：電腦預設開、手機預設關
   // 居家機器人（跌倒、房間、危險、檢查點預設開；障礙物、距離預設關）
   robotFall: true, robotLyingSeconds: 60, robotScene: true, robotFireAlert: true, robotWaterAlert: true,

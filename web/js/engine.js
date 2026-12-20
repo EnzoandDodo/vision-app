@@ -66,6 +66,8 @@ export class Engine {
     // 說話字幕（文字只顯示，不存）
     this.caption = new CaptionMonitor(this.sound, (t) => this.ui.onCaption?.(t));
     this.caption.onStatus = (t) => this.ui.onCaption?.(t);
+    this.caption.muted = () => speaker.busy();
+    this.caption.onFinal = (t) => { if (settings.parrot) speaker.parrot(t); };
   }
 
   async init() {

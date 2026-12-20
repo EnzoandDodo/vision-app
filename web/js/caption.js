@@ -12,6 +12,9 @@ export class CaptionMonitor {
     this.sound = sound; this.onText = onText;
     this.worker = null; this.ready = false; this.running = false; this.error = null; this.lastMs = 0;
     this.onStatus = null;
+    this.onFinal = null;       // 說完一句：鸚鵡模式
+    this.muted = null;         // () => 裝置自己正在念（這段聲音不辨識）
+    this.bufMuted = false;
     this.buf = []; this.bufLen = 0; this.rate = 0; this.lastSend = 0;
   }
 
@@ -45,6 +48,7 @@ export class CaptionMonitor {
       const pct = m.total ? Math.round(m.got / m.total * 100) : 0;
       this.onStatus?.(`📝 下載字幕模型 ${pct}%（約 ${CAPTION_MB} MB，只有第一次）`);
     } else if (m.type === "ready") { this.ready = true; this.readyRes(); }
+    else if (m.type === "final") { if (this.running) this.onFinal?.(m.text); }
     else if (m.type === "caption") { if (m.ms) this.lastMs = m.ms; if (this.running) this.onText(m.text); }
     else if (m.type === "error") {
       console.error("字幕", m.during, m.message);
@@ -57,6 +61,7 @@ export class CaptionMonitor {
     if (!this.running) return;
     this.rate = rate;
     this.buf.push(Float32Array.from(data)); this.bufLen += data.length;
+    if (this.muted?.()) this.bufMuted = true;
     const now = performance.now();
     if (now - this.lastSend < SEND_MS) return;
     this.lastSend = now;
@@ -64,7 +69,8 @@ export class CaptionMonitor {
     let o = 0;
     for (const b of this.buf) { out.set(b, o); o += b.length; }
     this.buf = []; this.bufLen = 0;
-    this.worker.postMessage({ type: "audio", samples: out, rate }, [out.buffer]);
+    const muted = this.bufMuted; this.bufMuted = false;
+    this.worker.postMessage({ type: "audio", samples: out, rate, muted }, [out.buffer]);
   }
 
   /** 停止；terminate = true 時連背景執行緒一起關掉（釋放記憶體） */

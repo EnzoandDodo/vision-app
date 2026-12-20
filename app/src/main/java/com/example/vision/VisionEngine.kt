@@ -631,12 +631,13 @@ class VisionEngine(private val context: Context) : Closeable {
     @Synchronized fun attachCaptions() {
         val want = sound.captions && Captioner.modelReady(context)
         if (want && captioner == null) {
-            captioner = Captioner(context, { t -> listener?.onCaption(t) }, { listener != null })
+            captioner = Captioner(context, { t -> listener?.onCaption(t) }, { listener != null },
+                onFinal = { t -> if (sound.parrot) speaker.parrot(t) })
         } else if (!want && captioner != null) {
             captioner?.close(); captioner = null
             listener?.onCaption(null)
         }
-        soundMonitor?.tap = captioner?.let { c -> { samples: FloatArray -> c.feed(samples) } }
+        soundMonitor?.tap = captioner?.let { c -> { samples: FloatArray -> c.feed(samples, speaker.busy()) } }
     }
 
     private fun soundStats(): String {

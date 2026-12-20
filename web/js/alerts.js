@@ -5,20 +5,36 @@ import { idb } from "./storage.js";
 
 // ---- 語音 ----
 const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
+// 常見的台灣中文女聲（瀏覽器的語音 API 沒有標男女，只能看名字）
+//   Edge：HsiaoChen、HsiaoYu（線上自然語音）；Windows：Hanhan、Yating；Apple：Mei-Jia；Chrome：Google 國語（臺灣）
+const FEMALE = /HsiaoChen|HsiaoYu|Hanhan|Yating|Mei-?Jia|美佳|Google\s*國語|曉臻|曉雨/i;
+const MALE = /YunJhe|Zhiwei|雲哲|志偉/i;
+export const voiceGender = (v) => FEMALE.test(v.name) ? "女聲" : MALE.test(v.name) ? "男聲" : "";
+
 export const speaker = {
   voice: null,
   status: "不支援",
   lastGreet: new Map(),
+  lastActive: 0,
+  /** 中文聲音：台灣優先，再來不用網路的，再來女聲 */
+  voices() {
+    if (!("speechSynthesis" in window)) return [];
+    const rank = (v) => (/zh[-_]TW/i.test(v.lang) ? 0 : /zh[-_](HK|Hant)/i.test(v.lang) ? 2 : 1) * 10 +
+      (v.localService ? 0 : 3) + (FEMALE.test(v.name) ? 0 : MALE.test(v.name) ? 2 : 1);   // 不用網路的優先（念的內容不送雲端）
+    return speechSynthesis.getVoices().filter((v) => /^(zh|cmn)/i.test(v.lang)).sort((a, b) => rank(a) - rank(b));
+  },
+  applyVoice() {
+    if (!("speechSynthesis" in window)) return;
+    const vs = this.voices();
+    this.voice = vs.find((v) => v.name === settings.voiceName) || vs[0] || null;
+    const all = speechSynthesis.getVoices().length;
+    this.status = this.voice ? `可用（${this.voice.name}${voiceGender(this.voice) ? "，" + voiceGender(this.voice) : ""}）`
+      : (all ? "沒有中文語音，請到系統設定下載" : "載入中…");
+  },
   init() {
     if (!("speechSynthesis" in window)) { this.status = "這個瀏覽器沒有語音功能"; return; }
-    const pick = () => {
-      const vs = speechSynthesis.getVoices();
-      this.voice = vs.find((v) => /zh[-_]TW/i.test(v.lang)) || vs.find((v) => /zh[-_](HK|Hant)/i.test(v.lang)) ||
-        vs.find((v) => /^zh/i.test(v.lang)) || null;
-      this.status = this.voice ? `可用（${this.voice.name}）` : (vs.length ? "沒有中文語音，請到系統設定下載" : "載入中…");
-    };
-    pick();
-    speechSynthesis.onvoiceschanged = pick;
+    this.applyVoice();
+    speechSynthesis.onvoiceschanged = () => this.applyVoice();
   },
   /** iOS 要在使用者點擊時先講一次，之後才能自動播報 */
   unlock() {
@@ -28,15 +44,28 @@ export const speaker = {
     u.volume = 0;
     speechSynthesis.speak(u);
   },
-  say(text, urgent = false) {
-    if (!settings.voice || !("speechSynthesis" in window)) return;
+  /** force：試聽、鸚鵡模式（語音播報關著也念） */
+  say(text, urgent = false, force = false) {
+    if ((!settings.voice && !force) || !("speechSynthesis" in window)) return;
     const clean = text.replace(EMOJI, "").trim();
     if (!clean) return;
     if (urgent) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(clean);
     u.lang = this.voice?.lang || "zh-TW";
     if (this.voice) u.voice = this.voice;
+    u.pitch = settings.voicePitch || 1;
+    u.onend = u.onerror = () => { this.lastActive = performance.now(); };
+    this.lastActive = performance.now();
     speechSynthesis.speak(u);
+  },
+  /** 鸚鵡模式：念出聽到的話 */
+  parrot(text) { this.say(text, false, true); },
+  /** 正在念或剛念完 0.8 秒內：麥克風聽到的是自己，字幕不辨識 */
+  busy() {
+    if (!("speechSynthesis" in window)) return false;
+    const now = performance.now();
+    if (speechSynthesis.speaking || speechSynthesis.pending) this.lastActive = now;
+    return now - this.lastActive < 800;
   },
   stop() { if ("speechSynthesis" in window) speechSynthesis.cancel(); },
   greet(faces, petNames) {
