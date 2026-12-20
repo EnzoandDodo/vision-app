@@ -103,6 +103,7 @@ jobs:
 
       # App 的「檢查更新」看這裡：公開 repo 只放 APK 和更新說明（程式碼仍是私人的）
       - name: Publish APK to public update repo
+        id: publish_public
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           UPDATE_REPO: EnzoandDodo/vision-app-releases
@@ -155,3 +156,39 @@ jobs:
           url=$(grep -o 'https://[a-z0-9.-]*\.pages\.dev' deploy.log | tail -1)
           echo "### 網頁版已部署" >> "$GITHUB_STEP_SUMMARY"
           echo "正式網址：https://$PROJECT.pages.dev（若名稱被占用，看 Cloudflare 後台）　這次部署：$url" >> "$GITHUB_STEP_SUMMARY"
+
+      # ---- 5. 結果放到公開的 repo（vision-app 是私人的，別人看不到）：發佈說明加網頁版網址、更新 README ----
+      - name: Publish results to public repo
+        if: always() && steps.publish_public.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          UPDATE_REPO: EnzoandDodo/vision-app-releases
+          WEB_URL: https://vision-app-pwa.pages.dev
+        run: |
+          code=$((100 + GITHUB_RUN_NUMBER))
+          ver="0.9.$GITHUB_RUN_NUMBER"
+          { echo "網頁版（iPhone／電腦）：$WEB_URL"; echo; cat app/release-notes.txt; } > notes.txt
+          gh release edit "v$code" -R "$UPDATE_REPO" --notes-file notes.txt || echo "::warning::更新發佈說明失敗"
+          git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${UPDATE_REPO}.git" pub
+          cat > pub/README.md <<EOF
+          # VisionApp 安裝檔
+
+          這裡放 VisionApp 的安裝檔、網頁版網址和更新說明，由雲端編譯自動發佈（程式碼在私人 repo）。
+
+          ## 最新版：$ver（$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')）
+
+          - **Android**：[下載 VisionApp.apk](https://github.com/${UPDATE_REPO}/releases/download/v$code/VisionApp.apk)（或右邊的 Releases → 最新版）
+          - **iPhone／電腦（網頁版）**：$WEB_URL　iPhone 用 Safari 打開，再「加入主畫面」比較穩
+          - App 內建「檢查更新」，有新版會自動提示；只保留最近 3 版
+
+          ## 這一版的更新
+
+          EOF
+          sed -i 's/^          //' pub/README.md
+          cat app/release-notes.txt >> pub/README.md
+          cd pub
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -q -m "版本 $ver" && git push -q || echo "::warning::更新公開 repo 的 README 失敗（RELEASES_TOKEN 要有 Contents 寫入權限）"
+          echo "### 公開 repo 已更新：https://github.com/$UPDATE_REPO" >> "$GITHUB_STEP_SUMMARY"
