@@ -22,9 +22,6 @@
   section { position:absolute; inset:0; padding:128px; box-sizing:border-box; display:none; flex-direction:column; color:var(--ink); background:var(--paper); overflow:hidden; }
   section.on, section.peek { display:flex; }
   section.anim { transition:transform .32s cubic-bezier(.2,.7,.2,1); }
-  @keyframes inR { from { transform:translateX(1920px); } to { transform:none; } }
-  @keyframes inL { from { transform:translateX(-1920px); } to { transform:none; } }
-  section.inR { animation:inR .32s cubic-bezier(.2,.7,.2,1); } section.inL { animation:inL .32s cubic-bezier(.2,.7,.2,1); }
   section.dark { background:var(--ink); color:var(--paper); }
   section.hot { background:var(--accent); color:var(--ink); }
   .eyebrow { font-size:24px; font-weight:700; letter-spacing:.1em; color:var(--accent-ink); margin:0 0 12px; }
@@ -46,11 +43,6 @@
   .g3 .card .d, .g2 .card .d { font-size:26px; }
   .tag { display:inline-block; font-size:20px; font-weight:700; color:var(--ink); background:#F6C08F; border-radius:8px; padding:0 8px; margin-left:8px; vertical-align:middle; }
   .note { font-size:26px; line-height:1.5; color:var(--soft); margin:28px 0 0; }
-  @keyframes rise { from { opacity:0; transform:translateY(24px); } to { opacity:1; transform:none; } }
-  section.on .grid > * { animation:rise .5s ease-out both; }
-  section.on .grid > :nth-child(2) { animation-delay:.06s; } section.on .grid > :nth-child(3) { animation-delay:.12s; } section.on .grid > :nth-child(4) { animation-delay:.18s; }
-  section.on .grid > :nth-child(5) { animation-delay:.24s; } section.on .grid > :nth-child(6) { animation-delay:.3s; } section.on .grid > :nth-child(7) { animation-delay:.36s; } section.on .grid > :nth-child(8) { animation-delay:.42s; }
-  @media (prefers-reduced-motion: reduce) { section.on .grid > * { animation:none; } }
 
   /* 總覽 */
   .cats { display:grid; grid-template-columns:1fr 1fr; gap:20px 64px; }
@@ -108,7 +100,6 @@
     html, body { overflow:visible; height:auto; background:none; }
     #stage { position:static; transform:none !important; width:auto; height:auto; }
     section { display:flex !important; position:relative; width:1920px; height:1080px; break-after:page; }
-    section .grid > * { animation:none !important; }
     #bar, #hint { display:none; }
   }
 </style>
@@ -356,14 +347,34 @@
     if (zoom === 1) { px = 0; py = 0; }
     fit();
   }
+  // 換頁動畫：舊的一頁和新的一頁一起滑（中間不會露出黑底，也不重畫內容）
+  let anim = null;
+  function finishAnim() {
+    if (!anim) return;
+    const a = anim; anim = null; clearTimeout(a.t);
+    [a.c, a.o].forEach((el) => { if (el) { el.classList.remove("anim", "peek"); el.style.transform = ""; } });
+    if (a.to !== null) go(a.to, false);
+  }
+  /** 把 c（現在這頁）和 o（要去的那頁）滑到位置；to：滑完換到第幾頁（null＝彈回來） */
+  function slideAnim(c, o, cx, ox, to) {
+    [c, o].forEach((el) => el && el.classList.add("anim"));
+    c.style.transform = cx ? `translateX(${cx}px)` : "";
+    if (o) o.style.transform = ox ? `translateX(${ox}px)` : "";
+    anim = { c, o, to, t: setTimeout(finishAnim, 330) };
+  }
   function go(i, slide = true) {
-    const prev = cur;
-    cur = Math.max(0, Math.min(slides.length - 1, i));
-    slides.forEach((s, k) => { s.classList.toggle("on", k === cur); s.classList.remove("inR", "inL"); });
-    // 換頁動畫：往後從右邊滑進來，往前從左邊滑進來
-    if (slide && cur !== prev && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      const el = slides[cur]; void el.offsetWidth; el.classList.add(cur > prev ? "inR" : "inL");
+    if (anim && anim.to !== null) i += anim.to - cur;   // 上一個動畫還沒滑完就又按：從要去的那頁算
+    finishAnim();
+    const n = Math.max(0, Math.min(slides.length - 1, i));
+    if (slide && n !== cur && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const c = slides[cur], o = slides[n], dir = n > cur ? 1 : -1;
+      o.classList.add("peek"); o.style.transform = `translateX(${dir * 1920}px)`;
+      void o.offsetWidth;
+      slideAnim(c, o, -dir * 1920, 0, n);
+      return;
     }
+    cur = n;
+    slides.forEach((s, k) => s.classList.toggle("on", k === cur));
     document.getElementById("pageNo").textContent = `${cur + 1} / ${slides.length}`;
     history.replaceState(null, "", "#" + (cur + 1));
   }
@@ -445,6 +456,7 @@
   function drag(dx, dy) {
     if (!dragging) {
       if (Math.abs(dx) < Math.abs(dy)) return;   // 主要是上下：不管
+      finishAnim();
       dragging = { n: -1 };
     }
     const k = 1 / base();
@@ -452,8 +464,8 @@
     let x = dx * k;
     if (!has) x *= 0.3;                           // 第一頁、最後一頁：拉不太動
     if (dragging.n !== n) { if (dragging.n >= 0 && dragging.n !== cur) { slides[dragging.n].classList.remove("peek"); slides[dragging.n].style.transform = ""; } dragging.n = has ? n : -1; }
-    const c = slides[cur]; c.classList.remove("anim", "inR", "inL"); c.style.transform = `translateX(${x}px)`;
-    if (has) { const o = slides[n]; o.classList.remove("anim", "inR", "inL"); o.classList.add("peek"); o.style.transform = `translateX(${x + (dx < 0 ? 1920 : -1920)}px)`; }
+    const c = slides[cur]; c.classList.remove("anim"); c.style.transform = `translateX(${x}px)`;
+    if (has) { const o = slides[n]; o.classList.remove("anim"); o.classList.add("peek"); o.style.transform = `translateX(${x + (dx < 0 ? 1920 : -1920)}px)`; }
     dragging.x = x; dragging.dx = dx;
   }
   /** 放開手指：滑夠遠就換頁，不然彈回來 */
@@ -463,13 +475,7 @@
     const c = slides[cur], o = d.n >= 0 ? slides[d.n] : null;
     const go2 = o && (Math.abs(d.dx) > 50);
     const dir = d.dx < 0 ? -1 : 1;
-    [c, o].forEach((el) => el && el.classList.add("anim"));
-    c.style.transform = go2 ? `translateX(${dir * 1920}px)` : "";
-    if (o) o.style.transform = go2 ? "" : `translateX(${-dir * 1920}px)`;
-    setTimeout(() => {
-      [c, o].forEach((el) => { if (el) { el.classList.remove("anim", "peek"); el.style.transform = ""; } });
-      if (go2) go(d.n, false);
-    }, 330);
+    slideAnim(c, o, go2 ? dir * 1920 : 0, go2 ? 0 : -dir * 1920, go2 ? d.n : null);
     return true;
   }
   function up(e) {
