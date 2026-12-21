@@ -165,6 +165,16 @@
   section .card { transition:transform .35s cubic-bezier(.2,.9,.3,1.2), opacity .3s, box-shadow .3s; }
   section.spotting .card:not(.spot) { opacity:.3; }
   section .card.tapped { transform:scale(.97); transition-duration:.1s; }
+  /* 說明卡片點下去：飛到畫面中間放大兩倍，背景模糊；點卡片外任何地方飛回去 */
+  #cardZoom { position:fixed; inset:0; z-index:8; display:none; }
+  #cardZoom.show { display:block; }
+  #cardZoom .veil { position:absolute; inset:0; background:#0b0f1a40; opacity:0; -webkit-backdrop-filter:blur(0); backdrop-filter:blur(0);
+    transition:opacity .4s, backdrop-filter .4s, -webkit-backdrop-filter .4s; }
+  #cardZoom.on .veil { opacity:1; -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); }
+  #cardZoom .fly { position:absolute; left:0; top:0; display:block !important; transform-origin:0 0; transition:transform .48s cubic-bezier(.2,.9,.3,1.12); will-change:transform; }
+  #cardZoom.closing .fly { transition:transform .4s cubic-bezier(.4,0,.6,1); }
+  #cardZoom .fly .card { margin:0; transition:box-shadow .4s; }
+  #cardZoom.on .fly .card { box-shadow:0 10px 0 var(--ink), 0 30px 60px #0006; }
   section.spotting .card.spot { transform:scale(1.06); box-shadow:0 8px 0 var(--ink), 0 0 0 6px #fca311, 0 20px 40px #0004; position:relative; z-index:2; }
   /* 鸚鵡的個性：可以戳、開心會跳、閒著會東張西望和理羽毛 */
   #parrot svg { pointer-events:auto; cursor:pointer; -webkit-tap-highlight-color:transparent; }
@@ -428,6 +438,7 @@
   <button id="mic" aria-label="用說的操作">🎙️ 用說的</button>
   <button id="back" aria-label="返回上一層">↩ 返回</button>
 </div>
+<div id="cardZoom" aria-hidden="true"><div class="veil"></div></div>
 <div id="parrot" aria-hidden="true">
   <div class="bubble"></div>
   <div class="heard" role="status" aria-live="polite"></div>
@@ -561,7 +572,7 @@
   function go(i, slide = true, fly = true) {
     if (anim && anim.to !== null) i += anim.to - cur;   // 上一個動畫還沒滑完就又按：從要去的那頁算
     finishAnim();
-    clearSpot();
+    clearSpot(); closeZoom(true);
     const n = Math.max(0, Math.min(slides.length - 1, i));
     if (slide && n !== cur && n !== OVERVIEW && !noMotion()) {   // 進總覽不滑，改成小卡飛進來
       const c = slides[cur], o = slides[n], dir = n > cur ? 1 : -1;
@@ -663,6 +674,7 @@
   // 左右滑動換頁：頁面跟著手指移動，旁邊那一頁從邊上露出來
   let dragging = null;
   function drag(dx, dy) {
+    if (zoomed) return;                           // 卡片放大中：不換頁
     if (!dragging) {
       if (Math.abs(dx) < Math.abs(dy)) return;   // 主要是上下：不管
       finishAnim();
@@ -677,6 +689,44 @@
     if (has) { const o = slides[n]; o.classList.remove("anim"); o.classList.add("peek"); o.style.transform = `translateX(${x + (dx < 0 ? 1920 : -1920)}px)`; }
     dragging.x = x; dragging.dx = dx;
   }
+  // ---- 說明卡片放大 ----
+  const zoomBox = document.getElementById("cardZoom");
+  let zoomed = null;
+  const cardScale = (c) => c.getBoundingClientRect().width / c.offsetWidth;   // 卡片現在在螢幕上縮放多少
+  function openZoom(card) {
+    if (zoomed) return;
+    card.classList.remove("tapped", "spot");
+    const tr0 = card.style.transition; card.style.transition = "none";   // 量原本的大小（不要算到按下去的縮小）
+    const r = card.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight, s0 = r.width / w;
+    card.style.transition = tr0;
+    const s1 = Math.min(s0 * 2, innerWidth * 0.94 / w, innerHeight * 0.88 / h);   // 放大兩倍，太大就縮到螢幕放得下
+    const wrap = document.createElement("div");
+    wrap.className = "fly " + card.parentElement.className;      // 包一層同樣的格線樣式，字的大小才一樣
+    const clone = card.cloneNode(true);
+    clone.classList.remove("tapped", "spot");
+    Object.assign(clone.style, { width: w + "px", height: h + "px", transform: "none" });
+    wrap.append(clone);
+    wrap.style.transform = `translate(${r.left}px, ${r.top}px) scale(${s0})`;
+    zoomBox.classList.remove("closing"); zoomBox.append(wrap); zoomBox.classList.add("show");
+    card.style.visibility = "hidden";
+    zoomed = { card, wrap };
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      zoomBox.classList.add("on");
+      wrap.style.transform = `translate(${(innerWidth - w * s1) / 2}px, ${(innerHeight - h * s1) / 2}px) scale(${s1})`;
+    }));
+  }
+  function closeZoom(now = false) {
+    if (!zoomed) return;
+    const { card, wrap } = zoomed; zoomed = null;
+    const done = () => { wrap.remove(); if (!zoomBox.querySelector(".fly")) zoomBox.classList.remove("show", "closing"); card.style.visibility = ""; };
+    if (now || noMotion()) { zoomBox.classList.remove("on"); done(); return; }
+    const r = card.getBoundingClientRect();
+    zoomBox.classList.add("closing"); zoomBox.classList.remove("on");
+    wrap.style.transform = `translate(${r.left}px, ${r.top}px) scale(${cardScale(card)})`;
+    setTimeout(done, 420);
+  }
+  addEventListener("keydown", (e) => { if (zoomed && (e.key === "Escape" || e.key === "Backspace")) { e.preventDefault(); e.stopImmediatePropagation(); closeZoom(); } }, true);
+  addEventListener("resize", () => closeZoom(true));
   /** 放開手指：滑夠遠就換頁，不然彈回來 */
   function dragEnd() {
     const d = dragging; dragging = null;
@@ -696,6 +746,7 @@
     if (pressed && (moved || e.type === "pointercancel" || wasPinch)) unpress();
     if (e.type === "pointercancel" || wasPinch) { if (dragging) { dragging.dx = 0; dragEnd(); } return; }
     firstTouch();
+    if (zoomed) { if (!moved && !e.target.closest("#cardZoom .fly")) closeZoom(); return; }   // 放大的卡片：點卡片外任何地方就飛回去
     if (zoom > 1) return;                       // 放大時只拖曳，不換頁
     if (dragEnd()) { if (introRunning) { introRunning = false; stopSpeak(); } return; }
     if (!moved && introRunning) { skipIntro(); return; }
@@ -706,7 +757,7 @@
       else if (cardOf(cur)) {
         // 八大類的說明頁：點到說明卡片（或標題、文字）不換頁，只輕輕按一下；點畫面外（空白、四周）就返回上一層
         const hit = e.target.closest && e.target.closest(".card, .grid, h2, .eyebrow, .note");
-        if (hit) { const c = e.target.closest(".card"); if (c) { c.classList.remove("tapped"); void c.offsetWidth; c.classList.add("tapped"); setTimeout(() => c.classList.remove("tapped"), 220); } }
+        if (hit) { const c = e.target.closest(".card"); if (c) { c.classList.remove("tapped"); void c.offsetWidth; c.classList.add("tapped"); setTimeout(() => { c.classList.remove("tapped"); openZoom(c); }, 120); } }   // 按一下再飛出來
         else goBack();
       }
       else go(e.clientX > innerWidth / 2 ? cur + 1 : cur - 1);
@@ -1295,6 +1346,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     if (want && want !== lang) { setLang(want); happy(); speakAll([tr("hello")]); return; }
     if (lang === "zh" && looksEnglish(plain)) { setLang("en"); askAI(raw.trim()); return; }
     if (!t) { askAI(raw.trim()); return; }
+    if (zoomed && /回上頁|返回|回去|關閉|關掉|縮小|好了|收起來/.test(t)) { closeZoom(); return; }   // 放大的卡片收回去
     if (/^(停|停止|安靜|別說了|不要說了)/.test(t)) { stopSpeak(); return; }
     // 跳過這段語音說明：開場介紹就直接到總覽，其他的就不念了
     if (/跳過|略過|跳掉|不用(介紹|說明|念|講)了?|不用聽|下一段/.test(t)) {
