@@ -213,6 +213,22 @@ class VoiceSettings(context: Context) {
     var shopAnnounceMin: Int
         get() = prefs.getInt("voice_shop_announce_min", 30)
         set(v) = prefs.edit().putInt("voice_shop_announce_min", v).apply()
+    /** 排隊叫號：客人說「我要候位」拿號碼，店員說「叫下一號」叫號 */
+    var shopQueue: Boolean
+        get() = prefs.getBoolean("voice_shop_queue", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_queue", v).apply()
+    /** 徘徊提醒：同一個地方一直有人（不是店員）超過幾分鐘 → 推播 */
+    var shopLoiter: Boolean
+        get() = prefs.getBoolean("voice_shop_loiter", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_loiter", v).apply()
+    var shopLoiterMin: Int
+        get() = prefs.getInt("voice_shop_loiter_min", 5)
+        set(v) = prefs.edit().putInt("voice_shop_loiter_min", v).apply()
+    /** 徘徊時（營業中）親切地問「需要幫忙嗎？歡迎進來看看」 */
+    var shopLoiterSay: Boolean
+        get() = prefs.getBoolean("voice_shop_loiter_say", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_loiter_say", v).apply()
+
     /** 打烊前 10 分鐘提醒客人（要設定營業時間） */
     var shopLastCall: Boolean
         get() = prefs.getBoolean("voice_shop_last_call", true)

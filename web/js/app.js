@@ -48,6 +48,14 @@ remote.onChange = () => {
   el.hidden = !n;
   el.textContent = `👁️ 遠端觀看中（${n}）`;
 };
+// ---------------- 排隊叫號看板：「🎫 請 15 號　等候 3 位」 ----------------
+function showQueue(called, waiting) {
+  let el = document.getElementById("queueIndicator");
+  if (!el) { el = h("div", { id: "queueIndicator", style: "background:#1a5276e6;color:#fff;padding:4px 12px;border-radius:8px;font-size:20px;font-weight:bold;margin-top:4px" }); document.getElementById("topRight").append(el); }
+  el.hidden = !(settings.voiceShop && settings.voiceShopQueue && (called || waiting));
+  el.textContent = (called ? `🎫 請 ${called} 號` : "🎫 排隊叫號") + `　等候 ${waiting} 位`;
+}
+
 function shareCode() { if (!settings.shareCode) settings.shareCode = newCode(); return settings.shareCode; }
 async function syncShare() {
   if (settings.shareOn) { try { await remote.start(settings.pushServer, shareCode()); } catch (e) { toast("遠端觀看開不起來：" + (e.message || e)); } }
@@ -311,6 +319,7 @@ engine.ui = {
   onEnrollStatus: enrollStatus,
   onAlert: showAlert,
   onGesture: showGesture,
+  onQueue: showQueue,
   onSound: (t) => { $("soundLabel").textContent = t || ""; $("soundLabel").hidden = !t; },
   onCaption: (t) => { $("captionLabel").textContent = t || ""; $("captionLabel").hidden = !t; },
   onRobot: (t) => { $("robotLabel").textContent = t || ""; $("robotLabel").hidden = !t; },
@@ -709,6 +718,21 @@ function shopInfoSheet() {
   ], [{ label: "取消" }, { label: "儲存", kind: "primary", onClick: () => { settings.voiceShopInfo = box.value.slice(0, 2000); toast("已儲存"); } }]);
 }
 
+/** 排隊叫號：叫下一號、再叫一次、歸零 */
+function shopQueueSheet() {
+  const q = engine.queue;
+  sheet("🎫 排隊叫號", [
+    toggleRow("排隊叫號", "客人說「我要候位」「取號」→ 給號碼、說前面還有幾位；店員說「叫下一號」「再叫一次」→ 叮咚、念「請 15 號客人到櫃台」（念兩次，外國客人加念他的語言）。客人問「現在叫到幾號」也會回答。要打開字幕",
+      !!settings.voiceShopQueue, (v) => { settings.voiceShopQueue = v; engine.queueChanged(); }),
+    h("p", { class: "note" }, "現在：" + (q.called ? `叫到 ${q.called} 號，` : "還沒叫號，") + `發到 ${q.last} 號，還有 ${q.waiting} 位在等。每天從 1 號開始。`),
+    h("p", { class: "note" }, "叫號要店員說：店員（登記的家人）要在鏡頭前，或聲紋認得出是店員；沒登記任何家人時誰說都可以。也可以把手勢設成「叫下一號」，或按下面的按鈕。"),
+  ], [
+    { label: "號碼歸零", kind: "danger", onClick: () => { q.reset(); engine.queueChanged(); toast("已歸零"); } },
+    { label: "再叫一次", onClick: () => { speaker.unlock?.(); toast(engine.queueAgain()); shopQueueSheet(); } },
+    { label: "叫下一號", kind: "primary", onClick: () => { speaker.unlock?.(); toast(engine.queueNext()); shopQueueSheet(); } },
+  ]);
+}
+
 /** 定時廣播：有客人時每隔幾分鐘念一句（每行一句，輪流） */
 function shopAnnounceSheet() {
   const box = h("textarea", { rows: 6, maxlength: 1000, style: "width:100%;box-sizing:border-box",
@@ -991,7 +1015,7 @@ function showSettings() {
     tg("voiceFamily", "家人出現時打招呼（同一人 10 分鐘一次）"),
     tg("voiceShop", "🛎️ 商店模式：客人來說「歡迎光臨」、離開說「謝謝光臨」",
       "畫面上的人變多（維持 1 秒）說歡迎光臨，變少（維持 3 秒）說謝謝光臨；臉被認出是登記家人（店員）的不算客人。語音播報關著也會說。鏡頭對著門口效果最好",
-      () => engine.shop.reset()),
+      () => { engine.shop.reset(); engine.queueChanged(); }),
     tg("voiceShopGender", "　分辨先生／小姐（「先生您好」「小姐您好」）", "用畫面在這台裝置上判斷，不上傳；不確定時只說「您好」。看錯難免，介意可以關掉"),
     tg("voiceShopCare", "　主動關心客人", "客人待了 1 分鐘問「請問需要幫忙嗎」（每位客人一次）"),
     tg("voiceShopRegulars", "　認得熟客（記住客人的臉）", "再來的客人說「歡迎再次光臨」，取了名字會叫名字。只存臉部特徵、不存照片，加密存在這個瀏覽器，90 天沒來自動刪掉；建議在店裡貼告示"),
@@ -1012,7 +1036,11 @@ function showSettings() {
     h("div", { class: "row" }, h("div", { class: "label" }, "　客人等多久沒看到店員就提醒"),
       pick([[30, "30 秒"], [60, "1 分鐘"], [120, "2 分鐘"], [300, "5 分鐘"]], settings.voiceShopNoStaffSec || 60, (v) => { settings.voiceShopNoStaffSec = Number(v); })),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopInfoSheet }, "🏪 店家資料（客人問答）"), h("button", { class: "btn", onclick: shopHoursSheet }, "🕘 營業時間")),
-    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopAnnounceSheet }, "📢 定時廣播")),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopAnnounceSheet }, "📢 定時廣播"), h("button", { class: "btn", onclick: shopQueueSheet }, "🎫 排隊叫號")),
+    tg("voiceShopLoiter", "　👀 徘徊提醒", "同一個地方一直有人（不是店員）超過設定的時間 → 推播給店員；營業中會親切地說「您好，需要幫忙嗎？歡迎進來看看」。適合鏡頭對著門口、騎樓、櫃台外；店裡有座位、客人會坐很久的不適合（會一直提醒）"),
+    h("div", { class: "row" }, h("div", { class: "label" }, "　待多久算徘徊"),
+      pick([[2, "2 分鐘"], [5, "5 分鐘"], [10, "10 分鐘"], [20, "20 分鐘"]], settings.voiceShopLoiterMin || 5, (v) => { settings.voiceShopLoiterMin = Number(v); })),
+    tg("voiceShopLoiterSay", "　徘徊時開口招呼", "營業中說「您好，需要幫忙嗎？歡迎進來看看」（打烊後只推播）"),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: regularsSheet }, "🛎️ 熟客名單"), h("button", { class: "btn", onclick: shopStatsSheet }, "📊 來客統計")),
     tg("voicePets", "登記的寵物出現時唸名字"),
     tg("voiceAlerts", "警報、找到東西時唸出來"),
@@ -1356,6 +1384,7 @@ progress.onProgress = (got, total, name) => {
 
 async function start() {
   $("btnStart").disabled = true;
+  engine.queueChanged();
   speaker.unlock();
   if (settings.soundEnabled && caps.mic) engine.sound.prepare();   // iPhone：要在點擊當下準備聲音
   try {

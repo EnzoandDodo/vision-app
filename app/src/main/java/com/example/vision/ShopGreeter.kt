@@ -39,6 +39,12 @@ class ShopGreeter {
         /** 客人要找店員的說法（沒開 AI 回覆時用） */
         val STAFF_WORDS = Regex("店員|服務生|服務人員|有人在嗎|結帳|買單|老闆在|(?i)\\b(staff|excuse me|check,? please|the bill|anyone here)\\b|すみません|店員さん|お会計|저기요|직원|계산")
 
+        /** 拿號碼、叫下一號、問排到哪裡（沒開 AI 回覆時用） */
+        val QUEUE_TAKE_WORDS = Regex("候位|排隊|抽號|取號|拿號碼|號碼牌|要號碼|(?i)\\b(take a number|waiting list|join the (queue|line)|get a number)\\b|整理券|番号札|順番待ち|번호표|대기")
+        val QUEUE_NEXT_WORDS = Regex("叫下一[號位個]|下一號|下一位|(?i)\\bnext (number|customer|please)\\b")
+        val QUEUE_AGAIN_WORDS = Regex("再叫一次|重叫|再叫一遍")
+        val QUEUE_STATUS_WORDS = Regex("叫到幾號|現在幾號|排到幾號|還要等多久|前面還有幾|還有幾[個位]人?在等|(?i)\\b(how long|what number)\\b|何番|몇 번")
+
         /** 現在該說早安、午安還是晚安（5～10 點早安，11～17 點午安，其他晚安） */
         fun timeWord(hour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) = when (hour) {
             in 5..10 -> "早安"
@@ -63,6 +69,8 @@ class ShopGreeter {
     class Pending(val at: Long, val targetId: Int)
     var pending: Pending? = null
 
+    /** 徘徊提醒（這個鏡頭的） */
+    val loiter = Loiter()
     /** 客人忘了東西（這個鏡頭的） */
     val left = LeftBehind()
 

@@ -49,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gestureStatus: TextView
     private lateinit var recIndicator: TextView
     private lateinit var remoteIndicator: TextView
+    private lateinit var queueIndicator: TextView
     private lateinit var btnRecord: Button
     private lateinit var zoomLabel: TextView
 
@@ -100,6 +101,7 @@ class MainActivity : AppCompatActivity() {
             remoteIndicator.text = "👁️ 遠端觀看中（$count）"
             remoteIndicator.visibility = if (count > 0) View.VISIBLE else View.GONE
         }
+        override fun onQueue(called: Int, waiting: Int) = runOnUiThread { showQueue(called, waiting) }
         override fun onSecondFrame(frame: VisionEngine.Frame?) = runOnUiThread {
             if (frame == null) secondOverlay.setResults(emptyList(), emptyList(), emptyMap(), 1, 1, emptyMap())
             else secondOverlay.setResults(frame.objects, frame.faces, frame.petNames, frame.frameWidth, frame.frameHeight, frame.distances)
@@ -142,6 +144,7 @@ class MainActivity : AppCompatActivity() {
             val s = (binder as VisionService.LocalBinder).service
             service = s
             s.engine.listener = uiListener
+            s.engine.queueChanged()
             s.onRecordingChanged = { runOnUiThread { updateRecordingUi() } }
             s.onZoomChanged = { runOnUiThread { updateZoomLabel(it) } }
             s.onCameraChanged = { runOnUiThread { overlay.mirror = s.useFrontCamera; secondOverlay.mirror = !s.useFrontCamera } }
@@ -185,6 +188,7 @@ class MainActivity : AppCompatActivity() {
         gestureStatus = findViewById(R.id.gestureStatus)
         recIndicator = findViewById(R.id.recIndicator)
         remoteIndicator = findViewById(R.id.remoteIndicator)
+        queueIndicator = findViewById(R.id.queueIndicator)
         btnRecord = findViewById(R.id.btnRecord)
         zoomLabel = findViewById(R.id.zoomLabel)
         setupZoomTouch()
@@ -604,6 +608,30 @@ class MainActivity : AppCompatActivity() {
         ui.show(
             SheetUi.Btn("取消"),
             SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { voice.shopInfo = box.text.toString(); toast("已儲存") },
+        )
+    }
+
+    /** 畫面上方的叫號看板：「🎫 請 15 號　等候 3 位」 */
+    private fun showQueue(called: Int, waiting: Int) {
+        val on = voice.shopGreet && voice.shopQueue && (called > 0 || waiting > 0)
+        queueIndicator.text = (if (called > 0) "🎫 請 $called 號" else "🎫 排隊叫號") + "　等候 $waiting 位"
+        queueIndicator.visibility = if (on) View.VISIBLE else View.GONE
+    }
+
+    /** 排隊叫號：叫下一號、再叫一次、歸零 */
+    private fun showShopQueue() {
+        val e = requireEngine() ?: return
+        val q = e.queue
+        val ui = SheetUi(this)
+        ui.title("🎫 排隊叫號")
+        ui.toggle("排隊叫號", "客人說「我要候位」「取號」→ 給號碼、說前面還有幾位；店員說「叫下一號」「再叫一次」→ 叮咚、念「請 15 號客人到櫃台」（念兩次，外國客人加念他的語言）。" +
+            "客人問「現在叫到幾號」也會回答。要打開字幕", { voice.shopQueue }) { voice.shopQueue = it; e.queueChanged() }
+        ui.note("現在：" + (if (q.called > 0) "叫到 ${q.called} 號，" else "還沒叫號，") + "發到 ${q.last} 號，還有 ${q.waiting} 位在等。每天從 1 號開始。")
+        ui.note("叫號要店員說：店員（登記的家人）要在鏡頭前，或聲紋認得出是店員；沒登記任何家人時誰說都可以。也可以把手勢設成「叫下一號」，或按下面的按鈕。")
+        ui.show(
+            SheetUi.Btn("號碼歸零", SheetUi.Kind.DANGER) { q.reset(); e.queueChanged(); toast("已歸零") },
+            SheetUi.Btn("再叫一次") { toast(e.queueAgain()); showShopQueue() },
+            SheetUi.Btn("叫下一號", SheetUi.Kind.PRIMARY) { toast(e.queueNext()); showShopQueue() },
         )
     }
 
@@ -1038,7 +1066,7 @@ class MainActivity : AppCompatActivity() {
         ui.toggle("家人出現時打招呼", "同一人 10 分鐘一次", { voice.greetFamily }) { voice.greetFamily = it }
         ui.toggle("🛎️ 商店模式：客人來說「歡迎光臨」、離開說「謝謝光臨」",
             "畫面上的人變多（維持 1 秒）說歡迎光臨，變少（維持 3 秒）說謝謝光臨；臉被認出是登記家人（店員）的不算客人。" +
-                "語音播報關著也會說。鏡頭對著門口效果最好；會依時間說早安、午安、晚安", { voice.shopGreet }) { voice.shopGreet = it; engine?.shop?.reset() }
+                "語音播報關著也會說。鏡頭對著門口效果最好；會依時間說早安、午安、晚安", { voice.shopGreet }) { voice.shopGreet = it; engine?.shop?.reset(); engine?.queueChanged() }
         ui.toggle("　分辨先生／小姐（「先生您好」「小姐您好」）",
             "用畫面在手機上判斷，不上傳；不確定時只說「您好」。看錯難免，介意可以關掉", { voice.shopGender }) { voice.shopGender = it }
         ui.toggle("　主動關心客人", "客人待了 1 分鐘問「請問需要幫忙嗎」（每位客人一次）", { voice.shopCare }) { voice.shopCare = it }
@@ -1081,7 +1109,16 @@ class MainActivity : AppCompatActivity() {
         ui.choice("30 秒", "1 分鐘", "2 分鐘", "5 分鐘", selected = waitOpts.indexOf(voice.shopNoStaffSec).coerceAtLeast(1))
             .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopNoStaffSec = waitOpts[i] } }
         ui.buttons(ui.button("🏪 店家資料（客人問答）") { ui.dismiss(); showShopInfo() }, ui.button("🕘 營業時間") { ui.dismiss(); showShopHours() })
-        ui.buttons(ui.button("📢 定時廣播") { ui.dismiss(); showShopAnnounce() })
+        ui.buttons(ui.button("📢 定時廣播") { ui.dismiss(); showShopAnnounce() }, ui.button("🎫 排隊叫號") { ui.dismiss(); showShopQueue() })
+        ui.toggle("　👀 徘徊提醒",
+            "同一個地方一直有人（不是店員）超過設定的時間 → 推播給店員；營業中會親切地說「您好，需要幫忙嗎？歡迎進來看看」。" +
+                "適合鏡頭對著門口、騎樓、櫃台外；店裡有座位、客人會坐很久的不適合（會一直提醒）",
+            { voice.shopLoiter }) { voice.shopLoiter = it }
+        ui.note("　待多久算徘徊：")
+        val loiterOpts = intArrayOf(2, 5, 10, 20)
+        ui.choice("2 分鐘", "5 分鐘", "10 分鐘", "20 分鐘", selected = loiterOpts.indexOf(voice.shopLoiterMin).coerceAtLeast(1))
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopLoiterMin = loiterOpts[i] } }
+        ui.toggle("　徘徊時開口招呼", "營業中說「您好，需要幫忙嗎？歡迎進來看看」（打烊後只推播）", { voice.shopLoiterSay }) { voice.shopLoiterSay = it }
         ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
         ui.toggle("警報、找到東西時唸出來", null, { voice.alerts }) { voice.alerts = it }
         ui.toggle("☁️ Gemini 雲端聲音（比較自然）",

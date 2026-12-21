@@ -55,7 +55,8 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onRobot(text: String?) {}                     // 房間、前方障礙物（null = 沒有）
         fun onCaption(text: String?) {}                   // 說話字幕（null = 清掉）
         fun onSecondFrame(frame: Frame?) {}               // 雙鏡頭：第二個鏡頭的結果（null = 關掉了）
-        fun onRemoteViewers(count: Int) {}                // 遠端觀看：現在有幾個人在看
+        fun onRemoteViewers(count: Int) {}
+        fun onQueue(called: Int, waiting: Int) {}               // 排隊叫號：叫到幾號、還有幾位在等                // 遠端觀看：現在有幾個人在看
     }
 
     @Volatile var listener: Listener? = null
@@ -209,6 +210,7 @@ class VisionEngine(private val context: Context) : Closeable {
     /** 商店模式每一幀（分析執行緒，主鏡頭和第二鏡頭各自的 ShopGreeter） */
     private fun shopFrame(sh: ShopGreeter, now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int) {
         shopHoursTick()
+        if (voice.shopLoiter) loiterCheck(sh, now, objects, faces) else sh.loiter.reset()
         if (shopClosed()) { sh.reset(); return }     // 打烊了：不歡迎、不算來客
         if (sh.onArrive == null) sh.onArrive = { n -> customers.arrived(n) }
         val regulars = voice.shopRegulars
@@ -274,6 +276,65 @@ class VisionEngine(private val context: Context) : Closeable {
             announceTick(now, n)
         }
     }
+
+    // ---- 徘徊提醒 ----
+    private fun loiterCheck(sh: ShopGreeter, now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>) {
+        val family = faces.filter { it.state == FaceLabel.State.KNOWN }
+        val points = objects.filter { o ->
+            o.cls == Labels.PERSON && family.none { f ->
+                val cx = (f.left + f.right) / 2; val cy = (f.top + f.bottom) / 2
+                cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom
+            }
+        }.map { (it.left + it.right) / 2 to (it.top + it.bottom) / 2 }
+        val stayed = sh.loiter.frame(now, points, voice.shopLoiterMin * 60_000L) ?: return
+        val min = (stayed / 60_000L).coerceAtLeast(1)
+        val closed = shopClosed()
+        val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
+        listener?.onGesture("👀 有人在同一個地方待了 $min 分鐘")
+        if (!closed && voice.shopLoiterSay) { val lang = guestLang(); speaker.say(ShopPhrases.loiter(lang), force = true, lang = lang) }
+        if (more.pushEnabled && more.pushTopic.isNotBlank())
+            notifier.push("👀 有人徘徊", "有人在同一個地方待了 $min 分鐘（$t${if (closed) "，已打烊" else ""}）", "eyes")
+    }
+
+    // ---- 排隊叫號 ----
+    val queue = ShopQueue(context)
+
+    fun queueChanged() = listener?.onQueue(queue.called, queue.waiting)
+
+    /** 客人拿號碼；回傳要對客人說的話 */
+    fun queueTake(lang: String = guestLang()): String {
+        val (n, ahead) = queue.take(lang)
+        queueChanged()
+        return ShopPhrases.queueTake(lang, n, ahead)
+    }
+
+    /** 叫下一號（店員）：叮咚＋念號碼（外國客人再用他的語言念一次）；回傳給店員看的結果 */
+    fun queueNext(): String {
+        val n = queue.next() ?: return "目前沒有人在等".also { speaker.say(it, force = true) }
+        queueCalled(n)
+        return "叫 $n 號（還有 ${queue.waiting} 位在等）"
+    }
+
+    /** 再叫一次現在的號碼 */
+    fun queueAgain(): String {
+        val n = queue.called.takeIf { it > 0 } ?: return "還沒有叫號".also { speaker.say(it, force = true) }
+        queueCalled(n)
+        return "再叫一次 $n 號"
+    }
+
+    private fun queueCalled(n: Int) {
+        Chime.play()
+        speaker.say(ShopPhrases.queueCall("zh", n), force = true, lang = "zh")
+        val l = queue.langOf(n)
+        if (l != "zh") speaker.say(ShopPhrases.queueCall(l, n), force = true, lang = l)
+        speaker.say(ShopPhrases.queueCall("zh", n), force = true, lang = "zh")      // 叫號念兩次
+        queueChanged()
+    }
+
+    fun queueStatus(lang: String = guestLang()) = ShopPhrases.queueStatus(lang, queue.called, queue.waiting)
+
+    /** 叫號要店員：鏡頭前（15 秒內）有登記的家人，或沒登記任何家人 */
+    private fun staffHere(who: String? = null) = who != null || faceDb.count() == 0 || familyOnCamera(15_000).isNotEmpty()
 
     /** 客人忘了東西：跟客人說、門口叮咚、推播給店員 */
     private fun leftBehindAlert(items: List<String>) {
@@ -429,6 +490,8 @@ class VisionEngine(private val context: Context) : Closeable {
             sb.append(rs.take(5).joinToString("；") { c -> "${c.label}（第 ${c.visits} 次來${if (c.note.isNotEmpty()) "，備註：${c.note}" else ""}）" })
             sb.append('\n')
         }
+        if (voice.shopQueue) sb.append("排隊叫號：客人要排隊、候位、取號 → action 給 QUEUE_TAKE；店員說叫下一號 → QUEUE_NEXT；再叫一次 → QUEUE_AGAIN；問排到哪裡 → QUEUE_STATUS。" +
+            "現在叫到 ${queue.called} 號，還有 ${queue.waiting} 位在等。\n")
         voice.shopInfo.trim().takeIf { it.isNotEmpty() }?.let { sb.append("店家資料：\n").append(it) }
         return sb.toString().trimEnd()
     }
@@ -958,6 +1021,12 @@ class VisionEngine(private val context: Context) : Closeable {
             cmd == "PAUSE_ALERTS" && p7.gestureFamilyOnly && family.isEmpty() ->
                 "暫停警報要家人在鏡頭前說".also { speaker.parrot(it) }
             cmd == "CALL_STAFF" -> callStaff().also { speaker.parrot(it) }
+            cmd.startsWith("QUEUE_") && !voice.shopQueue -> "排隊叫號沒有打開（設定 → 語音播報 → 排隊叫號）".also { speaker.parrot(it) }
+            cmd == "QUEUE_TAKE" -> queueTake().also { speaker.say(it, force = true, lang = guestLang()) }
+            cmd == "QUEUE_STATUS" -> queueStatus().also { speaker.say(it, force = true, lang = guestLang()) }
+            (cmd == "QUEUE_NEXT" || cmd == "QUEUE_AGAIN") && !staffHere() -> "叫號要店員在鏡頭前說".also { speaker.parrot(it) }
+            cmd == "QUEUE_NEXT" -> queueNext()
+            cmd == "QUEUE_AGAIN" -> queueAgain()
             cmd == "RECORD_START" && recording -> "已經在錄影了".also { speaker.parrot(it) }
             cmd == "RECORD_STOP" && !recording -> "現在沒有在錄影".also { speaker.parrot(it) }
             else -> {
@@ -1050,6 +1119,7 @@ class VisionEngine(private val context: Context) : Closeable {
             notifier.alert("🤙 ${person ?: "有人"}比了打電話的手勢，可能需要幫忙")
             (if (more.pushEnabled) "已通知家人" else "已發出通知（推播沒開，只有這支手機）").also { speaker.say("已通知家人") }
         }
+        GestureAction.QUEUE_NEXT -> queueNext()
         GestureAction.VOICE_TOGGLE -> if (voice.enabled) {
             speaker.say("語音播報關閉")
             voice.enabled = false
@@ -1217,7 +1287,16 @@ class VisionEngine(private val context: Context) : Closeable {
                     val ai = sound.parrot && sound.parrotAi
                     val lang = heardLang(t, who)
                     // 沒開 AI 回覆時，商店模式自己聽「店員」「結帳」這些詞（開了交給 AI 判斷）
-                    if (!ai && voice.shopGreet && voice.shopCallStaff && who == null && ShopGreeter.STAFF_WORDS.containsMatchIn(t)) {
+                    val q = !ai && voice.shopGreet && voice.shopQueue
+                    if (q && ShopGreeter.QUEUE_NEXT_WORDS.containsMatchIn(t) && staffHere(who)) {
+                        listener?.onGesture("🎫 ${queueNext()}")
+                    } else if (q && ShopGreeter.QUEUE_AGAIN_WORDS.containsMatchIn(t) && staffHere(who)) {
+                        listener?.onGesture("🎫 ${queueAgain()}")
+                    } else if (q && who == null && ShopGreeter.QUEUE_STATUS_WORDS.containsMatchIn(t)) {
+                        val r = queueStatus(lang); speaker.say(r, force = true, lang = lang); listener?.onGesture("🎫 $r")
+                    } else if (q && who == null && ShopGreeter.QUEUE_TAKE_WORDS.containsMatchIn(t)) {
+                        val r = queueTake(lang); speaker.say(r, force = true, lang = lang); listener?.onGesture("🎫 $r")
+                    } else if (!ai && voice.shopGreet && voice.shopCallStaff && who == null && ShopGreeter.STAFF_WORDS.containsMatchIn(t)) {
                         val r = callStaff(lang); speaker.say(r, force = true, lang = lang); listener?.onGesture("🗣️ $r")
                     } else if (sound.parrot) { if (ai) responder.heard(t, who) else speaker.parrot(t) }
                 },

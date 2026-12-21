@@ -23,6 +23,7 @@ enum class GestureAction(val label: String) {
     BATTERY("唸出電量"),
     CALL_FAMILY("通知家人過來（推播只送文字）"),
     VOICE_TOGGLE("開／關語音播報"),
+    QUEUE_NEXT("叫下一號（商店排隊叫號）"),
 }
 
 /**

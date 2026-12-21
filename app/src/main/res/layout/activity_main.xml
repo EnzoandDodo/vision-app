@@ -65,6 +65,20 @@
 
     <!-- 遠端觀看中 -->
     <TextView
+        android:id="@+id/queueIndicator"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="84dp"
+        android:background="#E61A5276"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="6dp"
+        android:textColor="#FFFFFF"
+        android:textSize="22sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/remoteIndicator"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"

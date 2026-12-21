@@ -111,4 +111,36 @@ object ShopPhrases {
         "ko" -> "곧 영업을 마칠 예정입니다. 방문해 주셔서 감사합니다."
         else -> "各位貴賓您好，本店將在 $minutes 分鐘後打烊，謝謝您的光臨"
     }
+
+    /** 拿號碼：「好的，您是 15 號，前面還有 3 位，請稍候」 */
+    fun queueTake(lang: String, n: Int, ahead: Int) = when (lang) {
+        "en" -> "Your number is $n. " + (if (ahead == 0) "You're next!" else "There ${if (ahead == 1) "is 1 person" else "are $ahead people"} ahead of you. Please wait.")
+        "ja" -> "${n}番です。" + (if (ahead == 0) "次にお呼びします。" else "前に${ahead}名様お待ちです。少々お待ちください。")
+        "ko" -> "${n}번입니다. " + (if (ahead == 0) "다음 순서입니다." else "앞에 ${ahead}분이 기다리고 계십니다. 잠시만 기다려 주세요.")
+        else -> "好的，您是 $n 號，" + (if (ahead == 0) "下一位就是您" else "前面還有 $ahead 位，請稍候")
+    }
+
+    /** 叫號：「請 15 號客人到櫃台」 */
+    fun queueCall(lang: String, n: Int) = when (lang) {
+        "en" -> "Number $n, please come to the counter."
+        "ja" -> "${n}番のお客様、カウンターまでお越しください。"
+        "ko" -> "${n}번 손님, 카운터로 와 주세요."
+        else -> "請 $n 號客人到櫃台"
+    }
+
+    /** 問排到哪裡：「現在叫到 12 號，還有 3 位在等」 */
+    fun queueStatus(lang: String, called: Int, waiting: Int) = when (lang) {
+        "en" -> (if (called > 0) "We're now serving number $called. " else "") + "$waiting waiting."
+        "ja" -> (if (called > 0) "ただいま${called}番をお呼びしています。" else "") + "${waiting}名様お待ちです。"
+        "ko" -> (if (called > 0) "지금 ${called}번 손님 차례입니다. " else "") + "${waiting}분이 기다리고 계십니다."
+        else -> (if (called > 0) "現在叫到 $called 號，" else "") + if (waiting > 0) "還有 $waiting 位在等" else "目前沒有人在等"
+    }
+
+    /** 有人在門口待很久（營業中）：親切地招呼 */
+    fun loiter(lang: String) = when (lang) {
+        "en" -> "Hello! Feel free to come in and take a look."
+        "ja" -> "こんにちは。どうぞお気軽にお入りください。"
+        "ko" -> "안녕하세요. 편하게 들어와서 구경하세요."
+        else -> "您好，需要幫忙嗎？歡迎進來看看"
+    }
 }

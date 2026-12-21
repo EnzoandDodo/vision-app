@@ -28,6 +28,70 @@ export function isOpen(open, close, minute) {
 }
 
 /** 客人要找店員的說法（沒開 AI 回覆時用） */
+// 拿號碼、叫下一號、再叫一次、問排到哪裡（沒開 AI 回覆時用；和 Android 版相同）
+export const QUEUE_TAKE_WORDS = /候位|排隊|抽號|取號|拿號碼|號碼牌|要號碼|\b(take a number|waiting list|join the (queue|line)|get a number)\b|整理券|番号札|順番待ち|번호표|대기/i;
+export const QUEUE_NEXT_WORDS = /叫下一[號位個]|下一號|下一位|\bnext (number|customer|please)\b/i;
+export const QUEUE_AGAIN_WORDS = /再叫一次|重叫|再叫一遍/;
+export const QUEUE_STATUS_WORDS = /叫到幾號|現在幾號|排到幾號|還要等多久|前面還有幾|還有幾[個位]人?在等|\b(how long|what number)\b|何番|몇 번/i;
+
+/** 排隊叫號：每天從 1 號開始，存在瀏覽器（和 Android 版 ShopQueue.kt 相同） */
+export class ShopQueue {
+  constructor(store = globalThis.localStorage) {
+    this.store = store;
+    let o = {};
+    try { o = JSON.parse(store?.getItem("shop_queue") || "{}"); } catch { /* 壞掉就重來 */ }
+    this.day = o.day || ""; this.last = o.last || 0; this.called = o.called || 0; this.langs = o.langs || {};
+    this.rollover();
+  }
+  get waiting() { this.rollover(); return Math.max(0, this.last - this.called); }
+  /** 拿號碼：{ n, ahead } */
+  take(lang) {
+    this.rollover();
+    const ahead = Math.max(0, this.last - this.called);
+    this.last++;
+    if (lang !== "zh") this.langs[this.last] = lang;
+    this.save();
+    return { n: this.last, ahead };
+  }
+  /** 叫下一號（沒人在等回傳 null） */
+  next() {
+    this.rollover();
+    if (this.called >= this.last) return null;
+    this.called++;
+    for (const k of Object.keys(this.langs)) if (+k < this.called) delete this.langs[k];
+    this.save();
+    return this.called;
+  }
+  langOf(n) { return this.langs[n] || "zh"; }
+  reset() { this.last = 0; this.called = 0; this.langs = {}; this.save(); }
+  rollover() {
+    const today = new Date().toDateString();
+    if (this.day !== today) { this.day = today; this.last = 0; this.called = 0; this.langs = {}; this.save(); }
+  }
+  save() { try { this.store?.setItem("shop_queue", JSON.stringify({ day: this.day, last: this.last, called: this.called, langs: this.langs })); } catch { /* 存不了就算了 */ } }
+}
+
+/** 徘徊提醒：同一個位置（距離 < 0.12）一直有人超過設定的時間；中間沒看到 10 秒就重新算；人還在每 10 分鐘再提醒（和 Android 版 Loiter.kt 相同） */
+export class Loiter {
+  constructor() { this.spots = []; }
+  reset() { this.spots = []; }
+  /** points = [{x, y}]（不是店員的人，框中心）；回傳這一幀要提醒的「待了幾毫秒」或 null */
+  frame(now, points, limitMs) {
+    for (const { x, y } of points) {
+      let best = null, bd = 0.12;
+      for (const s of this.spots) { const d = Math.hypot(s.x - x, s.y - y); if (d < bd) { bd = d; best = s; } }
+      if (best) { best.x = best.x * 0.9 + x * 0.1; best.y = best.y * 0.9 + y * 0.1; best.last = now; }
+      else this.spots.push({ x, y, since: now, last: now, alertedAt: 0 });
+    }
+    this.spots = this.spots.filter((s) => now - s.last <= 10000).slice(-30);
+    for (const s of this.spots) {
+      if (now - s.last > 1000 || now - s.since < limitMs) continue;
+      if (!s.alertedAt || now - s.alertedAt >= 600000) { s.alertedAt = now; return now - s.since; }
+    }
+    return null;
+  }
+}
+
 export const STAFF_WORDS = /店員|服務生|服務人員|有人在嗎|結帳|買單|老闆在|\b(staff|excuse me|check,? please|the bill|anyone here)\b|すみません|店員さん|お会計|저기요|직원|계산/i;
 
 // ---- 接待用語：中文（台灣）、英語、日語、韓語（和 Android 版 ShopPhrases.kt 相同） ----
@@ -86,6 +150,18 @@ export const PHRASES = {
   },
   /** 客人等了一段時間、櫃台沒有店員 */
   staffComing: (lang) => ({ en: "Welcome! A staff member will be with you shortly.", ja: "ただいまスタッフが参りますので、少々お待ちください。", ko: "직원이 곧 올 거예요. 잠시만 기다려 주세요." })[lang] || "請稍等一下，店員馬上就來",
+  queueTake: (lang, n, a) => ({
+    en: `Your number is ${n}. ` + (a === 0 ? "You're next!" : `There ${a === 1 ? "is 1 person" : `are ${a} people`} ahead of you. Please wait.`),
+    ja: `${n}番です。` + (a === 0 ? "次にお呼びします。" : `前に${a}名様お待ちです。少々お待ちください。`),
+    ko: `${n}번입니다. ` + (a === 0 ? "다음 순서입니다." : `앞에 ${a}분이 기다리고 계십니다. 잠시만 기다려 주세요.`),
+  })[lang] || `好的，您是 ${n} 號，` + (a === 0 ? "下一位就是您" : `前面還有 ${a} 位，請稍候`),
+  queueCall: (lang, n) => ({ en: `Number ${n}, please come to the counter.`, ja: `${n}番のお客様、カウンターまでお越しください。`, ko: `${n}번 손님, 카운터로 와 주세요.` })[lang] || `請 ${n} 號客人到櫃台`,
+  queueStatus: (lang, c, w) => ({
+    en: (c ? `We're now serving number ${c}. ` : "") + `${w} waiting.`,
+    ja: (c ? `ただいま${c}番をお呼びしています。` : "") + `${w}名様お待ちです。`,
+    ko: (c ? `지금 ${c}번 손님 차례입니다. ` : "") + `${w}분이 기다리고 계십니다.`,
+  })[lang] || (c ? `現在叫到 ${c} 號，` : "") + (w ? `還有 ${w} 位在等` : "目前沒有人在等"),
+  loiter: (lang) => ({ en: "Hello! Feel free to come in and take a look.", ja: "こんにちは。どうぞお気軽にお入りください。", ko: "안녕하세요. 편하게 들어와서 구경하세요." })[lang] || "您好，需要幫忙嗎？歡迎進來看看",
   /** 打烊前提醒 */
   lastCall: (lang, m) => ({ en: `We will be closing in ${m} minutes. Thank you for visiting!`, ja: "まもなく閉店のお時間です。本日はご来店ありがとうございました。", ko: "곧 영업을 마칠 예정입니다. 방문해 주셔서 감사합니다." })[lang] || `各位貴賓您好，本店將在 ${m} 分鐘後打烊，謝謝您的光臨`,
   /** back：來過（熟客），long：很久沒來，name：取的名字 */
@@ -108,7 +184,7 @@ export const PHRASES = {
 };
 
 export class ShopGreeter {
-  constructor() { this.lastWelcome = -REPEAT_MS; this.lastThanks = -REPEAT_MS; this.onArrive = null; this.left = new LeftBehind(); this.reset(); }
+  constructor() { this.lastWelcome = -REPEAT_MS; this.lastThanks = -REPEAT_MS; this.onArrive = null; this.left = new LeftBehind(); this.loiter = new Loiter(); this.reset(); }
   get count() { return this.stable; }
   // pending：要歡迎、但先等一下看清楚臉（認熟客）{ at, targetId }
   reset() { this.stable = 0; this.changeSince = 0; this.visitStart = 0; this.cared = false; this.pending = null; }

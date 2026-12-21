@@ -50,7 +50,7 @@ import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
-import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS, BELONGINGS } from "./shop.js";
+import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS, BELONGINGS, ShopQueue, QUEUE_TAKE_WORDS, QUEUE_NEXT_WORDS, QUEUE_AGAIN_WORDS, QUEUE_STATUS_WORDS } from "./shop.js";
 import { Customers, browserStore, labelOf, REGULAR_VISITS } from "./customers.js";
 import { playChime } from "./chime.js";
 import { voicePrints } from "./voiceprint.js";
@@ -130,7 +130,13 @@ export class Engine {
       const who = this.voiceOf(voice, emb);
       const ai = settings.parrot && settings.parrotAi;
       const lang = this.heardLang(t, who);
-      // 沒開 AI 回覆時，商店模式自己聽「店員」「結帳」這些詞（開了交給 AI 判斷）
+      // 沒開 AI 回覆時，商店模式自己聽排隊叫號、「店員」「結帳」這些詞（開了交給 AI 判斷）
+      const q = !ai && settings.voiceShop && settings.voiceShopQueue;
+      const sayQ = (r) => { speaker.say(r, false, true, lang); this.ui.onGesture?.("🎫 " + r); };
+      if (q && QUEUE_NEXT_WORDS.test(t) && this.staffHere(who)) { this.ui.onGesture?.("🎫 " + this.queueNext()); return; }
+      if (q && QUEUE_AGAIN_WORDS.test(t) && this.staffHere(who)) { this.ui.onGesture?.("🎫 " + this.queueAgain()); return; }
+      if (q && !who && QUEUE_STATUS_WORDS.test(t)) { sayQ(this.queueStatus(lang)); return; }
+      if (q && !who && QUEUE_TAKE_WORDS.test(t)) { sayQ(this.queueTake(lang)); return; }
       if (!ai && settings.voiceShop && settings.voiceShopCallStaff !== false && !who && STAFF_WORDS.test(t)) {
         const r = this.callStaff(lang); speaker.say(r, false, true, lang); this.ui.onGesture?.("🗣️ " + r); return;
       }
@@ -651,6 +657,14 @@ export class Engine {
     }
     // 暫停警報很重要：和手勢一樣，設定「只接受家人」時要看得到家人才行（聲音分不出是誰）
     if (cmd === "PAUSE_ALERTS" && settings.gestureFamilyOnly && !family.length) return tell("暫停警報要家人在鏡頭前說");
+    if (cmd.startsWith("QUEUE_")) {
+      if (!settings.voiceShopQueue) return tell("排隊叫號沒有打開（設定 → 語音播報 → 排隊叫號）");
+      const lang = this.guestLang();
+      if (cmd === "QUEUE_TAKE") { const r = this.queueTake(lang); speaker.say(r, false, true, lang); return r; }
+      if (cmd === "QUEUE_STATUS") { const r = this.queueStatus(lang); speaker.say(r, false, true, lang); return r; }
+      if (!this.staffHere()) return tell("叫號要店員在鏡頭前說");
+      return cmd === "QUEUE_AGAIN" ? this.queueAgain() : this.queueNext();
+    }
     if (cmd === "RECORD_START" && recording) return tell("已經在錄影了");
     if (cmd === "RECORD_STOP" && !recording) return tell("現在沒有在錄影");
     const action = cmd === "RECORD_START" || cmd === "RECORD_STOP" ? "RECORD" : cmd;
@@ -677,6 +691,7 @@ export class Engine {
   shopFrame(objects, faces, frame) {
     const now = performance.now(), sh = this.shop;
     this.shopHoursTick();
+    if (settings.voiceShopLoiter) this.loiterCheck(now, objects, faces); else sh.loiter.reset();
     if (this.shopClosed()) { sh.reset(); return; }     // 打烊了：不歡迎、不算來客
     const regulars = settings.voiceShopRegulars !== false;
     const faceIn = (o) => faces.find((f) => { const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2; return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom; });
@@ -738,6 +753,56 @@ export class Engine {
     this.noStaffTick(now, sh.stable);
     this.announceTick(now, sh.stable);
   }
+
+  // ---- 徘徊提醒 ----
+  loiterCheck(now, objects, faces) {
+    const family = faces.filter((f) => f.state === "KNOWN");
+    const points = objects.filter((o) => o.cls === PERSON && !family.some((f) => {
+      const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2;
+      return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom;
+    })).map((o) => ({ x: (o.left + o.right) / 2, y: (o.top + o.bottom) / 2 }));
+    const stayed = this.shop.loiter.frame(now, points, (settings.voiceShopLoiterMin || 5) * 60000);
+    if (stayed === null) return;
+    const min = Math.max(1, Math.floor(stayed / 60000)), closed = this.shopClosed();
+    const t = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
+    this.ui.onGesture?.(`👀 有人在同一個地方待了 ${min} 分鐘`);
+    if (!closed && settings.voiceShopLoiterSay !== false) { const lang = this.guestLang(); speaker.say(PHRASES.loiter(lang), false, true, lang); }
+    if (settings.pushEnabled && settings.pushTopic) push("👀 有人徘徊", `有人在同一個地方待了 ${min} 分鐘（${t}${closed ? "，已打烊" : ""}）`, "eyes").catch(() => {});
+  }
+
+  // ---- 排隊叫號 ----
+  get queue() { return (this._queue ??= new ShopQueue()); }
+  queueChanged() { this.ui.onQueue?.(this.queue.called, this.queue.waiting); }
+  /** 客人拿號碼；回傳要對客人說的話 */
+  queueTake(lang = this.guestLang()) {
+    const { n, ahead } = this.queue.take(lang);
+    this.queueChanged();
+    return PHRASES.queueTake(lang, n, ahead);
+  }
+  /** 叫下一號（店員）：叮咚＋念號碼兩次（外國客人加念他的語言）；回傳給店員看的結果 */
+  queueNext() {
+    const n = this.queue.next();
+    if (n === null) { speaker.say("目前沒有人在等", false, true); return "目前沒有人在等"; }
+    this.queueCalled(n);
+    return `叫 ${n} 號（還有 ${this.queue.waiting} 位在等）`;
+  }
+  queueAgain() {
+    const n = this.queue.called;
+    if (!n) { speaker.say("還沒有叫號", false, true); return "還沒有叫號"; }
+    this.queueCalled(n);
+    return `再叫一次 ${n} 號`;
+  }
+  queueCalled(n) {
+    playChime();
+    speaker.say(PHRASES.queueCall("zh", n), false, true, "zh");
+    const l = this.queue.langOf(n);
+    if (l !== "zh") speaker.say(PHRASES.queueCall(l, n), false, true, l);
+    speaker.say(PHRASES.queueCall("zh", n), false, true, "zh");
+    this.queueChanged();
+  }
+  queueStatus(lang = this.guestLang()) { return PHRASES.queueStatus(lang, this.queue.called, this.queue.waiting); }
+  /** 叫號要店員：聲紋認得出、鏡頭前（15 秒內）有登記的家人，或沒登記任何家人 */
+  staffHere(who = null) { return !!who || !this.faceDb.count() || this.familyOnCamera(15000).length > 0; }
 
   /** 客人忘了東西：跟客人說、門口叮咚、推播給店員 */
   leftBehindAlert(items) {
@@ -876,6 +941,8 @@ export class Engine {
     const here = settings.voiceShopRegulars !== false ? (this.regularsHere || []).slice(0, 5) : [];
     if (here.length) s += "鏡頭前的熟客（可以親切地稱呼、參考備註，但不要把備註直接念出來）：" +
       here.map((c) => `${labelOf(c)}（第 ${c.visits} 次來${c.note ? "，備註：" + c.note : ""}）`).join("；") + "\n";
+    if (settings.voiceShopQueue) s += "排隊叫號：客人要排隊、候位、取號 → action 給 QUEUE_TAKE；店員說叫下一號 → QUEUE_NEXT；再叫一次 → QUEUE_AGAIN；問排到哪裡 → QUEUE_STATUS。" +
+      `現在叫到 ${this.queue.called} 號，還有 ${this.queue.waiting} 位在等。\n`;
     const info = (settings.voiceShopInfo || "").trim();
     if (info) s += "店家資料：\n" + info;
     return s.trim();
@@ -1019,6 +1086,7 @@ export class Engine {
         return say(`電量百分之 ${Math.round(b.level * 100)}${b.charging ? "，充電中" : ""}`);
       }
       case "CALL_STAFF": return say(this.callStaff());
+      case "QUEUE_NEXT": return this.queueNext();
       case "CALL_FAMILY": {
         const msg = `🤙 ${person || "有人"}比了打電話的手勢，可能需要幫忙`;
         this.ui.onAlert?.(msg);
