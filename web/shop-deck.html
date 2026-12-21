@@ -4,12 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14213D">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="接待機器人簡報">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
 <title>商店門口接待機器人功能總覽</title>
 <link rel="icon" href="icons/icon-192.png">
 <style>
-  /* 簡報：每張 1920×1080，縮放到視窗大小。← → 或點左右半邊換頁，F 全螢幕，列印＝每張一頁 */
+  /* 簡報：每張 1920×1080，縮放到視窗大小。← → 或點左右半邊換頁，F 全螢幕，＋／－／0 或 Ctrl＋滾輪、兩指縮放（放大後拖曳移動），列印＝每張一頁 */
   :root { --ink:#14213D; --paper:#F7F4EE; --card:#FFFDF9; --line:#E3DBCE; --soft:#4A5568; --accent:#E8833A; --accent-ink:#A8501A; --navy-soft:#C9D3E3; }
-  html, body { margin:0; height:100%; background:#0b0f1a; overflow:hidden; }
+  html, body { margin:0; height:100%; background:#0b0f1a; overflow:hidden; touch-action:none; overscroll-behavior:none; }
+  body.zoomed { cursor:grab; } body.zoomed.dragging { cursor:grabbing; }
   body { font-family:"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Heiti TC", system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
   #stage { position:absolute; left:50%; top:50%; width:1920px; height:1080px; transform-origin:0 0; }
   section { position:absolute; inset:0; padding:128px; box-sizing:border-box; display:none; flex-direction:column; color:var(--ink); background:var(--paper); overflow:hidden; }
@@ -88,7 +94,9 @@
   #bar { position:fixed; right:12px; bottom:12px; display:flex; gap:8px; align-items:center; z-index:5; font:14px system-ui, sans-serif; color:#cfd6e4; }
   #bar button { background:#22325Acc; color:#fff; border:0; border-radius:8px; padding:8px 12px; font-size:15px; cursor:pointer; }
   #pageNo { background:#22325Acc; border-radius:8px; padding:8px 10px; min-width:52px; text-align:center; }
-  body.fs #bar { opacity:0; transition:opacity .3s; } body.fs #bar:hover { opacity:1; }
+  body.fs #bar { opacity:0; transition:opacity .3s; } body.fs #bar:hover, body.fs.zoomed #bar { opacity:1; }
+  #hint { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); background:#22325Ae6; color:#fff; font:15px system-ui, sans-serif; padding:8px 16px; border-radius:20px; z-index:5; pointer-events:none; transition:opacity .4s; }
+  #hint.off { opacity:0; }
 
   @media print {
     @page { size:1920px 1080px; margin:0; }
@@ -96,7 +104,7 @@
     #stage { position:static; transform:none !important; width:auto; height:auto; }
     section { display:flex !important; position:relative; width:1920px; height:1080px; break-after:page; }
     section .grid > * { animation:none !important; }
-    #bar { display:none; }
+    #bar, #hint { display:none; }
   }
 </style>
 </head>
@@ -112,7 +120,7 @@
 
 <section class="hot" aria-label="功能總覽">
   <p class="eyebrow">功能總覽</p>
-  <h2>七大類功能</h2>
+  <h2>八大類功能</h2>
   <div class="cats">
     <div class="cat"><span class="n">01</span><div><h3>迎賓與送客</h3><p class="d">招呼、外語、自然的聲音、客滿、寵物</p></div></div>
     <div class="cat"><span class="n">02</span><div><h3>熟客經營</h3><p class="d">認得回頭客、叫名字、備註、生日、集點</p></div></div>
@@ -121,6 +129,7 @@
     <div class="cat"><span class="n">05</span><div><h3>遠端觀看與對講</h3><p class="d">另一支手機看畫面、按住說話</p></div></div>
     <div class="cat"><span class="n">06</span><div><h3>數據報表</h3><p class="d">來客統計、打烊報告、週報、熱區圖</p></div></div>
     <div class="cat"><span class="n">07</span><div><h3>迎賓看板</h3><p class="d">平板變成門口的看板，有 QR Code 和叫號</p></div></div>
+    <div class="cat"><span class="n">08</span><div><h3>更多接待功能</h3><p class="d">訂位接待、節日問候、員工區提醒、邀請評論</p></div></div>
   </div>
 </section>
 
@@ -213,8 +222,8 @@
   <div class="sign-row">
     <ul class="sign-list">
       <li>大字「歡迎光臨」，中英日韓輪流；聽到客人說外語就換成他的語言</li>
-      <li>店名、今日特價輪流顯示</li>
-      <li>Wi-Fi 和菜單的 QR Code，客人掃了直接連線、看菜單</li>
+      <li>店名、今日特價、節日祝福輪流顯示</li>
+      <li>Wi-Fi、菜單、留評論的 QR Code，客人一掃就好</li>
       <li>現在時間、排隊叫號</li>
       <li>沒人時變暗，有人靠近馬上亮</li>
       <li>辨識在後面照常跑：歡迎、熟客、警報都不受影響</li>
@@ -233,15 +242,27 @@
   </div>
 </section>
 
+<section aria-label="更多接待功能">
+  <p class="eyebrow">08 更多接待功能</p>
+  <h2>訂位、節日、員工區、好評，一起照顧</h2>
+  <div class="grid g2">
+    <div class="card"><p class="ic">📅</p><h3>訂位接待<span class="tag">新</span></h3><p class="d">輸入「王先生 19:00 4 位」。熟客進門或客人說「我有訂位，姓王」，就說「您的訂位已經準備好了，馬上幫您帶位」，推播店員；過 15 分鐘沒到也會提醒</p></div>
+    <div class="card"><p class="ic">🎊</p><h3>節日問候<span class="tag">新</span></h3><p class="d">春節、元宵、端午、中秋、聖誕等節日，歡迎時說「新年快樂，恭喜發財」，送客時祝福；外國客人說 Happy New Year；也能自訂週年慶</p></div>
+    <div class="card"><p class="ic">🚫</p><h3>櫃台禁區提醒<span class="tag">新</span></h3><p class="d">在畫面上塗出員工區。客人走進去，有禮貌地提醒並通知店員；打烊後有人進去，推播「🚨 打烊後有人進入員工區」</p></div>
+    <div class="card"><p class="ic">⭐</p><h3>邀請留評論<span class="tag">新</span></h3><p class="d">客人說滿意後，請他掃畫面上的 QR Code 留 Google 評論；迎賓看板也會顯示，30 分鐘最多邀請一次，不打擾</p></div>
+  </div>
+  <p class="note">櫃台禁區要先在人臉名單登記店員，店員進出不會提醒。農曆節日已排到 2030 年。</p>
+</section>
+
 <section aria-label="一天的流程">
   <p class="eyebrow">一天的流程</p>
   <h2>從開店到打烊，它都在</h2>
   <div class="flow grid" style="display:grid">
     <div class="step"><div class="dot">1</div><h3>開店</h3><p class="d">自動切換成接待模式</p></div>
     <div class="step"><div class="dot">2</div><h3>店員到店</h3><p class="d">認出店員，記下上班時間</p></div>
-    <div class="step"><div class="dot">3</div><h3>客人進門</h3><p class="d">歡迎光臨、認出熟客、集點、生日祝福</p></div>
+    <div class="step"><div class="dot">3</div><h3>客人進門</h3><p class="d">歡迎光臨、訂位帶位、認出熟客、集點</p></div>
     <div class="step"><div class="dot">4</div><h3>店裡服務</h3><p class="d">回答問題、排隊叫號、叫店員</p></div>
-    <div class="step"><div class="dot">5</div><h3>客人離開</h3><p class="d">謝謝光臨、問滿意度、提醒忘了東西</p></div>
+    <div class="step"><div class="dot">5</div><h3>客人離開</h3><p class="d">謝謝光臨、問滿意度、邀請評論</p></div>
     <div class="step"><div class="dot">6</div><h3>打烊</h3><p class="d">推播今日報告，切換成保全</p></div>
     <div class="step"><div class="dot">7</div><h3>每週一</h3><p class="d">推播上週營業報告</p></div>
   </div>
@@ -296,15 +317,39 @@
   <button id="prev" aria-label="上一張">◀</button>
   <span id="pageNo"></span>
   <button id="next" aria-label="下一張">▶</button>
+  <button id="zout" aria-label="縮小">－</button>
+  <button id="zlabel" aria-label="恢復原來大小">100%</button>
+  <button id="zin" aria-label="放大">＋</button>
   <button id="fs" aria-label="全螢幕">全螢幕</button>
 </div>
+<div id="hint">點畫面或按任一鍵開始・會自動全螢幕</div>
 <script>
   const slides = [...document.querySelectorAll("#stage > section")];
   const stage = document.getElementById("stage");
+  const hint = document.getElementById("hint");
   let cur = 0;
+  // 縮放：zoom 1～4 倍（1 = 剛好塞滿視窗），放大後 px／py 是拖曳移動的距離
+  let zoom = 1, px = 0, py = 0;
+  const base = () => Math.min(innerWidth / 1920, innerHeight / 1080);
+  function clampPan() {
+    const s = base() * zoom;
+    const mx = Math.max(0, (1920 * s - innerWidth) / 2), my = Math.max(0, (1080 * s - innerHeight) / 2);
+    px = Math.max(-mx, Math.min(mx, px)); py = Math.max(-my, Math.min(my, py));
+  }
   function fit() {
-    const s = Math.min(innerWidth / 1920, innerHeight / 1080);
-    stage.style.transform = `scale(${s}) translate(-50%, -50%)`;
+    clampPan();
+    stage.style.transform = `translate(${px}px, ${py}px) scale(${base() * zoom}) translate(-50%, -50%)`;
+    document.getElementById("zlabel").textContent = Math.round(zoom * 100) + "%";
+    document.body.classList.toggle("zoomed", zoom > 1.001);
+  }
+  /** 縮放到 z，(cx, cy) 這一點（螢幕座標）不動 */
+  function setZoom(z, cx = innerWidth / 2, cy = innerHeight / 2) {
+    z = Math.max(1, Math.min(4, z));
+    const ox = cx - innerWidth / 2, oy = cy - innerHeight / 2, k = z / zoom;
+    px = ox - (ox - px) * k; py = oy - (oy - py) * k;
+    zoom = z;
+    if (zoom === 1) { px = 0; py = 0; }
+    fit();
   }
   function go(i) {
     cur = Math.max(0, Math.min(slides.length - 1, i));
@@ -312,34 +357,103 @@
     document.getElementById("pageNo").textContent = `${cur + 1} / ${slides.length}`;
     history.replaceState(null, "", "#" + (cur + 1));
   }
+
+  // 全螢幕：瀏覽器規定要使用者先點一下或按一下鍵，所以第一次操作時自動打開（iPhone 不支援，加到主畫面打開就是全螢幕）
+  const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  function enterFs() {
+    const d = document.documentElement;
+    try { (d.requestFullscreen?.() || d.webkitRequestFullscreen?.())?.catch?.(() => {}); } catch { /* 不支援 */ }
+  }
+  function toggleFs() {
+    if (fsEl()) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+    else enterFs();
+  }
+  let started = false;
+  function firstTouch() {
+    if (started) return;
+    started = true;
+    hint.classList.add("off");
+    if (!fsEl()) enterFs();
+  }
+  const onFs = () => document.body.classList.toggle("fs", !!fsEl());
+  document.addEventListener("fullscreenchange", onFs);
+  document.addEventListener("webkitfullscreenchange", onFs);
+  // 已經是全螢幕（加到主畫面打開）就不用提示
+  if (matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches || navigator.standalone) { started = true; hint.classList.add("off"); }
+  setTimeout(() => hint.classList.add("off"), 6000);
+
   addEventListener("resize", fit);
   addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey) {
+      if (["+", "=", "-", "0"].includes(e.key)) { e.preventDefault(); setZoom(e.key === "0" ? 1 : zoom * (e.key === "-" ? 1 / 1.25 : 1.25)); }
+      return;
+    }
+    if (e.key !== "f" && e.key !== "F" && e.key !== "Escape") firstTouch();
     if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) { e.preventDefault(); go(cur + 1); }
     else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); go(cur - 1); }
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(slides.length - 1);
-    else if (e.key === "f" || e.key === "F") toggleFs();
+    else if (e.key === "f" || e.key === "F") { started = true; hint.classList.add("off"); toggleFs(); }
+    else if (e.key === "+" || e.key === "=") setZoom(zoom * 1.25);
+    else if (e.key === "-" || e.key === "_") setZoom(zoom / 1.25);
+    else if (e.key === "0") setZoom(1);
   });
-  // 點畫面右邊下一張、左邊上一張（點連結不算）
-  document.addEventListener("click", (e) => {
+  // Ctrl＋滾輪（觸控板兩指捏合也是）縮放；放大時一般滾輪移動畫面
+  addEventListener("wheel", (e) => {
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); setZoom(zoom * Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY); }
+    else if (zoom > 1) { e.preventDefault(); px -= e.deltaX; py -= e.deltaY; fit(); }
+  }, { passive: false });
+
+  // 滑鼠／手指：點一下換頁（右邊下一張、左邊上一張）；放大時拖曳移動；兩指縮放；沒放大時左右滑換頁
+  const pts = new Map();
+  let downX = 0, downY = 0, moved = false, pinch = null;
+  addEventListener("pointerdown", (e) => {
     if (e.target.closest("a, #bar")) return;
-    go(e.clientX > innerWidth / 2 ? cur + 1 : cur - 1);
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) { downX = e.clientX; downY = e.clientY; moved = false; }
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: zoom };
+      moved = true;
+    }
+    if (zoom > 1) document.body.classList.add("dragging");
   });
-  let tx = null;
-  addEventListener("touchstart", (e) => { tx = e.touches[0].clientX; }, { passive: true });
-  addEventListener("touchend", (e) => {
-    if (tx === null) return;
-    const dx = e.changedTouches[0].clientX - tx; tx = null;
-    if (Math.abs(dx) > 50) { go(dx < 0 ? cur + 1 : cur - 1); }
+  addEventListener("pointermove", (e) => {
+    const p = pts.get(e.pointerId);
+    if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 8) moved = true;
+    if (pts.size === 2 && pinch) {
+      const [a, b] = [...pts.values()];
+      setZoom(pinch.z * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2);
+    } else if (pts.size === 1 && zoom > 1) { px += dx; py += dy; fit(); }
   });
-  function toggleFs() {
-    if (document.fullscreenElement) document.exitFullscreen?.();
-    else document.documentElement.requestFullscreen?.().catch(() => {});
+  function up(e) {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (pts.size) return;
+    document.body.classList.remove("dragging");
+    const wasPinch = !!pinch; pinch = null;
+    if (e.type === "pointercancel" || wasPinch) return;
+    firstTouch();
+    if (zoom > 1) return;                       // 放大時只拖曳，不換頁
+    const dx = e.clientX - downX;
+    if (!moved) go(e.clientX > innerWidth / 2 ? cur + 1 : cur - 1);
+    else if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(e.clientY - downY)) go(dx < 0 ? cur + 1 : cur - 1);
   }
-  document.addEventListener("fullscreenchange", () => document.body.classList.toggle("fs", !!document.fullscreenElement));
-  document.getElementById("prev").onclick = () => go(cur - 1);
-  document.getElementById("next").onclick = () => go(cur + 1);
-  document.getElementById("fs").onclick = toggleFs;
+  addEventListener("pointerup", up);
+  addEventListener("pointercancel", up);
+  // iPhone Safari 的兩指縮放會縮整個網頁：擋掉，改用上面自己的縮放
+  for (const t of ["gesturestart", "gesturechange"]) document.addEventListener(t, (e) => e.preventDefault());
+  addEventListener("dblclick", (e) => { if (!e.target.closest("a, #bar")) { e.preventDefault(); } });
+
+  document.getElementById("prev").onclick = () => { firstTouch(); go(cur - 1); };
+  document.getElementById("next").onclick = () => { firstTouch(); go(cur + 1); };
+  document.getElementById("zin").onclick = () => setZoom(zoom * 1.25);
+  document.getElementById("zout").onclick = () => setZoom(zoom / 1.25);
+  document.getElementById("zlabel").onclick = () => setZoom(1);
+  document.getElementById("fs").onclick = () => { started = true; hint.classList.add("off"); toggleFs(); };
   const fromHash = () => (parseInt(location.hash.slice(1), 10) || 1) - 1;
   addEventListener("hashchange", () => { if (fromHash() !== cur) go(fromHash()); });
   fit();

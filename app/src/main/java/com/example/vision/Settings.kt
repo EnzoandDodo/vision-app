@@ -294,6 +294,42 @@ class VoiceSettings(context: Context) {
         get() = prefs.getString("voice_shop_weekly_last", "") ?: ""
         set(v) = prefs.edit().putString("voice_shop_weekly_last", v).apply()
 
+    /** 訂位接待 */
+    var shopReserve: Boolean
+        get() = prefs.getBoolean("voice_shop_reserve", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_reserve", v).apply()
+    /** 節日問候 */
+    var shopHoliday: Boolean
+        get() = prefs.getBoolean("voice_shop_holiday", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_holiday", v).apply()
+    /** 店家自己的節日（「MM-dd」）和要說的話 */
+    var shopHolidayDate: String
+        get() = prefs.getString("voice_shop_holiday_date", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_holiday_date", v).apply()
+    var shopHolidayText: String
+        get() = prefs.getString("voice_shop_holiday_text", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_holiday_text", v.take(30)).apply()
+    /** 櫃台禁區提醒 */
+    var shopZone: Boolean
+        get() = prefs.getBoolean("voice_shop_zone", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_zone", v).apply()
+    /** 禁區格子：48 個字元（8×6），1＝禁區 */
+    var shopZoneCells: String
+        get() = prefs.getString("voice_shop_zone_cells", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_zone_cells", v).apply()
+    /** 營業中有人進禁區時開口提醒 */
+    var shopZoneSay: Boolean
+        get() = prefs.getBoolean("voice_shop_zone_say", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_zone_say", v).apply()
+    /** 邀請留評論 */
+    var shopReview: Boolean
+        get() = prefs.getBoolean("voice_shop_review", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_review", v).apply()
+    /** 評論網址（Google 評論連結） */
+    var shopReviewUrl: String
+        get() = prefs.getString("voice_shop_review_url", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_review_url", v.trim().take(500)).apply()
+
     /** 人潮熱區圖：記錄客人在畫面哪裡停留 */
     var shopHeat: Boolean
         get() = prefs.getBoolean("voice_shop_heat", true)

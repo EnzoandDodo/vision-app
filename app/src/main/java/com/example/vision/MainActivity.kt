@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
@@ -108,6 +109,8 @@ class MainActivity : AppCompatActivity() {
         override fun onRemoteViewers(count: Int) = runOnUiThread { remoteViewers = count; updateRemoteIndicator() }
         override fun onRemoteTalk(talking: Boolean) = runOnUiThread { remoteTalking = talking; updateRemoteIndicator() }
         override fun onSurvey(open: Boolean) = runOnUiThread { showSurveyBar(open) }
+        override fun onReview(show: Boolean) = runOnUiThread { showReviewQr(show) }
+        override fun onZoneShot(bitmap: Bitmap) = runOnUiThread { zoneShotCb?.let { zoneShotCb = null; it(bitmap) } ?: Unit }
         override fun onQueue(called: Int, waiting: Int) = runOnUiThread { showQueue(called, waiting) }
         override fun onSecondFrame(frame: VisionEngine.Frame?) = runOnUiThread {
             if (frame == null) secondOverlay.setResults(emptyList(), emptyList(), emptyMap(), 1, 1, emptyMap())
@@ -576,6 +579,192 @@ class MainActivity : AppCompatActivity() {
         ui.field("集滿送什麼（中文，例如：一杯美式咖啡）", voice.shopStampReward, "一杯美式咖啡", afterChangeText { reward = it })
         ui.note("點數跟著臉走：看錯（長得像、戴口罩）可能集到別人身上，可以在熟客名單手動改點數。只存在這支手機；90 天沒來的客人連點數一起刪掉（有名字、備註、生日的會留著）。")
         ui.show(SheetUi.Btn("取消"), SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { voice.shopStampReward = reward.trim(); toast("已儲存") })
+    }
+
+    // ---- 邀請留評論：畫面中間出現評論 QR Code（20 秒，點一下關掉） ----
+    private var reviewBox: android.widget.LinearLayout? = null
+    private val hideReview = Runnable { reviewBox?.visibility = View.GONE }
+
+    private fun showReviewQr(show: Boolean) {
+        val root = window.decorView as android.view.ViewGroup
+        root.removeCallbacks(hideReview)
+        if (!show) { reviewBox?.visibility = View.GONE; return }
+        val url = voice.shopReviewUrl.trim()
+        if (url.isEmpty()) return
+        val bmp = SignBoard.qr(url, 480) ?: return
+        reviewBox?.let { root.removeView(it) }
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(0xF2101420.toInt())
+            setPadding(dp(24), dp(20), dp(24), dp(20))
+            addView(TextView(this@MainActivity).apply {
+                text = "⭐ 掃描幫我們留評論"; setTextColor(0xFFFFD60A.toInt()); textSize = 24f; gravity = android.view.Gravity.CENTER
+                setPadding(0, 0, 0, dp(12))
+            })
+            addView(android.widget.ImageView(this@MainActivity).apply { setImageBitmap(bmp) }, android.widget.LinearLayout.LayoutParams(dp(240), dp(240)))
+            addView(TextView(this@MainActivity).apply {
+                text = "謝謝您！ Thank you!"; setTextColor(0xFFFFFFFF.toInt()); textSize = 18f; gravity = android.view.Gravity.CENTER
+                setPadding(0, dp(12), 0, 0)
+            })
+            setOnClickListener { visibility = View.GONE }
+        }
+        root.addView(box, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER))
+        reviewBox = box
+        box.bringToFront()
+        root.postDelayed(hideReview, 20_000L)
+    }
+
+    /** 邀請留評論設定 */
+    private fun showShopReview() {
+        var url = voice.shopReviewUrl
+        val ui = SheetUi(this)
+        ui.title("⭐ 邀請留評論")
+        ui.note("客人說滿意（😊）之後，或沒開滿意度調查時送客的時候（30 分鐘最多一次），說「如果喜歡我們，歡迎掃描畫面上的 QR Code 幫我們留個評論」，畫面中間出現評論 QR Code 20 秒（迎賓看板也會一直顯示）。英日韓客人用他的語言說。")
+        ui.toggle("邀請留評論", null, { voice.shopReview }) { voice.shopReview = it }
+        ui.field("評論網址（Google 地圖「索取更多評論」的連結）", voice.shopReviewUrl, "https://g.page/r/…/review", afterChangeText { url = it })
+        ui.note("Google 商家：在 Google 地圖找到自己的店 →「索取評論」或「分享評論表單」→ 複製連結貼在這裡。沒填網址只會用說的邀請。")
+        ui.show(SheetUi.Btn("取消"), SheetUi.Btn("試試看") { voice.shopReviewUrl = url.trim(); showReviewQr(true) },
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { voice.shopReviewUrl = url.trim(); toast("已儲存") })
+    }
+
+    /** 節日問候設定 */
+    private fun showShopHoliday() {
+        var date = voice.shopHolidayDate
+        var text = voice.shopHolidayText
+        val ui = SheetUi(this)
+        ui.title("🎊 節日問候")
+        ui.note("節日當天歡迎光臨前面加祝福（「新年快樂，恭喜發財，歡迎光臨」），送客時加一句（「祝您中秋節快樂」），迎賓看板也會顯示。英日韓客人用他的語言（Happy New Year!）。\n" +
+            "內建：元旦、春節（除夕到初五）、元宵、情人節、兒童節、母親節、端午、父親節、中秋、聖誕節、跨年。農曆節日算到 2030 年。")
+        ui.toggle("節日問候", null, { voice.shopHoliday }) { voice.shopHoliday = it }
+        val h = Holidays.today(customDate = voice.shopHolidayDate, customText = voice.shopHolidayText)
+        ui.info(if (h != null) "今天：${h.emoji} ${h.zh}" else "今天不是節日")
+        ui.section("自訂節日（週年慶、開幕紀念日…）")
+        ui.field("日期（例如 5/20）", voice.shopHolidayDate, "5/20", afterChangeText { date = it })
+        ui.field("祝福（例如：週年慶快樂）", voice.shopHolidayText, "週年慶快樂", afterChangeText { text = it })
+        ui.show(SheetUi.Btn("取消"), SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY, keepOpen = true) {
+            val d = Holidays.parseDate(date)
+            if (d == null) { toast("看不懂日期，請寫成 5/20") }
+            else { voice.shopHolidayDate = d; voice.shopHolidayText = text.trim().take(30); toast("已儲存"); ui.dismiss() }
+        })
+    }
+
+    /** 訂位接待：今天、明天的訂位；新增、到了、刪除 */
+    private fun showShopReserve() {
+        val e = requireEngine() ?: return
+        val res = e.reservations
+        val ui = SheetUi(this)
+        ui.title("📅 訂位接待")
+        ui.note("輸入訂位（姓名、時間、人數）。客人到了：\n" +
+            "• 認得臉的熟客（熟客名單有名字）在訂位前後 1 小時內來 → 自動說「王先生您好，您訂了 7 點 4 位，店員馬上帶您入座」\n" +
+            "• 客人說「我有訂位，姓王」（要打開字幕）→ 對得上就帶位，對不上請店員確認\n" +
+            "都會叮咚、推播給店員。過了 15 分鐘還沒到會推播提醒。")
+        ui.toggle("訂位接待", null, { voice.shopReserve }) { voice.shopReserve = it }
+        val today = Customers.day(System.currentTimeMillis())
+        val list = res.all()
+        ui.section("訂位（${list.size}）")
+        if (list.isEmpty()) ui.note("還沒有訂位")
+        for (r in list) {
+            val dayLabel = if (r.day == today) "今天" else r.day.substring(5).replace('-', '/')
+            ui.item((if (r.arrived) "✅ " else "📅 ") + "$dayLabel ${r.label}", if (r.arrived) "已到，點一下改回未到或刪除" else "點一下：到了／刪除") {
+                ui.dismiss()
+                val u = SheetUi(this)
+                u.title(r.label)
+                u.show(SheetUi.Btn("刪除", SheetUi.Kind.DANGER) { res.remove(r.id); showShopReserve() },
+                    SheetUi.Btn(if (r.arrived) "改回未到" else "到了", SheetUi.Kind.PRIMARY) { res.setArrived(r.id, !r.arrived); showShopReserve() })
+            }
+        }
+        ui.section("新增訂位")
+        val name = ui.input("姓名（例如：王先生）")
+        val time = ui.input("時間（例如 19:00）")
+        val note = ui.input("備註（可不填，例如：靠窗、兒童椅）")
+        ui.note("哪一天：")
+        val days = ui.choice("今天", "明天", "後天")
+        ui.note("幾位：")
+        val sizes = intArrayOf(1, 2, 3, 4, 5, 6, 8, 10)
+        val sizeRb = ui.choice(*sizes.map { "$it" }.toTypedArray(), selected = 1)
+        ui.show(SheetUi.Btn("關閉"), SheetUi.Btn("新增", SheetUi.Kind.PRIMARY, keepOpen = true) {
+            val n = name.text.toString().trim()
+            val m = Regex("^(\\d{1,2})[:：點.]?(\\d{2})?$").find(time.text.toString().trim().replace("半", "30"))
+            val hh = m?.groupValues?.get(1)?.toIntOrNull()
+            val mm = m?.groupValues?.get(2)?.takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+            if (n.isEmpty()) { toast("請輸入姓名"); return@Btn }
+            if (hh == null || hh > 23 || mm > 59) { toast("時間請寫成 19:00"); return@Btn }
+            val di = days.indexOfFirst { it.isChecked }.coerceAtLeast(0)
+            val day = Customers.day(System.currentTimeMillis() + di * 86_400_000L)
+            val size = sizes[sizeRb.indexOfFirst { it.isChecked }.coerceAtLeast(0)]
+            res.add(n, day, "%02d:%02d".format(hh, mm), size, note.text.toString().trim())
+            toast("已新增"); ui.dismiss(); showShopReserve()
+        })
+    }
+
+    // ---- 櫃台禁區（員工區）：在畫面上畫出不讓客人進去的格子 ----
+    private var zoneShotCb: ((Bitmap) -> Unit)? = null
+
+    private fun showShopZone() {
+        val e = requireEngine() ?: return
+        val ui = SheetUi(this)
+        ui.title("🚫 櫃台禁區提醒")
+        ui.note("在畫面上把櫃台後面、倉庫門口等員工區塗起來。不是店員的人（店員要登記在人臉名單）走進去 2 秒：\n" +
+            "• 營業中：說「不好意思，這裡是員工區，需要什麼請跟店員說喔」，叮咚、推播給店員\n" +
+            "• 打烊後：推播「🚨 打烊後有人進入員工區」\n" +
+            "人還在的話每分鐘再提醒一次。看的是人的身體中心點在哪一格。")
+        ui.toggle("櫃台禁區提醒", null, { voice.shopZone }) { voice.shopZone = it }
+        ui.toggle("營業中用說的提醒客人", "關掉的話只叮咚、推播給店員", { voice.shopZoneSay }) { voice.shopZoneSay = it }
+        val n = voice.shopZoneCells.count { it == '1' }
+        ui.info(if (n == 0) "還沒畫禁區" else "已畫 $n 格")
+        ui.show(SheetUi.Btn("關閉"), SheetUi.Btn("清除禁區", SheetUi.Kind.DANGER) { voice.shopZoneCells = ""; toast("已清除") },
+            SheetUi.Btn("畫禁區", SheetUi.Kind.PRIMARY) {
+                zoneShotCb = { bmp -> showZoneEditor(bmp) }
+                e.zoneShotWanted = true
+                overlay.postDelayed({
+                    if (zoneShotCb != null) { zoneShotCb = null; e.zoneShotWanted = false; toast("拿不到畫面：請先打開商店模式、鏡頭開著", true) }
+                }, 4_000L)
+            })
+    }
+
+    private fun showZoneEditor(bmp: Bitmap) {
+        val cols = VisionEngine.ZONE_COLS; val rows = VisionEngine.ZONE_ROWS
+        val cells = voice.shopZoneCells.let { if (it.length == cols * rows) it.toCharArray() else CharArray(cols * rows) { '0' } }
+        val ui = SheetUi(this)
+        ui.title("🚫 畫禁區")
+        ui.note("點格子（或用手指拖過去）塗紅色 = 員工區；再點一次取消。")
+        val grid = object : View(this) {
+            val fill = android.graphics.Paint().apply { color = 0x88FF3B30.toInt() }
+            val line = android.graphics.Paint().apply { color = 0xAAFFFFFF.toInt(); strokeWidth = dp(1).toFloat() }
+            var paintTo = '1'
+            var lastCell = -1
+            override fun onMeasure(w: Int, h: Int) {
+                val width = MeasureSpec.getSize(w)
+                setMeasuredDimension(width, width * bmp.height / bmp.width)
+            }
+            override fun onDraw(c: android.graphics.Canvas) {
+                c.drawBitmap(bmp, null, android.graphics.Rect(0, 0, width, height), null)
+                val cw = width / cols.toFloat(); val ch = height / rows.toFloat()
+                for (r in 0 until rows) for (k in 0 until cols) if (cells[r * cols + k] == '1') c.drawRect(k * cw, r * ch, (k + 1) * cw, (r + 1) * ch, fill)
+                for (k in 1 until cols) c.drawLine(k * cw, 0f, k * cw, height.toFloat(), line)
+                for (r in 1 until rows) c.drawLine(0f, r * ch, width.toFloat(), r * ch, line)
+            }
+            @android.annotation.SuppressLint("ClickableViewAccessibility")
+            override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
+                val k = (ev.x / width * cols).toInt().coerceIn(0, cols - 1)
+                val r = (ev.y / height * rows).toInt().coerceIn(0, rows - 1)
+                val i = r * cols + k
+                when (ev.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { parent.requestDisallowInterceptTouchEvent(true); paintTo = if (cells[i] == '1') '0' else '1'; cells[i] = paintTo; lastCell = i; invalidate() }
+                    android.view.MotionEvent.ACTION_MOVE -> if (i != lastCell) { cells[i] = paintTo; lastCell = i; invalidate() }
+                }
+                return true
+            }
+        }
+        ui.body.addView(grid, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+        ui.show(SheetUi.Btn("取消"), SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) {
+            val s = String(cells)
+            voice.shopZoneCells = if ('1' in s) s else ""
+            if ('1' in s && !voice.shopZone) voice.shopZone = true
+            toast(if ('1' in s) "已儲存，櫃台禁區提醒已打開" else "已清除禁區")
+        })
     }
 
     private fun requireEngine(): VisionEngine? = engine ?: run {
@@ -1336,6 +1525,8 @@ class MainActivity : AppCompatActivity() {
         ui.buttons(ui.button("🖥️ 迎賓看板") { ui.dismiss(); showSignSettings() }, ui.button("🔥 人潮熱區圖") { ui.dismiss(); showHeatmap(1) })
         ui.buttons(ui.button("🕘 店員打卡") { ui.dismiss(); showStaffClock() }, ui.button("🐾 寵物入店提醒") { ui.dismiss(); showShopPet() })
         ui.buttons(ui.button("😊 滿意度調查") { ui.dismiss(); showShopSurvey() }, ui.button("🎂 生日・🎁 集點") { ui.dismiss(); showShopStamp() })
+        ui.buttons(ui.button("📅 訂位接待") { ui.dismiss(); showShopReserve() }, ui.button("🎊 節日問候") { ui.dismiss(); showShopHoliday() })
+        ui.buttons(ui.button("🚫 櫃台禁區") { ui.dismiss(); showShopZone() }, ui.button("⭐ 邀請留評論") { ui.dismiss(); showShopReview() })
         ui.note("　🈵 客滿提醒：畫面上的客人超過幾位，新來的客人就說「不好意思，目前客滿」（開了排隊叫號會請他取號），並推播給店員（10 分鐘一次）。只算鏡頭看得到的人（位）：")
         val capOpts = intArrayOf(0, 5, 10, 20, 30)
         ui.choice("不限", "5", "10", "20", "30", selected = capOpts.indexOf(voice.shopCapacity).coerceAtLeast(0))
@@ -1538,7 +1729,7 @@ class MainActivity : AppCompatActivity() {
             SheetUi.Btn("取消") { showSettings() },
             SheetUi.Btn("回到預設值", SheetUi.Kind.DANGER) {
                 if (SoundSettings(this).enabled) setSound(false)   // 先關麥克風（字幕、鸚鵡跟著停）
-                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last", "voice_shop_info", "voice_shop_announce_text", "share_code", "voice_shop_stamp_reward", "voice_shop_weekly_last",
+                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last", "voice_shop_info", "voice_shop_announce_text", "share_code", "voice_shop_stamp_reward", "voice_shop_weekly_last", "voice_shop_holiday_date", "voice_shop_holiday_text", "voice_shop_zone_cells", "voice_shop_review_url",
                     "sign_name", "sign_text", "sign_wifi", "sign_wifi_pass", "sign_url", "sign_url_label")
                 val prefs = getSharedPreferences("settings", MODE_PRIVATE)
                 prefs.edit().apply {

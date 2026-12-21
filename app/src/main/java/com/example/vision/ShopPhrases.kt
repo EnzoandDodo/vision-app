@@ -208,6 +208,45 @@ object ShopPhrases {
         else -> "再來一次就集滿點數囉"
     }
 
+    /** 訂位的客人到了 */
+    fun reserveWelcome(lang: String, name: String, time: String, size: Int) = when (lang) {
+        "en" -> "Welcome! Your table for $size at $time is ready. Our staff will be right with you."
+        "ja" -> "いらっしゃいませ。${time}、${size}名様でご予約の${name}様ですね。ただいまご案内いたします。"
+        "ko" -> "어서 오세요. ${time}에 ${size}분 예약하신 ${name}님이시죠. 곧 안내해 드리겠습니다."
+        else -> "${name}您好，歡迎光臨，您 ${spokenTime(time)} ${size} 位的訂位已經準備好了，馬上幫您帶位"
+    }
+
+    /** 「19:00」→「7 點」、「19:30」→「7 點半」（念的） */
+    fun spokenTime(time: String): String {
+        val p = time.split(":"); val h = p[0].toIntOrNull() ?: return time; val m = p.getOrNull(1)?.toIntOrNull() ?: 0
+        val hh = if (h > 12) h - 12 else if (h == 0) 12 else h
+        return "$hh 點" + when (m) { 0 -> ""; 30 -> "半"; else -> " $m 分" }
+    }
+
+    /** 客人說有訂位、但對不上名字 */
+    fun reserveUnknown(lang: String) = when (lang) {
+        "en" -> "Thank you. Our staff will check your reservation right away."
+        "ja" -> "かしこまりました。ただいま店員がご予約を確認いたします。"
+        "ko" -> "알겠습니다. 직원이 바로 예약을 확인해 드리겠습니다."
+        else -> "好的，請稍等，店員馬上幫您確認訂位"
+    }
+
+    /** 不是店員的人進了員工區 */
+    fun zoneWarn(lang: String) = when (lang) {
+        "en" -> "Excuse me, this area is for staff only. Please ask our staff if you need help."
+        "ja" -> "恐れ入りますが、こちらはスタッフ専用です。ご用の際は店員にお声がけください。"
+        "ko" -> "죄송합니다. 이곳은 직원 전용 구역입니다. 도움이 필요하시면 직원에게 말씀해 주세요."
+        else -> "不好意思，這裡是員工區喔，需要幫忙請找店員"
+    }
+
+    /** 邀請留評論（qr：看板或畫面上有 QR Code） */
+    fun reviewAsk(lang: String, qr: Boolean) = when (lang) {
+        "en" -> if (qr) "If you enjoyed your visit, please scan the QR code to leave us a review!" else "If you enjoyed your visit, we'd love a review on Google!"
+        "ja" -> if (qr) "よろしければ、QRコードからレビューをお願いします！" else "よろしければ、Googleでレビューをお願いします！"
+        "ko" -> if (qr) "괜찮으시면 QR 코드로 리뷰를 남겨 주세요!" else "괜찮으시면 구글에 리뷰를 남겨 주세요!"
+        else -> if (qr) "喜歡的話，歡迎掃畫面上的 QR Code 幫我們留個評論喔" else "喜歡的話，歡迎在 Google 幫我們留個評論喔"
+    }
+
     /** 客人的回答：先看不滿意（「不好」裡有「好」），再看普通，最後看滿意 */
     val SURVEY_BAD = Regex("不好|不滿意|不太滿意|很差|太差|太慢|難吃|不喜歡|很爛|糟|(?i)\\b((?<!not )bad|terrible|poor|awful|not good|not great|unhappy)\\b|良くない|不満|まずい|悪い|별로|불만|나빠|맛없")
     val SURVEY_OK = Regex("普通|還好|還可以|還行|一般|馬馬虎虎|(?i)\\b(so-so|okay|ok|not bad|average|fine)\\b|まあまあ|ふつう|그저 그래|보통|괜찮")

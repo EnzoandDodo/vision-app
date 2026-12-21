@@ -17,6 +17,8 @@ class VisionEngine(private val context: Context) : Closeable {
 
     companion object {
         private const val TAG = "VisionEngine"
+        const val ZONE_COLS = 8
+        const val ZONE_ROWS = 6
         /** 給機器人程式的手勢廣播（設定裡打開才會送） */
         const val ACTION_GESTURE = "com.example.vision.GESTURE"
         /** 給機器人程式的居家事件（設定裡打開才會送）：type = room／obstacles／fall／alert，json = 內容 */
@@ -58,7 +60,9 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onRemoteViewers(count: Int) {}
         fun onQueue(called: Int, waiting: Int) {}
         fun onRemoteTalk(talking: Boolean) {}
-        fun onSurvey(open: Boolean) {}                        // 滿意度調查：顯示／收起 😊😐😞 按鈕                 // 遠端對講：觀看端在說話               // 排隊叫號：叫到幾號、還有幾位在等                // 遠端觀看：現在有幾個人在看
+        fun onSurvey(open: Boolean) {}                    // 滿意度調查：顯示／收起 😊😐😞 按鈕
+        fun onReview(show: Boolean) {}                    // 邀請留評論：顯示評論 QR Code
+        fun onZoneShot(bitmap: Bitmap) {}                 // 櫃台禁區：設定用的畫面（轉正）
     }
 
     @Volatile var listener: Listener? = null
@@ -214,12 +218,16 @@ class VisionEngine(private val context: Context) : Closeable {
     /** 商店模式每一幀（分析執行緒，主鏡頭和第二鏡頭各自的 ShopGreeter） */
     private fun shopFrame(sh: ShopGreeter, now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int, pets: Set<Int> = emptySet()) {
         shopHoursTick()
+        if (sh === shop) {
+            zoneShotTick(bitmap, rotation)
+            if (voice.shopZone) zoneCheck(now, objects, faces)     // 打烊後也看（當保全）
+        }
         if (voice.shopLoiter) loiterCheck(sh, now, objects, faces) else sh.loiter.reset()
         if (shopClosed()) { sh.reset(); return }     // 打烊了：不歡迎、不算來客
         if (sh === shop && voice.shopHeat) heatFrame(now, objects, faces, bitmap, rotation)
         if (voice.shopPet) petCheck(now, objects, pets)
         if (sh.onArrive == null) sh.onArrive = { n -> customers.arrived(n) }
-        if (sh === shop) { extrasTick(now); weeklyTick() }
+        if (sh === shop) { extrasTick(now); weeklyTick(); reserveTick() }
         val regulars = voice.shopRegulars
         if (regulars) {
             // 記下看到的客人（陌生人的臉；家人＝店員不記）
@@ -581,14 +589,17 @@ class VisionEngine(private val context: Context) : Closeable {
         }
         if (voice.shopQueue) sb.append("排隊叫號：客人要排隊、候位、取號 → action 給 QUEUE_TAKE；店員說叫下一號 → QUEUE_NEXT；再叫一次 → QUEUE_AGAIN；問排到哪裡 → QUEUE_STATUS。" +
             "現在叫到 ${queue.called} 號，還有 ${queue.waiting} 位在等。\n")
+        if (voice.shopReserve) reservations.contextText().takeIf { it.isNotEmpty() }?.let { sb.append(it).append("\n") }
+        holiday()?.let { sb.append("今天是節日：${it.zh}，可以順便祝福客人。\n") }
         voice.shopInfo.trim().takeIf { it.isNotEmpty() }?.let { sb.append("店家資料：\n").append(it) }
         return sb.toString().trimEnd()
     }
 
     /** 熟客這次來店第一次看到：門口「叮咚」、推播給店員（每次來店一次） */
     private fun regularArrived(c: Customers.Customer) {
-        // 生日、集點：等歡迎光臨說完再說（最多等 3 秒）
-        if ((voice.shopBirthday && c.birthday.isNotEmpty()) || voice.shopStamp) { extraC = c; extraAt = SystemClock.elapsedRealtime() }
+        // 訂位、生日、集點：等歡迎光臨說完再說（最多等 3 秒）
+        extraRes = if (voice.shopReserve && c.name.isNotEmpty()) reservations.match(c.name) else null
+        if (extraRes != null || (voice.shopBirthday && c.birthday.isNotEmpty()) || voice.shopStamp) { extraC = c; extraAt = SystemClock.elapsedRealtime() }
         if (c.visits < voice.shopNotifyVisits && c.name.isEmpty() && c.note.isEmpty()) return
         if (c.visits < Customers.REGULAR_VISITS) return
         if (voice.shopChime) Chime.play()
@@ -617,7 +628,7 @@ class VisionEngine(private val context: Context) : Closeable {
         val named = back && c!!.name.isNotEmpty()
         val g = if (!named && voice.shopGender && target != null) (c?.gender ?: genderOf(target, faces, bitmap, rotation)?.also { c?.gender = it }) else null
         val long = back && c!!.prevSeen > 0 && System.currentTimeMillis() - c.prevSeen > 14 * 24 * 3600_000L
-        val text = ShopPhrases.welcome(lang, g, back, long, c?.name ?: "")
+        val text = withHoliday(lang, ShopPhrases.welcome(lang, g, back, long, c?.name ?: ""))
         speaker.say(text, force = true, lang = lang)
         if (lang == "zh" && voice.shopWelcomeEn) speaker.say("Welcome!", force = true, lang = "en")
         listener?.onGesture("🛎️ $text" + if (back) "（${c!!.label}，第 ${c.visits} 次來）" else "")
@@ -637,6 +648,7 @@ class VisionEngine(private val context: Context) : Closeable {
     private fun visitExtras(c: Customers.Customer) {
         extraC = null
         val lang = if (voice.shopForeign) c.lang ?: guestLang() else "zh"
+        extraRes?.let { extraRes = null; reserveArrived(it, lang, "認出熟客") }
         val push = more.pushEnabled && more.pushTopic.isNotBlank()
         val who = if (voice.shopNotifyName) c.label else "客人 #${c.id}"
         if (voice.shopBirthday && customers.birthdayDue(c)) {
@@ -664,6 +676,110 @@ class VisionEngine(private val context: Context) : Closeable {
         }
     }
 
+    // ---- 訂位接待 ----
+    val reservations = ShopReservations(context)
+    @Volatile private var extraRes: ShopReservations.Reservation? = null
+    private var reserveAt = 0L
+
+    /** 訂位的客人到了：歡迎、叮咚、推播帶位 */
+    fun reserveArrived(r: ShopReservations.Reservation, lang: String, via: String) {
+        reservations.setArrived(r.id, true)
+        val text = ShopPhrases.reserveWelcome(lang, r.name, r.time, r.size)
+        speaker.say(text, force = true, lang = lang)
+        Chime.play()
+        listener?.onGesture("📅 $text")
+        if (more.pushEnabled && more.pushTopic.isNotBlank()) notifier.push("📅 訂位客人到了", "${r.label}，請帶位（$via）", "calendar")
+    }
+
+    /** 客人說「我有訂位」：名字對得上就帶位，對不上請店員確認 */
+    private fun reserveHeard(t: String, lang: String) {
+        val r = reservations.matchText(t) ?: reservations.onlyOne()
+        if (r != null) { reserveArrived(r, lang, "客人說的"); return }
+        val text = ShopPhrases.reserveUnknown(lang)
+        speaker.say(text, force = true, lang = lang)
+        Chime.play()
+        listener?.onGesture("📅 $text")
+        if (more.pushEnabled && more.pushTopic.isNotBlank()) notifier.push("📅 客人說有訂位", "門口客人說：「${t.take(40)}」，請去確認", "calendar")
+    }
+
+    /** 每 30 秒：過了 15 分鐘還沒到的訂位，推播提醒一次 */
+    private fun reserveTick() {
+        val now = System.currentTimeMillis()
+        if (now - reserveAt < 30_000L) return
+        reserveAt = now
+        if (!voice.shopReserve) return
+        for (r in reservations.dueNoShows(now)) {
+            listener?.onGesture("📅 ${r.label} 還沒到")
+            if (more.pushEnabled && more.pushTopic.isNotBlank()) notifier.push("📅 訂位還沒到", "${r.label}，已經過了 15 分鐘", "hourglass")
+        }
+    }
+
+    // ---- 節日問候 ----
+    fun holiday(): Holidays.Holiday? = if (voice.shopHoliday) Holidays.today(customDate = voice.shopHolidayDate, customText = voice.shopHolidayText) else null
+
+    /** 歡迎前面加節日問候（「新年快樂，恭喜發財，早安，歡迎光臨」） */
+    private fun withHoliday(lang: String, text: String): String {
+        val h = holiday() ?: return text
+        return if (lang == "zh") "${h.zh}，$text" else "${h.hello(lang)} $text"
+    }
+
+    // ---- 邀請留評論 ----
+    private var reviewAt = 0L
+
+    /** 邀請留評論的話（沒開是 null）；有評論網址就在畫面上顯示 QR Code */
+    private fun reviewInvite(lang: String): String? {
+        if (!voice.shopReview) return null
+        reviewAt = SystemClock.elapsedRealtime()
+        val qr = voice.shopReviewUrl.isNotBlank()
+        if (qr) listener?.onReview(true)
+        listener?.onGesture("⭐ 邀請留評論")
+        return ShopPhrases.reviewAsk(lang, qr)
+    }
+
+    // ---- 櫃台禁區提醒 ----
+    @Volatile var zoneShotWanted = false
+    private var zoneSince = 0L
+    private var zoneLast = 0L
+    private var zoneAlertAt = 0L
+    private var zoneDone = false
+
+    /** 設定禁區要用的畫面：下一幀轉正、縮小，交給畫面 */
+    private fun zoneShotTick(bitmap: Bitmap, rotation: Int) {
+        if (!zoneShotWanted) return
+        zoneShotWanted = false
+        try {
+            val scale = 640f / maxOf(bitmap.width, bitmap.height)
+            val m = android.graphics.Matrix().apply { postScale(scale, scale); postRotate(rotation.toFloat()) }
+            listener?.onZoneShot(Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true))
+        } catch (e: Exception) { Log.e(TAG, "禁區畫面失敗", e) }
+    }
+
+    /** 不是店員的人（身體中心）在禁區格子裡待了 2 秒 → 提醒；人還在的話每分鐘再提醒 */
+    private fun zoneCheck(now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>) {
+        val cells = voice.shopZoneCells
+        if (cells.length != ZONE_COLS * ZONE_ROWS || '1' !in cells) return
+        val inside = objects.any { o ->
+            if (o.cls != Labels.PERSON || faceIn(o, faces)?.state == FaceLabel.State.KNOWN) return@any false
+            val cx = ((o.left + o.right) / 2).coerceIn(0f, 0.999f); val cy = ((o.top + o.bottom) / 2).coerceIn(0f, 0.999f)
+            cells[(cy * ZONE_ROWS).toInt() * ZONE_COLS + (cx * ZONE_COLS).toInt()] == '1'
+        }
+        if (!inside) return
+        if (zoneSince == 0L || now - zoneLast > 5_000L) { zoneSince = now; zoneDone = false }
+        zoneLast = now
+        if (zoneDone && now - zoneAlertAt > 60_000L) zoneDone = false
+        if (zoneDone || now - zoneSince < 2_000L) return
+        zoneDone = true; zoneAlertAt = now
+        val closed = shopClosed()
+        val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
+        if (!closed && voice.shopZoneSay) { val lang = guestLang(); speaker.say(ShopPhrases.zoneWarn(lang), force = true, lang = lang) }
+        Chime.play()
+        listener?.onGesture(if (closed) "🚨 打烊後有人進入員工區" else "🚫 有人進入員工區")
+        if (more.pushEnabled && more.pushTopic.isNotBlank()) {
+            if (closed) notifier.push("🚨 打烊後有人進入員工區", "$t 有人進入設定的員工區，請確認", "rotating_light")
+            else notifier.push("🚫 有人進入員工區", "$t 不是店員的人進入員工區", "no_entry_sign")
+        }
+    }
+
     // ---- 滿意度調查 ----
     @Volatile private var surveyUntil = 0L
 
@@ -679,6 +795,7 @@ class VisionEngine(private val context: Context) : Closeable {
         val lang = guestLang()
         val text = ShopPhrases.surveyReply(lang, score)
         speaker.say(text, force = true, lang = lang)
+        if (score == 2) reviewInvite(lang)?.let { speaker.say(it, force = true, lang = lang) }
         val face = when (score) { 2 -> "😊 滿意"; 1 -> "😐 普通"; else -> "😞 不滿意" }
         listener?.onGesture("$face（$via）")
         if (score == 0) {
@@ -748,12 +865,18 @@ class VisionEngine(private val context: Context) : Closeable {
         val lang = guestLang()
         val text = when (ev) {
             ShopGreeter.Event.WELCOME -> return welcome(target, faces, bitmap, rotation, null)
-            ShopGreeter.Event.WELCOME_MANY -> if (shopFull()) return else ShopPhrases.welcomeMany(lang)
+            ShopGreeter.Event.WELCOME_MANY -> if (shopFull()) return else withHoliday(lang, ShopPhrases.welcomeMany(lang))
             ShopGreeter.Event.THANKS -> if (voice.shopSurvey) {
                 surveyUntil = SystemClock.elapsedRealtime() + 30_000L
                 listener?.onSurvey(true)
                 ShopPhrases.surveyAsk(lang)
-            } else ShopPhrases.thanks(lang)
+            } else {
+                // 節日祝福；沒開滿意度調查時，30 分鐘最多邀請一次留評論
+                val h = holiday()
+                var s = ShopPhrases.thanks(lang) + (h?.let { if (lang == "zh") "，${it.wish}" else " ${it.hello(lang)}" } ?: "")
+                if (voice.shopReview && SystemClock.elapsedRealtime() - reviewAt > 30 * 60_000L) reviewInvite(lang)?.let { s += if (lang == "zh") "。$it" else " $it" }
+                s
+            }
             ShopGreeter.Event.CARE -> if (voice.shopCare) ShopPhrases.care(lang) else return
         }
         speaker.say(text, force = true, lang = lang)
@@ -1497,7 +1620,10 @@ class VisionEngine(private val context: Context) : Closeable {
                     val q = !ai && voice.shopGreet && voice.shopQueue
                     // 滿意度調查開著：客人（不是店員）說「很好」「普通」「不滿意」
                     val sc = if (voice.shopGreet && voice.shopSurvey && who == null && surveyOpen()) ShopPhrases.surveyScore(t) else null
-                    if (sc != null) {
+                    val reserve = voice.shopGreet && voice.shopReserve && who == null && !reservations.isEmpty() && ShopGreeter.RESERVE_WORDS.containsMatchIn(t)
+                    if (reserve) {
+                        reserveHeard(t, lang)
+                    } else if (sc != null) {
                         surveyAnswer(sc, "說的")
                     } else if (q && ShopGreeter.QUEUE_NEXT_WORDS.containsMatchIn(t) && staffHere(who)) {
                         listener?.onGesture("🎫 ${queueNext()}")

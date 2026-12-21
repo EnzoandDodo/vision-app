@@ -58,6 +58,8 @@ export class SignBoard {
     const wifi = (settings.signWifi || "").trim(), pass = settings.signWifiPass || "", url = (settings.signUrl || "").trim();
     if (wifi) await qrBox(wifiQr(wifi, pass), `📶 Wi-Fi：${wifi}` + (pass ? `\n密碼：${pass}` : ""));
     if (url) await qrBox(url, (settings.signUrlLabel || "").trim() || "掃描看更多");
+    const review = (settings.voiceShopReviewUrl || "").trim();
+    if (settings.voiceShopReview && review) await qrBox(review, "⭐ 幫我們留評論");
     r.append(bottom);
     this.clock = el("div", "position:absolute;top:12px;right:16px;font-size:22px;color:#aab4c3");
     this.dim = el("div", "position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .6s");
@@ -98,6 +100,8 @@ export class SignBoard {
     const lang = e.guestLang?.() || "zh", all = Object.values(WELCOME);
     this.welcome.textContent = lang !== "zh" ? WELCOME[lang] : all[Math.floor(this.tick / 4) % all.length];
     const lines = ((settings.signText || "").trim() ? settings.signText : settings.voiceShopAnnounceText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+    const hol = e.holiday?.();
+    if (hol) lines.unshift(`${hol.emoji} ${hol.zh}`);
     this.line.textContent = lines.length ? lines[Math.floor(this.tick / 6) % lines.length] : "";
     const q = e.queue;
     const showQ = settings.voiceShopQueue && q && (q.called || q.waiting);

@@ -95,6 +95,17 @@ export class Loiter {
 export const STAFF_WORDS = /店員|服務生|服務人員|有人在嗎|結帳|買單|老闆在|\b(staff|excuse me|check,? please|the bill|anyone here)\b|すみません|店員さん|お会計|저기요|직원|계산/i;
 
 // ---- 接待用語：中文（台灣）、英語、日語、韓語（和 Android 版 ShopPhrases.kt 相同） ----
+/** 客人說有訂位 */
+export const RESERVE_WORDS = /訂位|有訂|預約|訂了位|\b(reservation|reserved|booking|booked)\b|予約|예약/i;
+
+/** 「19:00」→「7 點」、「19:30」→「7 點半」（念的） */
+export function spokenTime(time) {
+  const [h, m = 0] = time.split(":").map(Number);
+  if (isNaN(h)) return time;
+  const hh = h > 12 ? h - 12 : h === 0 ? 12 : h;
+  return `${hh} 點` + (m === 0 ? "" : m === 30 ? "半" : ` ${m} 分`);
+}
+
 export const LANGS = { zh: "中文", en: "英語", ja: "日語", ko: "韓語" };
 export function hiOf(lang, hour = new Date().getHours()) {
   if (lang === "en") return hour >= 5 && hour <= 11 ? "Good morning" : hour >= 12 && hour <= 17 ? "Good afternoon" : "Good evening";
@@ -204,6 +215,24 @@ export const PHRASES = {
     ja: ["申し訳ございません。改善いたします。ただいま店員がまいります。", "ご意見ありがとうございます。もっと頑張ります。", "ありがとうございます！またのお越しをお待ちしております。"],
     ko: ["죄송합니다. 개선하겠습니다. 직원이 곧 오겠습니다.", "의견 감사합니다. 더 노력하겠습니다.", "감사합니다! 또 오세요!"],
   })[lang] || ["很抱歉，我們會改進，已經請店員過來了解", "謝謝您的意見，我們會更努力", "謝謝您的鼓勵，歡迎再來！"])[score],
+  /** 訂位的客人到了 */
+  reserveWelcome: (lang, name, time, size) => ({
+    en: `Welcome! Your table for ${size} at ${time} is ready. Our staff will be right with you.`,
+    ja: `いらっしゃいませ。${time}、${size}名様でご予約の${name}様ですね。ただいまご案内いたします。`,
+    ko: `어서 오세요. ${time}에 ${size}분 예약하신 ${name}님이시죠. 곧 안내해 드리겠습니다.`,
+  })[lang] || `${name}您好，歡迎光臨，您 ${spokenTime(time)} ${size} 位的訂位已經準備好了，馬上幫您帶位`,
+  /** 客人說有訂位、但對不上名字 */
+  reserveUnknown: (lang) => ({ en: "Thank you. Our staff will check your reservation right away.", ja: "かしこまりました。ただいま店員がご予約を確認いたします。", ko: "알겠습니다. 직원이 바로 예약을 확인해 드리겠습니다." })[lang]
+    || "好的，請稍等，店員馬上幫您確認訂位",
+  /** 不是店員的人進了員工區 */
+  zoneWarn: (lang) => ({ en: "Excuse me, this area is for staff only. Please ask our staff if you need help.", ja: "恐れ入りますが、こちらはスタッフ専用です。ご用の際は店員にお声がけください。", ko: "죄송합니다. 이곳은 직원 전용 구역입니다. 도움이 필요하시면 직원에게 말씀해 주세요." })[lang]
+    || "不好意思，這裡是員工區喔，需要幫忙請找店員",
+  /** 邀請留評論（qr：畫面上有 QR Code） */
+  reviewAsk: (lang, qr) => ({
+    en: qr ? "If you enjoyed your visit, please scan the QR code to leave us a review!" : "If you enjoyed your visit, we'd love a review on Google!",
+    ja: qr ? "よろしければ、QRコードからレビューをお願いします！" : "よろしければ、Googleでレビューをお願いします！",
+    ko: qr ? "괜찮으시면 QR 코드로 리뷰를 남겨 주세요!" : "괜찮으시면 구글에 리뷰를 남겨 주세요!",
+  })[lang] || (qr ? "喜歡的話，歡迎掃畫面上的 QR Code 幫我們留個評論喔" : "喜歡的話，歡迎在 Google 幫我們留個評論喔"),
   /** 熟客生日（name 可以是空的） */
   birthday: (lang, name) => ({ en: "Happy birthday! Wishing you a wonderful year!", ja: "お誕生日おめでとうございます！素敵な一年になりますように。", ko: "생일 축하드립니다! 행복한 한 해 되세요!" })[lang]
     || (name ? name + "，" : "") + "祝您生日快樂，天天開心！",

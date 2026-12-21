@@ -51,15 +51,21 @@ function guide() {
     steps: ["安裝後就像 App 一樣：全螢幕、從主畫面圖示開啟、沒有網路也能用。"],
     canPrompt: true,
   };
-  if (isIOS) return {
-    kind: "ios",
-    title: "加入主畫面",
-    steps: [
-      "按 Safari 的「分享」按鈕（方框加向上箭頭；在下方或網址列右邊的「⋯」裡）。",
-      "往下找「加入主畫面」。",
-      "按右上角「加入」。之後從主畫面的「即時辨識」圖示開啟：全螢幕、比較穩，沒網路也能用。",
-    ],
-  };
+  if (isIOS) {
+    // iPhone 上的 Chrome／Edge／Firefox（iOS 16.4 以後）也能加：分享按鈕在網址列右邊
+    const other = /CriOS/.test(ua) ? "Chrome" : /EdgiOS/.test(ua) ? "Edge" : /FxiOS/.test(ua) ? "Firefox" : null;
+    return {
+      kind: "ios",
+      title: "加入主畫面",
+      steps: [
+        other ? `按 ${other} 網址列右邊的「分享」按鈕（方框加向上箭頭）。找不到的話，先用 Safari 打開這個網址。`
+          : "按 Safari 的「分享」按鈕（方框加向上箭頭）。iOS 26：先按網址列旁邊的「⋯」，再按「分享」。",
+        "往下滑，或按「檢視更多」，找到「加入主畫面」。",
+        "「以網頁 App 打開」保持打開，按右上角「加入」。之後從主畫面的「即時辨識」圖示開啟：全螢幕、比較穩，沒網路也能用。",
+        "還是找不到「加入主畫面」：① 關掉無痕瀏覽（無痕模式不能加）② 設定 → 螢幕使用時間 → 內容與隱私權限制，看是不是擋了 ③ 用 Chrome 等其他瀏覽器要 iOS 16.4 以上，不然請改用 Safari。",
+      ],
+    };
+  }
   return {
     kind: "other",
     title: "安裝到主畫面",

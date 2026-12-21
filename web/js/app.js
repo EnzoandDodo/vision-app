@@ -1,5 +1,7 @@
 // 主畫面：相機、每幀辨識、畫框、按鈕與選單
-import { Engine, FEATURE_NAMES, BACKENDS } from "./engine.js";
+import { Engine, FEATURE_NAMES, BACKENDS, ZONE_COLS, ZONE_ROWS } from "./engine.js";
+import { holidayOf, parseHolidayDate } from "./holidays.js";
+import { resLabel } from "./reservations.js";
 import { settings, caps, clapOn, resetSettings } from "./settings.js";
 import { labelName, labelColor, FACE_COLORS, faceText, NAMES, CAT, DOG, Vocab } from "./labels.js";
 import { speaker, push, ago, FINDABLE, voiceGender } from "./alerts.js";
@@ -10,7 +12,7 @@ import { petSpecies, petName } from "./pet.js";
 import { progress } from "./runtime.js";
 import { idb } from "./storage.js";
 import { personMemory } from "./memory.js";
-import { labelOf, dayTotal, KEEP_DAYS, stampsOf, satText } from "./customers.js";
+import { labelOf, dayTotal, KEEP_DAYS, stampsOf, satText, dayKey as dayKeyOf } from "./customers.js";
 import { playChime } from "./chime.js";
 import { cloudVoice, VOICES as CLOUD_VOICES } from "./cloudvoice.js";
 import { timeWord } from "./shop.js";
@@ -22,7 +24,7 @@ import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./
 import { VERSION } from "./version.js";
 import { REMIND_NIGHT, REMIND_UNATTENDED } from "./robot.js";
 import { CAPTION_MB } from "./caption.js";
-import { SignBoard } from "./sign.js";
+import { SignBoard, qrCanvas } from "./sign.js";
 import { KEEP_DAYS as HEAT_KEEP_DAYS } from "./heatmap.js";
 import { hm as hmOf } from "./staffclock.js";
 import { loadSoundGroups } from "./sound.js";
@@ -332,6 +334,7 @@ engine.ui = {
   onGesture: showGesture,
   onQueue: showQueue,
   onSurvey: showSurveyBar,
+  onReview: showReviewQr,
   onSound: (t) => { $("soundLabel").textContent = t || ""; $("soundLabel").hidden = !t; },
   onCaption: (t) => { $("captionLabel").textContent = t || ""; $("captionLabel").hidden = !t; },
   onRobot: (t) => { $("robotLabel").textContent = t || ""; $("robotLabel").hidden = !t; },
@@ -738,6 +741,140 @@ function shopStampSheet() {
     h("p", {}, "集滿送什麼（中文）"), reward,
     h("p", { class: "note" }, "點數跟著臉走：看錯（長得像、戴口罩）可能集到別人身上，可以在熟客名單手動改點數。只存在這個瀏覽器；90 天沒來的客人連點數一起刪掉（有名字、備註、生日的會留著）。"),
   ], [{ label: "取消" }, { label: "儲存", kind: "primary", onClick: () => { settings.voiceShopStampReward = reward.value.trim(); toast("已儲存"); } }]);
+}
+
+// ---------------- 邀請留評論：畫面中間出現評論 QR Code（20 秒，點一下關掉） ----------------
+let reviewTimer = 0;
+async function showReviewQr(show) {
+  document.getElementById("reviewQr")?.remove();
+  clearTimeout(reviewTimer);
+  const url = (settings.voiceShopReviewUrl || "").trim();
+  if (!show || !url) return;
+  let c;
+  try { c = await qrCanvas(url, 320); } catch (e) { console.warn("評論 QR Code 失敗", e); return; }
+  c.style.cssText = "width:min(60vw,40vh,260px);height:auto;border-radius:8px;display:block;margin:0 auto";
+  const box = h("div", { id: "reviewQr", style: "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1002;background:#101420f2;color:#fff;border-radius:16px;padding:20px 24px;text-align:center;font-size:18px;box-shadow:0 8px 40px #0008",
+    onclick: () => box.remove() },
+    h("div", { style: "font-size:24px;color:#ffd60a;margin-bottom:12px" }, "⭐ 掃描幫我們留評論"), c,
+    h("div", { style: "margin-top:12px" }, "謝謝您！ Thank you!"));
+  document.body.append(box);
+  reviewTimer = setTimeout(() => box.remove(), 20000);
+}
+
+/** 邀請留評論設定 */
+function shopReviewSheet() {
+  const url = h("input", { type: "url", maxlength: 500, placeholder: "https://g.page/r/…/review", value: settings.voiceShopReviewUrl || "" });
+  const save = () => { settings.voiceShopReviewUrl = url.value.trim(); };
+  sheet("⭐ 邀請留評論", [
+    h("p", { class: "note" }, "客人說滿意（😊）之後，或沒開滿意度調查時送客的時候（30 分鐘最多一次），說「喜歡的話，歡迎掃畫面上的 QR Code 幫我們留個評論喔」，畫面中間出現評論 QR Code 20 秒（迎賓看板也會一直顯示）。英日韓客人用他的語言說。"),
+    toggleRow("邀請留評論", null, !!settings.voiceShopReview, (v) => { settings.voiceShopReview = v; }),
+    h("p", {}, "評論網址（Google 地圖「索取更多評論」的連結）"), url,
+    h("p", { class: "note" }, "Google 商家：在 Google 地圖找到自己的店 →「索取評論」或「分享評論表單」→ 複製連結貼在這裡。沒填網址只會用說的邀請。"),
+  ], [{ label: "取消" }, { label: "試試看", keepOpen: true, onClick: () => { save(); showReviewQr(true); } },
+    { label: "儲存", kind: "primary", onClick: () => { save(); toast("已儲存"); } }]);
+}
+
+/** 節日問候設定 */
+function shopHolidaySheet() {
+  const date = h("input", { type: "text", maxlength: 10, placeholder: "5/20", value: (settings.voiceShopHolidayDate || "").replace("-", "/") });
+  const text = h("input", { type: "text", maxlength: 30, placeholder: "週年慶快樂", value: settings.voiceShopHolidayText || "" });
+  const hol = holidayOf(Date.now(), settings.voiceShopHolidayDate, settings.voiceShopHolidayText);
+  sheet("🎊 節日問候", [
+    h("p", { class: "note" }, "節日當天歡迎光臨前面加祝福（「新年快樂，恭喜發財，歡迎光臨」），送客時加一句（「祝您中秋節快樂」），迎賓看板也會顯示。英日韓客人用他的語言（Happy New Year!）。內建：元旦、春節（除夕到初五）、元宵、情人節、兒童節、母親節、端午、父親節、中秋、聖誕節、跨年。農曆節日算到 2030 年。"),
+    toggleRow("節日問候", null, settings.voiceShopHoliday !== false, (v) => { settings.voiceShopHoliday = v; }),
+    h("p", {}, hol ? `今天：${hol.emoji} ${hol.zh}` : "今天不是節日"),
+    h("h3", {}, "自訂節日（週年慶、開幕紀念日…）"),
+    h("p", {}, "日期（例如 5/20）"), date, h("p", {}, "祝福（例如：週年慶快樂）"), text,
+  ], [{ label: "取消" }, { label: "儲存", kind: "primary", keepOpen: true, onClick: () => {
+    const d = parseHolidayDate(date.value);
+    if (d === null) { toast("看不懂日期，請寫成 5/20"); return; }
+    settings.voiceShopHolidayDate = d; settings.voiceShopHolidayText = text.value.trim().slice(0, 30);
+    closeSheet(); toast("已儲存");
+  } }]);
+}
+
+/** 訂位接待：訂位清單；新增、到了、刪除 */
+function shopReserveSheet() {
+  const res = engine.reservations, today = dayKeyOf(Date.now());
+  const name = h("input", { type: "text", maxlength: 12, placeholder: "姓名（例如：王先生）" });
+  const time = h("input", { type: "time", value: "19:00" });
+  const note = h("input", { type: "text", maxlength: 40, placeholder: "備註（可不填，例如：靠窗、兒童椅）" });
+  let day = 0, size = 2;
+  const list = res.all();
+  sheet("📅 訂位接待", [
+    h("p", { class: "note" }, "輸入訂位（姓名、時間、人數）。客人到了：認得臉的熟客（熟客名單有名字）在訂位前後 1 小時內來 → 自動說「王先生您好，您 7 點 4 位的訂位已經準備好了，馬上幫您帶位」；客人說「我有訂位，姓王」（要打開字幕）→ 對得上就帶位，對不上請店員確認。都會叮咚、推播給店員。過了 15 分鐘還沒到會推播提醒。"),
+    toggleRow("訂位接待", null, settings.voiceShopReserve !== false, (v) => { settings.voiceShopReserve = v; }),
+    h("h3", {}, `訂位（${list.length}）`),
+    ...(list.length ? list.map((r) => h("button", { class: "item", onclick: () => {
+      closeSheet();
+      sheet(resLabel(r), [h("p", {}, r.arrived ? "已到" : "還沒到")], [
+        { label: "刪除", kind: "danger", onClick: () => { res.remove(r.id); shopReserveSheet(); } },
+        { label: r.arrived ? "改回未到" : "到了", kind: "primary", onClick: () => { res.setArrived(r.id, !r.arrived); shopReserveSheet(); } },
+      ]);
+    } }, (r.arrived ? "✅ " : "📅 ") + (r.day === today ? "今天" : r.day.slice(5).replace("-", "/")) + " " + resLabel(r))) : [h("p", { class: "note" }, "還沒有訂位")]),
+    h("h3", {}, "新增訂位"),
+    name, h("div", { class: "row" }, h("div", { class: "label" }, "時間"), time), note,
+    h("div", { class: "row" }, h("div", { class: "label" }, "哪一天"), pick([[0, "今天"], [1, "明天"], [2, "後天"]], 0, (v) => { day = Number(v); })),
+    h("div", { class: "row" }, h("div", { class: "label" }, "幾位"), pick([1, 2, 3, 4, 5, 6, 8, 10].map((n) => [n, `${n}`]), 2, (v) => { size = Number(v); })),
+  ], [{ label: "關閉" }, { label: "新增", kind: "primary", keepOpen: true, onClick: () => {
+    const n = name.value.trim();
+    if (!n) { toast("請輸入姓名"); return; }
+    if (!/^\d{2}:\d{2}$/.test(time.value)) { toast("請選時間"); return; }
+    res.add(n, dayKeyOf(Date.now() + day * 86400000), time.value, size, note.value);
+    closeSheet(); toast("已新增"); shopReserveSheet();
+  } }]);
+}
+
+/** 櫃台禁區（員工區）：在畫面上畫出不讓客人進去的格子 */
+function shopZoneSheet() {
+  const n = (settings.voiceShopZoneCells || "").split("").filter((x) => x === "1").length;
+  sheet("🚫 櫃台禁區提醒", [
+    h("p", { class: "note" }, "在畫面上把櫃台後面、倉庫門口等員工區塗起來。不是店員的人（店員要登記在人臉名單）走進去 2 秒：營業中說「不好意思，這裡是員工區喔，需要幫忙請找店員」，叮咚、推播給店員；打烊後推播「🚨 打烊後有人進入員工區」。人還在的話每分鐘再提醒一次。看的是人的身體中心點在哪一格。"),
+    toggleRow("櫃台禁區提醒", null, !!settings.voiceShopZone, (v) => { settings.voiceShopZone = v; }),
+    toggleRow("營業中用說的提醒客人", "關掉的話只叮咚、推播給店員", settings.voiceShopZoneSay !== false, (v) => { settings.voiceShopZoneSay = v; }),
+    h("p", {}, n ? `已畫 ${n} 格` : "還沒畫禁區"),
+  ], [{ label: "關閉" }, { label: "清除禁區", kind: "danger", onClick: () => { settings.voiceShopZoneCells = ""; toast("已清除"); } },
+    { label: "畫禁區", kind: "primary", onClick: () => {
+      let got = false;
+      engine.zoneShotWanted = (c) => { got = true; zoneEditor(c); };
+      setTimeout(() => { if (!got) { engine.zoneShotWanted = null; toast("拿不到畫面：請先打開商店模式、鏡頭開著", 3500); } }, 4000);
+    } }]);
+}
+
+function zoneEditor(shot) {
+  const cells = (settings.voiceShopZoneCells || "").length === ZONE_COLS * ZONE_ROWS ? settings.voiceShopZoneCells.split("") : Array(ZONE_COLS * ZONE_ROWS).fill("0");
+  const cv = h("canvas", { style: "width:100%;height:auto;touch-action:none;border-radius:8px;display:block" });
+  cv.width = shot.width; cv.height = shot.height;
+  const g = cv.getContext("2d");
+  const draw = () => {
+    g.drawImage(shot, 0, 0);
+    const cw = cv.width / ZONE_COLS, ch = cv.height / ZONE_ROWS;
+    g.fillStyle = "#ff3b3088";
+    cells.forEach((v, i) => { if (v === "1") g.fillRect((i % ZONE_COLS) * cw, Math.floor(i / ZONE_COLS) * ch, cw, ch); });
+    g.strokeStyle = "#ffffffaa"; g.lineWidth = Math.max(1, cv.width / 400);
+    g.beginPath();
+    for (let k = 1; k < ZONE_COLS; k++) { g.moveTo(k * cw, 0); g.lineTo(k * cw, cv.height); }
+    for (let r = 1; r < ZONE_ROWS; r++) { g.moveTo(0, r * ch); g.lineTo(cv.width, r * ch); }
+    g.stroke();
+  };
+  let paintTo = "1", last = -1, down = false;
+  const cellAt = (e) => {
+    const b = cv.getBoundingClientRect();
+    const k = Math.min(ZONE_COLS - 1, Math.max(0, Math.floor((e.clientX - b.left) / b.width * ZONE_COLS)));
+    const r = Math.min(ZONE_ROWS - 1, Math.max(0, Math.floor((e.clientY - b.top) / b.height * ZONE_ROWS)));
+    return r * ZONE_COLS + k;
+  };
+  cv.onpointerdown = (e) => { down = true; cv.setPointerCapture?.(e.pointerId); const i = cellAt(e); paintTo = cells[i] === "1" ? "0" : "1"; cells[i] = paintTo; last = i; draw(); };
+  cv.onpointermove = (e) => { if (!down) return; const i = cellAt(e); if (i !== last) { cells[i] = paintTo; last = i; draw(); } };
+  cv.onpointerup = cv.onpointercancel = () => { down = false; };
+  draw();
+  sheet("🚫 畫禁區", [h("p", { class: "note" }, "點格子（或用手指拖過去）塗紅色 = 員工區；再點一次取消。"), cv],
+    [{ label: "取消" }, { label: "儲存", kind: "primary", onClick: () => {
+      const s = cells.join(""), any = s.includes("1");
+      settings.voiceShopZoneCells = any ? s : "";
+      if (any) settings.voiceShopZone = true;
+      toast(any ? "已儲存，櫃台禁區提醒已打開" : "已清除禁區");
+    } }]);
 }
 
 /** 熟客名單：來過 2 次以上（或取了名字）的客人；點一下取名字或刪除 */
@@ -1212,6 +1349,8 @@ function showSettings() {
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: signSheet }, "🖥️ 迎賓看板"), h("button", { class: "btn", onclick: () => heatmapSheet(1) }, "🔥 人潮熱區圖")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: () => staffClockSheet(0) }, "🕘 店員打卡"), h("button", { class: "btn", onclick: shopPetSheet }, "🐾 寵物入店提醒")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopSurveySheet }, "😊 滿意度調查"), h("button", { class: "btn", onclick: shopStampSheet }, "🎂 生日・🎁 集點")),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopReserveSheet }, "📅 訂位接待"), h("button", { class: "btn", onclick: shopHolidaySheet }, "🎊 節日問候")),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopZoneSheet }, "🚫 櫃台禁區"), h("button", { class: "btn", onclick: shopReviewSheet }, "⭐ 邀請留評論")),
     h("div", { class: "row" }, h("div", { class: "label" }, "　🈵 客滿提醒", h("span", { class: "sub" }, "畫面上的客人超過幾位，新來的客人就說「不好意思，目前客滿」（開了排隊叫號會請他取號），並推播給店員（10 分鐘一次）。只算鏡頭看得到的人")),
       pick([[0, "不限"], [5, "5 位"], [10, "10 位"], [20, "20 位"], [30, "30 位"]], +settings.voiceShopCapacity || 0, (v) => { settings.voiceShopCapacity = Number(v); })),
     tg("voiceShopLoiter", "　👀 徘徊提醒", "同一個地方一直有人（不是店員）超過設定的時間 → 推播給店員；營業中會親切地說「您好，需要幫忙嗎？歡迎進來看看」。適合鏡頭對著門口、騎樓、櫃台外；店裡有座位、客人會坐很久的不適合（會一直提醒）"),

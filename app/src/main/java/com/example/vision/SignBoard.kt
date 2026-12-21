@@ -96,6 +96,7 @@ class SignBoard(
         if (voice.signWifi.isNotBlank()) qrBox(wifiQr(voice.signWifi, voice.signWifiPass),
             "📶 Wi-Fi：${voice.signWifi}" + if (voice.signWifiPass.isNotEmpty()) "\n密碼：${voice.signWifiPass}" else "")
         if (voice.signUrl.isNotBlank()) qrBox(voice.signUrl, voice.signUrlLabel.ifBlank { "掃描看更多" })
+        if (voice.shopReview && voice.shopReviewUrl.isNotBlank()) qrBox(voice.shopReviewUrl.trim(), "⭐ 幫我們留評論")
         page.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         r.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -147,6 +148,7 @@ class SignBoard(
         val lang = e?.guestLang() ?: "zh"
         welcome.text = if (lang != "zh") WELCOME[lang] else WELCOME.values.elementAt((tick / 4) % WELCOME.size)
         val lines = voice.signText.ifBlank { voice.shopAnnounceText }.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            .let { l -> e?.holiday()?.let { h -> listOf("${h.emoji} ${h.zh}") + l } ?: l }
         line.text = if (lines.isEmpty()) "" else lines[(tick / 6) % lines.size]
         line.visibility = if (lines.isEmpty()) View.GONE else View.VISIBLE
         val q = e?.queue

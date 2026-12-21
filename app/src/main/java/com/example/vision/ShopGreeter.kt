@@ -37,6 +37,8 @@ class ShopGreeter {
         }
 
         /** 客人要找店員的說法（沒開 AI 回覆時用） */
+        /** 客人說有訂位 */
+        val RESERVE_WORDS = Regex("訂位|有訂|預約|訂了位|(?i)\\b(reservation|reserved|booking|booked)\\b|予約|예약")
         val STAFF_WORDS = Regex("店員|服務生|服務人員|有人在嗎|結帳|買單|老闆在|(?i)\\b(staff|excuse me|check,? please|the bill|anyone here)\\b|すみません|店員さん|お会計|저기요|직원|계산")
 
         /** 拿號碼、叫下一號、問排到哪裡（沒開 AI 回覆時用） */
