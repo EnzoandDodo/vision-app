@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <title>簡報後台：客人的問題</title>
+<script src="js/deck-cloud.js"></script>
 <style>
   :root { --ink:#14213d; --orange:#fca311; --bg:#f6f4ef; --mute:#6b7280; }
   * { box-sizing:border-box; }
@@ -27,6 +28,14 @@
   textarea { width:100%; min-height:70px; font:inherit; font-size:16px; border:2px solid #cbd5e1; border-radius:10px; padding:8px 10px; resize:vertical; }
   .row { display:flex; gap:8px; justify-content:flex-end; margin-top:8px; }
   .empty { text-align:center; color:var(--mute); padding:60px 0; font-size:18px; }
+  .status { border-radius:10px; padding:8px 12px; margin:0 0 14px; font-size:15px; background:#e0f2fe; }
+  .status.warn { background:#fef3c7; }
+  .link { background:#fff; border:2px dashed #94a3b8; border-radius:14px; padding:12px 16px; margin-bottom:18px; display:none; gap:16px; align-items:center; flex-wrap:wrap; }
+  .link.on { display:flex; }
+  .link canvas { width:150px; height:150px; image-rendering:pixelated; }
+  .link .txt { flex:1; min-width:220px; font-size:14px; line-height:1.6; }
+  .link .row { justify-content:flex-start; flex-wrap:wrap; }
+  .tag { font-size:12px; background:#fde68a; border-radius:6px; padding:1px 6px; }
   #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--ink); color:#fff; padding:10px 18px; border-radius:10px; opacity:0; transition:opacity .2s; pointer-events:none; }
   #toast.on { opacity:1; }
 </style>
@@ -34,6 +43,7 @@
 <body>
 <header>
   <h1>📋 簡報後台：客人的問題</h1>
+  <button id="linkBtn">📱 其他裝置</button>
   <button id="csv">匯出 CSV</button>
   <button id="clear">清除已回答</button>
   <button onclick="location.href='shop-deck.html'">回簡報</button>
@@ -41,54 +51,84 @@
 <main>
   <p class="note">介紹簡報的鸚鵡答不出來（或連不上 AI）的問題會記在這裡，並跟客人說「等一下請店員為您說明」。<br>
   在下面補上答案按「儲存」：之後有人再問類似的問題，鸚鵡就會照你的答案說明。<br>
-  問題只存在<b>這台播放簡報的裝置</b>（這個瀏覽器）；主程式設定裡有打開推播的話，有新問題也會推播通知。</p>
+  問題存在雲端：用「📱 其他裝置」的連結打開，換台手機或電腦也看得到。主程式設定裡有打開推播的話，有新問題也會推播通知。</p>
+  <p id="status" class="status">連線中…</p>
+  <div id="link" class="link">
+    <canvas id="qr" width="150" height="150"></canvas>
+    <div class="txt">
+      <b>讓其他裝置連上這個後台</b><br>
+      用手機相機掃左邊的 QR Code，或把連結傳給自己。<b>播放簡報的那台裝置也要打開一次「簡報連結」</b>，客人的問題才會存到同一個後台。<br>
+      <span style="color:#b91c1c">連結裡有這家店的鑰匙，拿到的人都看得到、改得到問題，不要貼到公開的地方。</span>
+      <div class="row"><button id="copyAdmin">複製後台連結</button><button id="copyDeck">複製簡報連結</button></div>
+    </div>
+  </div>
   <div class="tabs"><button data-f="todo" class="on">待回答</button><button data-f="done">已回答</button><button data-f="all">全部</button></div>
   <div id="list"></div>
 </main>
 <div id="toast"></div>
-<script>
-  const KEY = "shopDeckQuestions";
-  const load = () => { try { const a = JSON.parse(localStorage.getItem(KEY) || "[]"); return Array.isArray(a) ? a : []; } catch { return []; } };
-  const save = (a) => localStorage.setItem(KEY, JSON.stringify(a));
-  let filter = "todo";
-  const toast = (t) => { const el = document.getElementById("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 1800); };
+<script type="module">
+  import { qrCanvas } from "./js/sign.js";
+  const C = window.DeckCloud;
+  let filter = "todo", items = [];
+  const toast = (t) => { const el = document.getElementById("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 2200); };
   const fmt = (ms) => new Date(ms).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
   const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  const answered = (x) => !!(x.answer && String(x.answer).trim());
+  async function reload() {
+    const res = await C.list();
+    items = res.items;
+    const st = document.getElementById("status");
+    st.className = "status" + (res.cloud ? "" : " warn");
+    st.textContent = res.cloud ? "☁️ 已連上雲端，換台裝置也看得到（每 30 秒自動更新）"
+      : res.localOnly ? "⚠️ 雲端還沒設定好：問題暫時只存在播放簡報的這台裝置"
+      : "⚠️ 連不上雲端（" + res.error + "），先顯示上次的資料";
+    draw();
+  }
+  const act = async (fn, ok) => { try { await fn(); if (ok) toast(ok); } catch (e) { toast("沒存到雲端：" + e.message); } await reload(); };
   function draw() {
-    const all = load().slice().reverse();
-    const list = all.filter((x) => filter === "all" || (filter === "done") === !!(x.answer && x.answer.trim()));
+    const all = items.slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+    const list = all.filter((x) => filter === "all" || (filter === "done") === answered(x));
     const box = document.getElementById("list");
     box.replaceChildren();
-    const todo = all.filter((x) => !(x.answer && x.answer.trim())).length;
-    document.querySelector('[data-f="todo"]').textContent = `待回答（${todo}）`;
+    document.querySelector('[data-f="todo"]').textContent = `待回答（${all.filter((x) => !answered(x)).length}）`;
     if (!list.length) { box.append(el("div", { className: "empty", textContent: filter === "todo" ? "目前沒有待回答的問題 🎉" : "沒有資料" })); return; }
     for (const x of list) {
-      const ta = el("textarea", { value: x.answer || "", placeholder: "輸入要跟客人說明的答案（鸚鵡下次會照這個說）" });
-      const done = !!(x.answer && x.answer.trim());
-      box.append(el("div", { className: "q" + (done ? " done" : "") },
+      const ta = el("textarea", { value: x.answer || "", placeholder: x.pending ? "這題還沒送到雲端，送上去之後才能補答案" : "輸入要跟客人說明的答案（鸚鵡下次會照這個說）", disabled: !!x.pending });
+      box.append(el("div", { className: "q" + (answered(x) ? " done" : "") },
         el("div", { className: "meta" },
           el("span", { textContent: "🕒 " + fmt(x.at) }),
           el("span", { textContent: "📄 第 " + (x.page || "?") + " 頁" }),
           el("span", { textContent: (x.count || 1) > 1 ? `🔁 問了 ${x.count} 次` : "" }),
-          el("span", { textContent: x.why ? "原因：" + x.why : "" })),
+          el("span", { textContent: x.why ? "原因：" + x.why : "" }),
+          x.pending ? el("span", { className: "tag", textContent: "還沒上傳" }) : ""),
         el("div", { className: "text", textContent: "「" + x.q + "」" }),
         x.said ? el("p", { className: "said", textContent: "鸚鵡當時說：" + x.said }) : "",
         ta,
         el("div", { className: "row" },
-          el("button", { textContent: "刪除", onclick: () => { if (!confirm("刪除這個問題？")) return; save(load().filter((y) => y.id !== x.id)); draw(); } }),
-          el("button", { className: "pri", textContent: "儲存", onclick: () => { const a = load(); const y = a.find((z) => z.id === x.id); if (y) { y.answer = ta.value.trim(); y.answeredAt = Date.now(); save(a); } toast(ta.value.trim() ? "已儲存，鸚鵡會照這個回答" : "已清掉答案"); draw(); } }))));
+          el("button", { textContent: "刪除", onclick: () => { if (confirm("刪除這個問題？")) act(() => C.remove(x.id), "已刪除"); } }),
+          el("button", { className: "pri", textContent: "儲存", disabled: !!x.pending, onclick: () => act(() => C.answer(x.id, ta.value.trim()), ta.value.trim() ? "已儲存，鸚鵡會照這個回答" : "已清掉答案") }))));
     }
   }
   for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => { filter = b.dataset.f; for (const c of document.querySelectorAll(".tabs button")) c.classList.toggle("on", c === b); draw(); };
-  document.getElementById("clear").onclick = () => { const a = load(); const n = a.filter((x) => x.answer && x.answer.trim()).length; if (!n) { toast("沒有已回答的問題"); return; } if (!confirm(`清除 ${n} 個已回答的問題？鸚鵡就不會再用這些答案。`)) return; save(a.filter((x) => !(x.answer && x.answer.trim()))); draw(); };
+  document.getElementById("clear").onclick = () => { const n = items.filter(answered).length; if (!n) { toast("沒有已回答的問題"); return; } if (confirm(`清除 ${n} 個已回答的問題？鸚鵡就不會再用這些答案。`)) act(() => C.clearAnswered(), "已清除"); };
   document.getElementById("csv").onclick = () => {
     const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
-    const rows = [["時間", "頁", "次數", "問題", "鸚鵡說", "原因", "答案"], ...load().map((x) => [fmt(x.at), x.page, x.count || 1, x.q, x.said, x.why, x.answer])];
+    const rows = [["時間", "頁", "次數", "問題", "鸚鵡說", "原因", "答案"], ...items.map((x) => [fmt(x.at), x.page, x.count || 1, x.q, x.said, x.why, x.answer])];
     const blob = new Blob(["\ufeff" + rows.map((r) => r.map(q).join(",")).join("\r\n")], { type: "text/csv" });
     const a = el("a", { href: URL.createObjectURL(blob), download: "客人的問題.csv" }); document.body.append(a); a.click(); a.remove();
   };
-  addEventListener("storage", (e) => { if (e.key === KEY) draw(); });   // 簡報在另一個分頁記了新問題
-  draw();
+  // 其他裝置：QR Code ＋ 複製連結
+  const copy = async (t, ok) => { try { await navigator.clipboard.writeText(t); toast(ok); } catch { prompt("複製這個連結：", t); } };
+  document.getElementById("linkBtn").onclick = async () => {
+    const box = document.getElementById("link");
+    box.classList.toggle("on");
+    if (box.classList.contains("on")) { const c = await qrCanvas(C.linkFor("deck-questions.html"), 300); const q = document.getElementById("qr"); q.width = c.width; q.height = c.height; q.getContext("2d").drawImage(c, 0, 0); }
+  };
+  document.getElementById("copyAdmin").onclick = () => copy(C.linkFor("deck-questions.html"), "已複製後台連結");
+  document.getElementById("copyDeck").onclick = () => copy(C.linkFor("shop-deck.html"), "已複製簡報連結：在播放簡報的裝置打開一次");
+  setInterval(() => { if (!document.hidden && !document.activeElement?.matches("textarea")) reload(); }, 30000);
+  addEventListener("visibilitychange", () => { if (!document.hidden) reload(); });
+  reload();
 </script>
 </body>
 </html>

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="js/to-safari.js"></script>
+<script src="js/deck-cloud.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14213D">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -144,6 +145,19 @@
   #parrot.say .bubble { opacity:1; transform:none; }
   #parrot .snap { transform:scaleX(-1); position:absolute; top:84px; right:6px; width:72px; height:72px; object-fit:cover; border-radius:50%; border:3px solid #fff; box-shadow:0 3px 10px #0006; animation:snapIn .4s cubic-bezier(.2,.9,.3,1.3); }
   @keyframes snapIn { from { transform:scaleX(-1) scale(.2); opacity:0; } }
+  /* 聽到的話（語音轉文字）：鸚鵡下方，邊說邊出字 */
+  #parrot .heard { position:absolute; top:86px; right:4px; max-width:min(60vw, 460px); background:#14213Dee; color:#fff; font:600 16px/1.4 "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+    padding:7px 12px; border-radius:12px; border:2px solid #fff; box-shadow:0 3px 10px #0005; overflow-wrap:anywhere;
+    /* 平常縮在鸚鵡身上看不到；有聲音才從鸚鵡飛出來，講完再縮回鸚鵡 */
+    transform-origin:calc(100% - 34px) -48px; transform:scale(.04); opacity:0; visibility:hidden;
+    transition:transform .45s cubic-bezier(.55,0,.8,.3), opacity .35s .1s, visibility 0s .45s; }
+  #parrot .heard.on { transform:none; opacity:1; visibility:visible; transition:transform .42s cubic-bezier(.2,.9,.3,1.25), opacity .15s, visibility 0s; }
+  #parrot .heard.live { border-color:#4ade80; }
+  #parrot.gulp svg { animation:gulp .4s ease-out; }   /* 文字框縮回來：鸚鵡把它「吞」回去 */
+  @keyframes gulp { 0% { transform:scale(1); } 45% { transform:scale(1.18) rotate(-6deg); } 100% { transform:scale(1); } }
+  #parrot .heard .who { color:#fca311; margin-right:4px; }
+  #parrot:has(.snap) .heard { top:164px; transform-origin:calc(100% - 34px) -126px; }
+  @media (max-width:900px), (max-height:500px) { #parrot .heard { top:52px; font-size:13px; padding:4px 9px; max-width:62vw; transform-origin:calc(100% - 22px) -26px; } #parrot:has(.snap) .heard { top:100px; transform-origin:calc(100% - 22px) -74px; } }
   @media (max-width:900px), (max-height:500px) { #parrot .snap { top:50px; width:44px; height:44px; } }
   #parrot .jaw { transform-origin:31px 41px; }
   #parrot.talk .jaw { animation:jaw .18s ease-in-out infinite alternate; }
@@ -394,6 +408,7 @@
 </div>
 <div id="parrot" aria-hidden="true">
   <div class="bubble"></div>
+  <div class="heard" role="status" aria-live="polite"></div>
   <svg viewBox="0 0 80 80">
     <path d="M50 74 C60 70 66 58 62 46 L54 30 C50 22 42 18 34 20 C40 30 44 44 40 60 C38 68 42 74 50 74 Z" fill="#1E9E5A"/>
     <path d="M56 72 L64 79 L52 76 Z M50 74 L52 80 L44 76 Z" fill="#1565C0"/>
@@ -905,6 +920,21 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const micBtn = document.getElementById("mic");
   let rec = null, listenOn = false, listening = false;
+  // 聽到的話顯示在鸚鵡下方：說的時候一個字一個字出來（綠框），說完停 6 秒再淡掉
+  const heardEl = parrot.querySelector(".heard");
+  let heardTimer = 0;
+  function showHeard(t, final) {
+    if (!t) return;
+    heardEl.replaceChildren(Object.assign(document.createElement("span"), { className: "who", textContent: "🎤" }), t);
+    heardEl.classList.add("on"); heardEl.classList.toggle("live", !final);
+    clearTimeout(heardTimer);
+    heardTimer = setTimeout(hideHeard, final ? 6000 : 4000);
+  }
+  function hideHeard() {
+    if (!heardEl.classList.contains("on")) return;
+    heardEl.classList.remove("on", "live");
+    setTimeout(() => { parrot.classList.add("gulp"); setTimeout(() => parrot.classList.remove("gulp"), 420); }, 380);
+  }
   function updMic() {
     if (!SR) { micBtn.hidden = true; return; }
     micBtn.classList.toggle("on", listening);
@@ -924,6 +954,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
         for (let k = e.resultIndex; k < e.results.length; k++) {
           const t = e.results[k][0].transcript.replace(/\s/g, "");
           if (isEcho(t)) continue;                                   // 自己的聲音，不理
+          showHeard(t, e.results[k].isFinal);
           if (speaking && t.length >= 2) bargeIn();                  // 念到一半客人開口：停下來
           if (e.results[k].isFinal) heard(t);
         }
@@ -973,20 +1004,15 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
 只輸出一個 JSON 物件：{"text": "要念的回答", "page": 頁碼數字, "known": true 或 false}
 ${ownerQA()}簡報內容：
 ${deckText()}`;
-  // ---- 不明白的問題：記在這台裝置（後台 deck-questions.html 看、補答案），有開推播就通知店員 ----
-  const Q_KEY = "shopDeckQuestions";
-  const loadQ = () => { try { const a = JSON.parse(localStorage.getItem(Q_KEY) || "[]"); return Array.isArray(a) ? a : []; } catch { return []; } };
+  // ---- 不明白的問題：存到雲端（後台 deck-questions.html 換台裝置也看得到、補答案），有開推播就通知店員 ----
+  DeckCloud.refresh(); setInterval(() => { if (!document.hidden) DeckCloud.refresh(); }, 5 * 60000);   // 拿店家補的答案
   /** 店家在後台補的答案：下次有人問，AI 就照這個說明 */
   function ownerQA() {
-    const done = loadQ().filter((x) => x.answer && x.answer.trim()).slice(-40);
+    const done = DeckCloud.answered().slice(-40);
     return done.length ? "店家補充的問答（照這個回答）：\n" + done.map((x) => `問：${x.q}\n答：${x.answer.trim()}`).join("\n").slice(0, 8000) + "\n" : "";
   }
   function recordQuestion(q, said, why) {
-    const list = loadQ();
-    const same = list.find((x) => !x.answer && x.q.replace(/\s/g, "") === q.replace(/\s/g, ""));
-    if (same) { same.count = (same.count || 1) + 1; same.at = Date.now(); }
-    else list.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), q, at: Date.now(), page: cur + 1, said: said || "", why, count: 1, answer: "" });
-    try { localStorage.setItem(Q_KEY, JSON.stringify(list.slice(-300))); } catch { /* 存不下 */ }
+    DeckCloud.add({ q, said, why, page: cur + 1 });
     try {   // 主程式設定裡有打開推播：順便通知店員
       const st = JSON.parse(localStorage.getItem("settings") || "{}");
       if (st.pushEnabled && st.pushTopic) {

@@ -163,6 +163,25 @@ jobs:
             if [ -n "$v" ]; then printf '%s' "$v" | $W pages secret put "$k" --project-name "$PROJECT" >/dev/null && echo "已設定 $k"
             else echo "::notice::沒有設定 $k，內建的這個 AI 不能用（使用者要自己填金鑰）"; fi
           done
+          # 介紹簡報「客人的問題」存雲端：建立 Cloudflare KV（已經有就沿用），綁到這個網站叫 DECK_Q
+          # API 權杖要多一個權限「Workers KV Storage: Edit」；沒有的話問題先只存在播放簡報的裝置
+          CF="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          NS=vision-app-deck-questions
+          ns_list=$(curl -s -H "$AUTH" "$CF/storage/kv/namespaces?per_page=100")
+          ns_id=$(echo "$ns_list" | jq -r --arg t "$NS" '.result[]? | select(.title==$t) | .id' | head -1)
+          if [ -z "$ns_id" ]; then
+            made=$(curl -s -X POST -H "$AUTH" -H "content-type: application/json" "$CF/storage/kv/namespaces" -d "{\"title\":\"$NS\"}")
+            ns_id=$(echo "$made" | jq -r '.result.id // empty')
+            if [ -z "$ns_id" ]; then echo "建立 KV 失敗：$(echo "$made" | jq -c '.errors')（列出 KV：$(echo "$ns_list" | jq -c '.errors')）"; fi
+          fi
+          if [ -n "$ns_id" ]; then
+            bind=$(curl -s -X PATCH -H "$AUTH" -H "content-type: application/json" "$CF/pages/projects/$PROJECT" \
+              -d "{\"deployment_configs\":{\"production\":{\"kv_namespaces\":{\"DECK_Q\":{\"namespace_id\":\"$ns_id\"}}},\"preview\":{\"kv_namespaces\":{\"DECK_Q\":{\"namespace_id\":\"$ns_id\"}}}}}")
+            echo "KV 綁定 DECK_Q：$(echo "$bind" | jq -c '{success, errors}')"
+          else
+            echo "::warning::沒辦法建立 Cloudflare KV（API 權杖要加「Workers KV Storage: Edit」權限），簡報後台的問題先只存在播放簡報的裝置"
+          fi
           # 在 web/ 裡部署：functions/（/api/ai 轉接）才會一起上傳
           $W pages deploy dist --project-name "$PROJECT" --branch main --commit-dirty=true | tee deploy.log
           url=$(grep -o 'https://[a-z0-9.-]*\.pages\.dev' deploy.log | tail -1)
