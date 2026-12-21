@@ -238,6 +238,8 @@ class VisionService : LifecycleService(), VisionEngine.CameraActions {
         Notifier.createChannels(this)
         engine = VisionEngine(applicationContext)
         engine.cameraActions = this
+        engine.remoteShare.labels = { if (useFrontCamera) listOf("前鏡頭", "後鏡頭") else listOf("後鏡頭", "前鏡頭") }
+        engine.syncRemoteShare()
         if (engine.sound.enabled) engine.startSound()
         startInForeground()
         ContextCompat.registerReceiver(

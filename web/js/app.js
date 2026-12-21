@@ -12,6 +12,7 @@ import { idb } from "./storage.js";
 import { personMemory } from "./memory.js";
 import { labelOf, dayTotal, KEEP_DAYS } from "./customers.js";
 import { playChime } from "./chime.js";
+import { ShareSender, newCode, viewUrl } from "./share.js";
 import { voicePrints, SPEAKER_MB, MIN_SAMPLES, MAX_SAMPLES } from "./voiceprint.js";
 import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
 import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
@@ -36,6 +37,21 @@ cam.frameCtx = cam.frameCanvas.getContext("2d", { willReadFrequently: true });
 let last = null;          // 最後一次的辨識結果
 let running = false, busy = false, wakeLock = null;
 
+// ---------------- 遠端觀看：把鏡頭畫面分享給另一台手機 ----------------
+const remote = new ShareSender();
+remote.onChange = () => {
+  const n = remote.viewers;
+  let el = document.getElementById("remoteIndicator");
+  if (!el) { el = h("div", { id: "remoteIndicator", style: "background:#c0392bcc;color:#fff;padding:2px 8px;border-radius:6px;font-size:13px;margin-top:4px" }); document.getElementById("topRight").append(el); }
+  el.hidden = !n;
+  el.textContent = `👁️ 遠端觀看中（${n}）`;
+};
+function shareCode() { if (!settings.shareCode) settings.shareCode = newCode(); return settings.shareCode; }
+async function syncShare() {
+  if (settings.shareOn) { try { await remote.start(settings.pushServer, shareCode()); } catch (e) { toast("遠端觀看開不起來：" + (e.message || e)); } }
+  else remote.stop();
+}
+
 // ---------------- 相機 ----------------
 async function startCamera() {
   stopCamera();
@@ -48,6 +64,7 @@ async function startCamera() {
   });
   cam.stream = stream;
   cam.track = stream.getVideoTracks()[0];
+  remote.setTrack(cam.track, cam.facing === "user" ? "前鏡頭" : "後鏡頭");
   video.srcObject = stream;
   await video.play().catch(() => {});
   const c = cam.track.getCapabilities?.() || {};
@@ -934,6 +951,18 @@ function showSettings() {
       try { toast("已送出（" + await push("VisionApp 測試", "這是測試通知，收到代表設定成功。") + "）"); } catch (e) { toast("失敗：" + e.message); }
     } }, "傳送測試通知")),
 
+    h("h3", {}, "📺 遠端觀看"),
+    toggleRow("分享畫面給遠端手機", "另一台手機用瀏覽器打開連結（或輸入配對碼）就能即時看這個鏡頭；點對點加密、不錄影、沒有聲音。有人在看時右上角會顯示「👁️ 遠端觀看中」",
+      settings.shareOn, (v) => { settings.shareOn = v; syncShare(); }),
+    h("p", { class: "note" }, `配對碼：${shareCode()}（等於密碼，只給信任的人）。連線資訊經過「推播到家人手機」設定的 ntfy 伺服器（加密，看不到畫面）。網頁版只能分享一個鏡頭；兩邊都用行動網路時可能連不上，其中一邊連 Wi-Fi 比較穩。這個網頁要開著才能看。`),
+    h("div", { class: "buttons" },
+      h("button", { class: "btn", onclick: async () => {
+        const url = viewUrl(shareCode());
+        if (navigator.share) navigator.share({ title: "遠端觀看", url }).catch(() => {});
+        else { await navigator.clipboard?.writeText(url).catch(() => {}); toast("已複製連結：" + url); }
+      } }, "分享觀看連結"),
+      h("button", { class: "btn", onclick: () => confirmSheet("換一組配對碼？", "舊的連結和配對碼就不能看了，正在看的人也會斷線。", "換", () => { settings.shareCode = newCode(); syncShare(); toast("已換成：" + settings.shareCode); }, "primary") }, "換配對碼")),
+
     h("h3", {}, "語音播報"),
     tg("voice", "語音播報"),
     tg("voiceFamily", "家人出現時打招呼（同一人 10 分鐘一次）"),
@@ -1298,6 +1327,7 @@ async function start() {
     return;
   }
   $("start").hidden = true;
+  if (settings.shareOn) syncShare();
   showMessage("載入中…");
   await engine.init();
   running = true;

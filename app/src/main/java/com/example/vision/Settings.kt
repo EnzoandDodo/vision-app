@@ -76,6 +76,15 @@ class MoreSettings(context: Context) {
         get() = prefs.getString("push_server", "https://ntfy.sh") ?: "https://ntfy.sh"
         set(v) = prefs.edit().putString("push_server", v.trim().trimEnd('/')).apply()
 
+    /** 遠端觀看：把鏡頭畫面分享給另一台手機（預設關閉） */
+    var shareOn: Boolean
+        get() = prefs.getBoolean("share_on", false)
+        set(v) = prefs.edit().putBoolean("share_on", v).apply()
+    /** 遠端觀看的配對碼（等於密碼） */
+    var shareCode: String
+        get() = prefs.getString("share_code", null) ?: RemoteShare.newCode().also { shareCode = it }
+        set(v) = prefs.edit().putString("share_code", v).apply()
+
     /** 頻道名稱：等於密碼，知道的人都能收到通知，所以預設產生一個隨機的 */
     var pushTopic: String
         get() = prefs.getString("push_topic", null) ?: newTopic().also { pushTopic = it }

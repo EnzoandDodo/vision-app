@@ -55,6 +55,7 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onRobot(text: String?) {}                     // 房間、前方障礙物（null = 沒有）
         fun onCaption(text: String?) {}                   // 說話字幕（null = 清掉）
         fun onSecondFrame(frame: Frame?) {}               // 雙鏡頭：第二個鏡頭的結果（null = 關掉了）
+        fun onRemoteViewers(count: Int) {}                // 遠端觀看：現在有幾個人在看
     }
 
     @Volatile var listener: Listener? = null
@@ -93,6 +94,12 @@ class VisionEngine(private val context: Context) : Closeable {
     val memory = ObjectMemory(context)
     val selector = BackendSelector(context)
     val notifier = Notifier(context, more)
+    /** 遠端觀看：把前後鏡頭畫面分享給另一台手機 */
+    val remoteShare = RemoteShare(context).also { r ->
+        r.onChange = { n -> listener?.onRemoteViewers(n) }
+    }
+    /** 依設定開始／停止分享（換配對碼、換推播伺服器後也呼叫） */
+    fun syncRemoteShare() { if (more.shareOn) remoteShare.start(more.pushServer, more.shareCode) else remoteShare.stop() }
     val voice = VoiceSettings(context)
     val p7 = P7Settings(context)
     val speaker = Speaker(context, voice)
@@ -470,6 +477,7 @@ class VisionEngine(private val context: Context) : Closeable {
 
             val bitmap = toBitmap(image)
             val rotation = image.imageInfo.rotationDegrees
+            remoteShare.frame(0, bitmap, rotation)
             val r = det.detect(bitmap, rotation)
             val objects = tracker.update(r.detections)
             frameNo++
@@ -1000,6 +1008,7 @@ class VisionEngine(private val context: Context) : Closeable {
 
             val bitmap = toBitmap(image, second = true)
             val rotation = image.imageInfo.rotationDegrees
+            remoteShare.frame(1, bitmap, rotation)
             val r = det.detect(bitmap, rotation)
             val objects = s.tracker.update(r.detections)
             val fp = s.face ?: (if (faceError == null) try { FacePipeline(context, faceDb, startTrackId = 3_000_000).also { s.face = it } } catch (e: Throwable) { null } else null)
@@ -1289,5 +1298,6 @@ class VisionEngine(private val context: Context) : Closeable {
         responder.close()
         alerts.close()
         notifier.close()
+        remoteShare.close()
     }
 }

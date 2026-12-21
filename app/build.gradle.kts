@@ -79,6 +79,8 @@ dependencies {
     implementation("com.google.ai.edge.litert:litert-gpu:$litert")
     implementation("com.google.ai.edge.litert:litert-gpu-api:$litert")
 
+    // 遠端觀看（WebRTC）
+    implementation("io.getstream:stream-webrtc-android:1.3.9")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")

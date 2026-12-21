@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16305E">
+<meta name="robots" content="noindex">
+<title>遠端觀看</title>
+<link rel="icon" href="icons/icon-192.png">
+<style>
+  html, body { margin: 0; background: #0b0d12; color: #e8e8ec; font: 15px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; }
+  header { padding: 10px 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0 auto 0 0; }
+  input { background: #1a1d26; color: #fff; border: 1px solid #333846; border-radius: 8px; padding: 8px 10px; font-size: 16px; width: 12em; }
+  button { background: #2b5cd6; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-size: 15px; }
+  button.gray { background: #333846; }
+  #status { padding: 0 14px 8px; color: #f0c36b; min-height: 1.5em; }
+  #cams { display: grid; gap: 8px; padding: 0 8px 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  figure { margin: 0; position: relative; background: #000; border-radius: 10px; overflow: hidden; }
+  figure[hidden] { display: none; }
+  video { width: 100%; max-height: 80vh; display: block; background: #000; }
+  figcaption { position: absolute; left: 8px; top: 6px; background: #000a; padding: 2px 8px; border-radius: 6px; font-size: 13px; }
+  .note { color: #9a9aa0; font-size: 13px; padding: 0 14px 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📺 遠端觀看</h1>
+  <input id="code" placeholder="配對碼" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="go">觀看</button>
+  <button id="full" class="gray" hidden>全螢幕</button>
+</header>
+<div id="status"></div>
+<div id="cams"></div>
+<p class="note">輸入店裡（或家裡）那支手機「分享畫面給遠端手機」顯示的配對碼。畫面點對點加密傳送，不經過伺服器、不錄影。沒有聲音。兩邊都用行動網路時可能連不上，其中一邊連 Wi-Fi 比較穩。</p>
+<script type="module" src="js/view.js"></script>
+</body>
+</html>

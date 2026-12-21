@@ -48,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var searchStatus: TextView
     private lateinit var gestureStatus: TextView
     private lateinit var recIndicator: TextView
+    private lateinit var remoteIndicator: TextView
     private lateinit var btnRecord: Button
     private lateinit var zoomLabel: TextView
 
@@ -95,6 +96,10 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val uiListener = object : VisionEngine.Listener {
+        override fun onRemoteViewers(count: Int) = runOnUiThread {
+            remoteIndicator.text = "👁️ 遠端觀看中（$count）"
+            remoteIndicator.visibility = if (count > 0) View.VISIBLE else View.GONE
+        }
         override fun onSecondFrame(frame: VisionEngine.Frame?) = runOnUiThread {
             if (frame == null) secondOverlay.setResults(emptyList(), emptyList(), emptyMap(), 1, 1, emptyMap())
             else secondOverlay.setResults(frame.objects, frame.faces, frame.petNames, frame.frameWidth, frame.frameHeight, frame.distances)
@@ -179,6 +184,7 @@ class MainActivity : AppCompatActivity() {
         searchStatus = findViewById(R.id.searchStatus)
         gestureStatus = findViewById(R.id.gestureStatus)
         recIndicator = findViewById(R.id.recIndicator)
+        remoteIndicator = findViewById(R.id.remoteIndicator)
         btnRecord = findViewById(R.id.btnRecord)
         zoomLabel = findViewById(R.id.zoomLabel)
         setupZoomTouch()
@@ -964,6 +970,24 @@ class MainActivity : AppCompatActivity() {
         ui.toggle("聲音", null, { settings.sound }) { settings.sound = it }
         ui.toggle("陌生人出現時拍照存證", "存在這支手機的相簿 Pictures/VisionApp，不會上傳",
             { settings.strangerPhoto }) { settings.strangerPhoto = it }
+
+        ui.section("📺 遠端觀看")
+        ui.toggle("分享畫面給遠端手機",
+            "另一台手機用瀏覽器打開連結（或輸入配對碼）就能即時看；雙鏡頭開著時前後兩個畫面都看得到。點對點加密、不錄影、沒有聲音。有人在看時上方會顯示「👁️ 遠端觀看中」",
+            { more.shareOn }) { more.shareOn = it; e.syncRemoteShare() }
+        ui.note("配對碼：${more.shareCode}（等於密碼，只給信任的人）。連線資訊經過下面「推播到家人手機」的 ntfy 伺服器（加密，看不到畫面）。" +
+            "兩邊都用行動網路時可能連不上，其中一邊連 Wi-Fi 比較穩；看的時候每小時約用 0.3～1 GB 流量。App 要開著（或打開背景監看）。")
+        ui.buttons(ui.button("分享觀看連結") {
+            startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "VisionApp 遠端觀看：" + RemoteShare.viewUrl(more.shareCode))
+            }, "分享觀看連結"))
+        }, ui.button("換配對碼") {
+            ui.dismiss()
+            val c = SheetUi(this)
+            c.title("換一組配對碼？")
+            c.note("舊的連結和配對碼就不能看了，正在看的人也會斷線。")
+            c.show(SheetUi.Btn("取消"), SheetUi.Btn("換", SheetUi.Kind.PRIMARY) { more.shareCode = RemoteShare.newCode(); e.syncRemoteShare(); toast("已換成：${more.shareCode}") })
+        })
 
         ui.section("推播到家人手機（ntfy）")
         ui.toggle("開啟推播（只傳文字，不傳照片）", null, { more.pushEnabled }) { more.pushEnabled = it }
