@@ -16,6 +16,8 @@
   /* 簡報：每張 1920×1080，縮放到視窗大小。← → 或點左右半邊換頁，F 全螢幕，＋／－／0 或 Ctrl＋滾輪、兩指縮放（放大後拖曳移動），列印＝每張一頁 */
   :root { --ink:#14213D; --paper:#F7F4EE; --card:#FFFDF9; --line:#E3DBCE; --soft:#4A5568; --accent:#E8833A; --accent-ink:#A8501A; --navy-soft:#C9D3E3; }
   html, body { margin:0; height:100%; background:#0b0f1a; overflow:hidden; touch-action:none; overscroll-behavior:none; }
+  html, body, body * { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; }
+  img, svg { -webkit-user-drag:none; user-drag:none; }
   body.zoomed { cursor:grab; } body.zoomed.dragging { cursor:grabbing; }
   body { font-family:"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Heiti TC", system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
   #view { position:fixed; inset:0; overflow:hidden; }   /* 1920 寬的舞台不要把手機的網頁撐寬 */
@@ -409,6 +411,9 @@
 <nav id="path" aria-label="播放路徑"></nav>
 <div id="hint">點一下開始語音介紹・左右滑動換頁</div>
 <script>
+  // 不觸發選取：長按、雙擊、拖曳都不選字、不跳出選單
+  for (const ev of ["selectstart", "contextmenu", "dragstart"]) document.addEventListener(ev, (e) => e.preventDefault());
+  document.addEventListener("selectionchange", () => { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); });
   const slides = [...document.querySelectorAll("#stage > section")];
   const stage = document.getElementById("stage");
   const hint = document.getElementById("hint");
@@ -734,15 +739,16 @@
   /** 一句一句念（泡泡顯示正在念的那句），念完呼叫 done */
   function speakAll(lines, done) {
     const id = ++speakId;
-    speaking = true; stopListen();
-    synth?.cancel();
+    speaking = true; spokeAt = Date.now();   // 念的時候照樣聽：客人一開口就停下來聽他說
+    synth?.cancel(); tryStart();
     speakLines = lines;
     let i = 0;
     const next = () => {
       if (id !== speakId) return;
       speakPos = i;
-      if (i >= lines.length) { speaking = false; parrotQuiet(); resumeListen(); done?.(); return; }
+      if (i >= lines.length) { speaking = false; spokeAt = Date.now(); parrotQuiet(); resumeListen(); done?.(); return; }
       const t = lines[i++];
+      spokeAt = Date.now();
       parrotLive(t);
       let ended = false;
       const end = () => { if (!ended) { ended = true; clearTimeout(guard); setTimeout(next, 150); } };
@@ -755,7 +761,25 @@
     };
     next();
   }
-  function stopSpeak() { speakId++; speaking = false; synth?.cancel(); parrotQuiet(); resumeListen(); }
+  function stopSpeak() { speakId++; speaking = false; spokeAt = Date.now(); synth?.cancel(); parrotQuiet(); resumeListen(); }
+  let spokeAt = 0;
+  /** 麥克風聽到的是不是鸚鵡自己念的話（喇叭的回音）：字大多出現在正在念／剛念完的句子裡就當回音 */
+  function isEcho(t) {
+    if (!speakLines || !speaking && Date.now() - spokeAt > 1000) return false;   // 念完 1 秒後就不算回音（客人常照著剛聽到的話說）
+    const near = speakLines.slice(Math.max(0, speakPos - 2), speakPos + 1).join("");
+    const chars = [...t.replace(/[\s，。！？、,.!?]/g, "")];
+    if (!chars.length) return true;
+    return chars.filter((c) => near.includes(c)).length / chars.length >= 0.6;
+  }
+  /** 說話說到一半被打斷：馬上停嘴，聽客人說 */
+  function bargeIn() {
+    if (introRunning) introRunning = false;
+    speakId++; speaking = false; spokeAt = 0; synth?.cancel();
+    parrotLive("👂 請說，我在聽…");
+    clearTimeout(bargeTimer);
+    bargeTimer = setTimeout(() => { if (!speaking && !asking) parrotQuiet(); }, 6000);   // 結果沒說什麼
+  }
+  let bargeTimer = 0;
   const sentences = (t) => t.split(/(?<=[。！？!?])/).map((x) => x.trim()).filter(Boolean);
 
   // 一開始的介紹：在封面點第一下（瀏覽器規定要先點）開始念，念完自動跳到下一頁（總覽）
@@ -886,23 +910,34 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     micBtn.classList.toggle("on", listening);
     micBtn.textContent = listening ? "🎙️ 聽指令中" : "🎙️ 用說的";
   }
-  function wantListen() { if (!SR) return; listenOn = true; if (!speaking) resumeListen(); else tryStart(); }
+  let userOff = false;   // 客人自己按了「不聽」才停；不然一直聽
+  function wantListen() { if (!SR || userOff) return; listenOn = true; tryStart(); }
+  // 永遠聆聽：瀏覽器規定第一次要點一下才能開麥克風，之後任何一次點擊、回到這個分頁都會確保在聽
+  for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => wantListen(), true);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) wantListen(); });
   function tryStart() {
     if (!listenOn || listening) return;
     try {
       rec = new SR();
-      rec.lang = "zh-TW"; rec.continuous = true; rec.interimResults = false;
-      rec.onresult = (e) => { for (let k = e.resultIndex; k < e.results.length; k++) if (e.results[k].isFinal) heard(e.results[k][0].transcript); };
-      rec.onend = () => { listening = false; updMic(); if (listenOn && !speaking) setTimeout(resumeListen, 400); };
+      rec.lang = "zh-TW"; rec.continuous = true; rec.interimResults = true;
+      rec.onresult = (e) => {
+        for (let k = e.resultIndex; k < e.results.length; k++) {
+          const t = e.results[k][0].transcript.replace(/\s/g, "");
+          if (isEcho(t)) continue;                                   // 自己的聲音，不理
+          if (speaking && t.length >= 2) bargeIn();                  // 念到一半客人開口：停下來
+          if (e.results[k].isFinal) heard(t);
+        }
+      };
+      rec.onend = () => { listening = false; updMic(); if (listenOn) setTimeout(tryStart, 300); };   // 瀏覽器自己停了就馬上再聽
       rec.onerror = (e) => {
         if (e.error === "not-allowed" || e.error === "service-not-allowed") { listenOn = false; say("沒有麥克風權限，不能用說的", 3500); }
       };
       rec.start(); listening = true; updMic();
     } catch { listening = false; updMic(); }
   }
-  function resumeListen() { if (!speaking) tryStart(); }
+  function resumeListen() { tryStart(); }
   function stopListen() { if (listening) { try { rec?.abort(); } catch { /* 已經停了 */ } } listening = false; updMic(); }
-  micBtn.onclick = () => { firstTouch(); if (listenOn) { listenOn = false; stopListen(); say("不聽了，要用說的再按一次", 2500); } else { wantListen(); say("請說：請介紹第一項功能", 3000); } };
+  micBtn.onclick = (e) => { e.stopPropagation(); firstTouch(); if (listenOn) { userOff = true; listenOn = false; stopListen(); say("不聽了，要用說的再按一次", 2500); } else { userOff = false; wantListen(); say("請說：請介紹第一項功能", 3000); } };
   updMic();
 
   const NUM = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8 };
@@ -911,9 +946,11 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   /** 聽到一句話：先看是不是指令，不是就問 AI */
   function heard(raw) {
     const t = raw.replace(/\s/g, "");
-    if (!t || speaking) return;
+    if (!t || isEcho(t)) return;
     firstTouch();
-    if (introRunning) { skipIntro(); }
+    if (speaking) bargeIn();
+    introRunning = false;
+    clearTimeout(bargeTimer); if (!speaking) parrotQuiet();
     if (/^(停|停止|安靜|別說了|不要說了)/.test(t)) { stopSpeak(); return; }
     if (/回上頁|回上一頁|上一頁|返回|回去|上一層/.test(t)) { backPrev(); return; }
     if (/下一頁|下頁|繼續/.test(t)) { go(cur + 1); return; }
