@@ -2,6 +2,7 @@
 <html lang="zh-Hant-TW">
 <head>
 <meta charset="utf-8">
+<script src="js/to-safari.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14213D">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -19,7 +20,11 @@
   body { font-family:"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Heiti TC", system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
   #stage { position:absolute; left:50%; top:50%; width:1920px; height:1080px; transform-origin:0 0; }
   section { position:absolute; inset:0; padding:128px; box-sizing:border-box; display:none; flex-direction:column; color:var(--ink); background:var(--paper); overflow:hidden; }
-  section.on { display:flex; }
+  section.on, section.peek { display:flex; }
+  section.anim { transition:transform .32s cubic-bezier(.2,.7,.2,1); }
+  @keyframes inR { from { transform:translateX(1920px); } to { transform:none; } }
+  @keyframes inL { from { transform:translateX(-1920px); } to { transform:none; } }
+  section.inR { animation:inR .32s cubic-bezier(.2,.7,.2,1); } section.inL { animation:inL .32s cubic-bezier(.2,.7,.2,1); }
   section.dark { background:var(--ink); color:var(--paper); }
   section.hot { background:var(--accent); color:var(--ink); }
   .eyebrow { font-size:24px; font-weight:700; letter-spacing:.1em; color:var(--accent-ink); margin:0 0 12px; }
@@ -322,7 +327,7 @@
   <button id="zin" aria-label="放大">＋</button>
   <button id="fs" aria-label="全螢幕">全螢幕</button>
 </div>
-<div id="hint">點畫面或按任一鍵開始・會自動全螢幕</div>
+<div id="hint">左右滑動或點畫面換頁・會自動全螢幕</div>
 <script>
   const slides = [...document.querySelectorAll("#stage > section")];
   const stage = document.getElementById("stage");
@@ -351,9 +356,14 @@
     if (zoom === 1) { px = 0; py = 0; }
     fit();
   }
-  function go(i) {
+  function go(i, slide = true) {
+    const prev = cur;
     cur = Math.max(0, Math.min(slides.length - 1, i));
-    slides.forEach((s, k) => s.classList.toggle("on", k === cur));
+    slides.forEach((s, k) => { s.classList.toggle("on", k === cur); s.classList.remove("inR", "inL"); });
+    // 換頁動畫：往後從右邊滑進來，往前從左邊滑進來
+    if (slide && cur !== prev && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const el = slides[cur]; void el.offsetWidth; el.classList.add(cur > prev ? "inR" : "inL");
+    }
     document.getElementById("pageNo").textContent = `${cur + 1} / ${slides.length}`;
     history.replaceState(null, "", "#" + (cur + 1));
   }
@@ -428,19 +438,51 @@
       const [a, b] = [...pts.values()];
       setZoom(pinch.z * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2);
     } else if (pts.size === 1 && zoom > 1) { px += dx; py += dy; fit(); }
+    else if (pts.size === 1 && moved && !pinch) drag(e.clientX - downX, e.clientY - downY);
   });
+  // 左右滑動換頁：頁面跟著手指移動，旁邊那一頁從邊上露出來
+  let dragging = null;
+  function drag(dx, dy) {
+    if (!dragging) {
+      if (Math.abs(dx) < Math.abs(dy)) return;   // 主要是上下：不管
+      dragging = { n: -1 };
+    }
+    const k = 1 / base();
+    const n = dx < 0 ? cur + 1 : cur - 1, has = n >= 0 && n < slides.length;
+    let x = dx * k;
+    if (!has) x *= 0.3;                           // 第一頁、最後一頁：拉不太動
+    if (dragging.n !== n) { if (dragging.n >= 0 && dragging.n !== cur) { slides[dragging.n].classList.remove("peek"); slides[dragging.n].style.transform = ""; } dragging.n = has ? n : -1; }
+    const c = slides[cur]; c.classList.remove("anim", "inR", "inL"); c.style.transform = `translateX(${x}px)`;
+    if (has) { const o = slides[n]; o.classList.remove("anim", "inR", "inL"); o.classList.add("peek"); o.style.transform = `translateX(${x + (dx < 0 ? 1920 : -1920)}px)`; }
+    dragging.x = x; dragging.dx = dx;
+  }
+  /** 放開手指：滑夠遠就換頁，不然彈回來 */
+  function dragEnd() {
+    const d = dragging; dragging = null;
+    if (!d) return false;
+    const c = slides[cur], o = d.n >= 0 ? slides[d.n] : null;
+    const go2 = o && (Math.abs(d.dx) > 50);
+    const dir = d.dx < 0 ? -1 : 1;
+    [c, o].forEach((el) => el && el.classList.add("anim"));
+    c.style.transform = go2 ? `translateX(${dir * 1920}px)` : "";
+    if (o) o.style.transform = go2 ? "" : `translateX(${-dir * 1920}px)`;
+    setTimeout(() => {
+      [c, o].forEach((el) => { if (el) { el.classList.remove("anim", "peek"); el.style.transform = ""; } });
+      if (go2) go(d.n, false);
+    }, 330);
+    return true;
+  }
   function up(e) {
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
     if (pts.size) return;
     document.body.classList.remove("dragging");
     const wasPinch = !!pinch; pinch = null;
-    if (e.type === "pointercancel" || wasPinch) return;
+    if (e.type === "pointercancel" || wasPinch) { if (dragging) { dragging.dx = 0; dragEnd(); } return; }
     firstTouch();
     if (zoom > 1) return;                       // 放大時只拖曳，不換頁
-    const dx = e.clientX - downX;
+    if (dragEnd()) return;
     if (!moved) go(e.clientX > innerWidth / 2 ? cur + 1 : cur - 1);
-    else if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(e.clientY - downY)) go(dx < 0 ? cur + 1 : cur - 1);
   }
   addEventListener("pointerup", up);
   addEventListener("pointercancel", up);
@@ -457,7 +499,7 @@
   const fromHash = () => (parseInt(location.hash.slice(1), 10) || 1) - 1;
   addEventListener("hashchange", () => { if (fromHash() !== cur) go(fromHash()); });
   fit();
-  go(fromHash());
+  go(fromHash(), false);
 </script>
 </body>
 </html>
