@@ -18,10 +18,14 @@
   html, body { margin:0; height:100%; background:#0b0f1a; overflow:hidden; touch-action:none; overscroll-behavior:none; }
   body.zoomed { cursor:grab; } body.zoomed.dragging { cursor:grabbing; }
   body { font-family:"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Heiti TC", system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
+  #view { position:fixed; inset:0; overflow:hidden; }   /* 1920 寬的舞台不要把手機的網頁撐寬 */
   #stage { position:absolute; left:50%; top:50%; width:1920px; height:1080px; transform-origin:0 0; }
   section { position:absolute; inset:0; padding:128px; box-sizing:border-box; display:none; flex-direction:column; color:var(--ink); background:var(--paper); overflow:hidden; }
   section.on, section.peek { display:flex; }
   section.anim { transition:transform .32s cubic-bezier(.2,.7,.2,1); }
+  /* 點小卡：說明頁從小卡的位置放大飛進來；返回時縮回小卡 */
+  section.zoomer { z-index:3; box-shadow:0 30px 90px #0007; }
+  section.zoomer.anim { transition:transform .46s cubic-bezier(.2,.8,.2,1), opacity .46s ease, border-radius .46s ease; }
   section.dark { background:var(--ink); color:var(--paper); }
   section.hot { background:var(--accent); color:var(--ink); }
   .eyebrow { font-size:24px; font-weight:700; letter-spacing:.1em; color:var(--accent-ink); margin:0 0 12px; }
@@ -35,7 +39,9 @@
   .grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:24px; }
   .grid.g3 { grid-template-columns:repeat(3, 1fr); }
   .grid.g2 { grid-template-columns:repeat(2, 1fr); }
-  .card { background:var(--card); border:2px solid var(--line); border-radius:20px; padding:28px; box-sizing:border-box; }
+  /* 立體外框：深色邊、底下一層厚邊加陰影，像一塊浮起來的板子 */
+  .card { background:linear-gradient(#fff, var(--card) 40%); border:3px solid var(--ink); border-radius:20px; padding:28px; box-sizing:border-box;
+    box-shadow:0 8px 0 var(--ink), 0 16px 28px rgba(20,33,61,.16), inset 0 2px 0 #fff; }
   .card .ic { font-size:44px; line-height:1; margin:0 0 12px; }
   .card h3 { font-size:30px; font-weight:700; line-height:1.3; margin:0 0 8px; }
   .card .d { font-size:24px; line-height:1.5; color:var(--soft); margin:0; }
@@ -44,7 +50,23 @@
   .tag { display:inline-block; font-size:20px; font-weight:700; color:var(--ink); background:#F6C08F; border-radius:8px; padding:0 8px; margin-left:8px; vertical-align:middle; }
   .note { font-size:26px; line-height:1.5; color:var(--soft); margin:28px 0 0; }
 
-  /* 總覽 */
+  /* 總覽：8 張小卡，點了跳到那一類的說明 */
+  h2 .tip { font-size:26px; font-weight:700; margin-left:24px; vertical-align:middle; background:var(--ink); color:var(--paper); border-radius:30px; padding:6px 18px; }
+  .ovgrid { display:grid; grid-template-columns:repeat(4, 1fr); grid-template-rows:1fr 1fr; gap:30px 24px; height:610px; }
+  .ovc { all:unset; box-sizing:border-box; background:linear-gradient(#fff, var(--card) 45%); border:3px solid var(--ink); border-radius:24px; padding:26px 28px 22px; display:flex; flex-direction:column; color:var(--ink); cursor:pointer;
+    box-shadow:0 10px 0 var(--ink), 0 20px 32px rgba(20,33,61,.3), inset 0 2px 0 #fff; transition:transform .12s ease-out, box-shadow .12s ease-out; -webkit-tap-highlight-color:transparent; }
+  .ovc:hover { transform:translateY(-3px); box-shadow:0 13px 0 var(--ink), 0 24px 36px rgba(20,33,61,.3), inset 0 2px 0 #fff; }
+  /* 按下去：整塊往下沉，厚邊變薄 */
+  .ovc:active, .ovc.press { transform:translateY(9px) scale(.98); box-shadow:0 1px 0 var(--ink), 0 4px 8px rgba(20,33,61,.25), inset 0 3px 6px rgba(20,33,61,.12); transition-duration:.06s; }
+  /* 進到總覽：8 張小卡從畫面中間由小變大飛到自己的位置 */
+  @keyframes fly { from { transform:translate(var(--fx), var(--fy)) scale(.12); opacity:.2; } 55% { opacity:1; } to { transform:none; opacity:1; } }
+  .ovgrid.fly .ovc { animation:fly .7s cubic-bezier(.18,.9,.25,1.12) both; animation-delay:var(--d); }
+  .ovc:focus-visible { outline:4px solid var(--ink); outline-offset:4px; }
+  .ovc .n { font-size:28px; font-weight:900; color:var(--accent-ink); }
+  .ovc .ic { font-size:52px; line-height:1; margin:8px 0 12px; }
+  .ovc .t { font-size:36px; font-weight:900; line-height:1.25; }
+  .ovc .d { font-size:24px; line-height:1.45; color:var(--soft); margin-top:8px; }
+  .ovc .more { margin-top:auto; font-size:24px; font-weight:700; color:var(--accent-ink); padding-top:10px; }
   .cats { display:grid; grid-template-columns:1fr 1fr; gap:20px 64px; }
   .cat { display:flex; gap:24px; align-items:baseline; border-top:3px solid var(--ink); padding-top:16px; }
   .cat .n { font-size:40px; font-weight:900; min-width:64px; }
@@ -92,20 +114,63 @@
   #bar button { background:#22325Acc; color:#fff; border:0; border-radius:8px; padding:8px 12px; font-size:15px; cursor:pointer; }
   #pageNo { background:#22325Acc; border-radius:8px; padding:8px 10px; min-width:52px; text-align:center; }
   body.fs #bar { opacity:0; transition:opacity .3s; } body.fs #bar:hover, body.fs.zoomed #bar { opacity:1; }
-  #hint { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); background:#22325Ae6; color:#fff; font:15px system-ui, sans-serif; padding:8px 16px; border-radius:20px; z-index:5; pointer-events:none; transition:opacity .4s; }
+  @media (hover:none) { body.fs #bar { opacity:1; } }   /* 手機、平板沒有滑鼠：操作列一直看得到 */
+  #bar #back { background:#fff; color:#14213D; border:2px solid #14213D; font-weight:800; font-size:17px; padding:8px 16px; box-shadow:0 2px 10px #0004; }
+  #bar #back[hidden] { display:none; }
+  #hint { position:fixed; left:12px; bottom:58px; background:#22325Ae6; color:#fff; font:15px system-ui, sans-serif; padding:8px 16px; border-radius:20px; z-index:5; pointer-events:none; transition:opacity .4s; }
   #hint.off { opacity:0; }
 
   @media print {
     @page { size:1920px 1080px; margin:0; }
     html, body { overflow:visible; height:auto; background:none; }
+    #view { position:static; overflow:visible; }
     #stage { position:static; transform:none !important; width:auto; height:auto; }
     section { display:flex !important; position:relative; width:1920px; height:1080px; break-after:page; }
-    #bar, #hint { display:none; }
+    #bar, #hint, #parrot, #path { display:none !important; }
   }
+
+  /* 右上角說話的鸚鵡：換頁時說這一頁是什麼，閒著時打招呼 */
+  #parrot { position:fixed; top:8px; right:10px; z-index:6; display:flex; align-items:flex-start; gap:6px; pointer-events:none; }
+  #parrot svg { width:76px; height:76px; flex:none; animation:bob 2.4s ease-in-out infinite; transform-origin:50% 90%; filter:drop-shadow(0 3px 4px #0005); }
+  @keyframes bob { 0%, 100% { transform:rotate(-3deg); } 50% { transform:rotate(3deg) translateY(-2px); } }
+  #parrot .bubble { margin-top:10px; max-width:min(46vw, 360px); background:#fff; color:#14213D; font:700 15px/1.35 "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+    padding:8px 12px; border-radius:14px; border:2px solid #14213D; box-shadow:0 4px 0 #14213D; position:relative; opacity:0; transform:scale(.6) translateX(20px); transform-origin:100% 50%;
+    transition:opacity .25s, transform .3s cubic-bezier(.2,.9,.3,1.3); }
+  #parrot .bubble::after { content:""; position:absolute; right:-9px; top:14px; border:8px solid transparent; border-left-color:#14213D; border-right:0; }
+  #parrot.say .bubble { opacity:1; transform:none; }
+  #parrot .jaw { transform-origin:31px 41px; }
+  #parrot.talk .jaw { animation:jaw .18s ease-in-out infinite alternate; }
+  @keyframes jaw { from { transform:rotate(0); } to { transform:rotate(22deg); } }
+  #parrot .lid { transform-origin:44px 25px; animation:blink 4s infinite; }
+  @keyframes blink { 0%, 92%, 100% { transform:scaleY(0); } 95% { transform:scaleY(1); } }
+
+  /* 播放路徑：看過的頁依順序排成小卡（記在這個瀏覽器），外框一直流動；點一下跳回去 */
+  #path { position:fixed; left:10px; bottom:12px; z-index:5; display:flex; gap:8px; align-items:center; max-width:calc(100vw - 560px); overflow:hidden;
+    font:700 13px "PingFang TC", "Noto Sans TC", system-ui, sans-serif; }
+  #path:empty { display:none; }
+  #path .pc { all:unset; flex:none; cursor:pointer; padding:2px; border-radius:11px; background:linear-gradient(90deg, #E8833A, #FFD60A, #4FD1C5, #7F9CF5, #E8833A) 0 0 / 300% 100%;
+    animation:flow 3s linear infinite; box-shadow:0 2px 6px #0004; }
+  #path .pc span { display:block; background:#14213Df0; color:#fff; border-radius:9px; padding:5px 10px; white-space:nowrap; }
+  #path .pc.now { animation-duration:1.2s; } #path .pc.now span { background:#fff; color:#14213D; }
+  #path .arrow { color:#ffffffaa; flex:none; }
+  @keyframes flow { to { background-position:300% 0; } }
+  /* 手機：按鈕、鸚鵡、路徑都縮小；路徑移到左上角；手機用兩指縮放，不放 ＋／－ 按鈕 */
+  @media (max-width:900px), (max-height:500px) {
+    #bar { right:6px; bottom:6px; gap:5px; }
+    #bar button, #pageNo { padding:5px 8px; font-size:12px; min-width:0; border-radius:7px; }
+    #bar #back { font-size:13px; padding:5px 10px; }
+    #parrot { top:4px; right:4px; } #parrot svg { width:44px; height:44px; }
+    #parrot .bubble { font-size:12px; padding:5px 8px; margin-top:4px; max-width:40vw; box-shadow:0 2px 0 #14213D; }
+    #path { top:6px; bottom:auto; left:6px; gap:4px; font-size:11px; max-width:calc(100vw - 230px); }
+    #path .pc span { padding:3px 7px; }
+    #hint { bottom:44px; font-size:12px; padding:5px 10px; }
+  }
+  @media (hover:none) and ((max-width:900px) or (max-height:500px)) { #zout, #zlabel, #zin { display:none; } }
+  @media (prefers-reduced-motion: reduce) { #parrot svg, #path .pc, #parrot.talk .jaw, #parrot .lid { animation:none; } }
 </style>
 </head>
 <body>
-<div id="stage">
+<div id="view"><div id="stage">
 
 <section class="dark" style="justify-content:center" aria-label="封面">
   <p class="eyebrow">VISIONAPP 商店模式</p>
@@ -116,16 +181,16 @@
 
 <section class="hot" aria-label="功能總覽">
   <p class="eyebrow">功能總覽</p>
-  <h2>八大類功能</h2>
-  <div class="cats">
-    <div class="cat"><span class="n">01</span><div><h3>迎賓與送客</h3><p class="d">招呼、外語、自然的聲音、客滿、寵物</p></div></div>
-    <div class="cat"><span class="n">02</span><div><h3>熟客經營</h3><p class="d">認得回頭客、叫名字、備註、生日、集點</p></div></div>
-    <div class="cat"><span class="n">03</span><div><h3>現場服務</h3><p class="d">店家問答、叫店員、排隊叫號、滿意度</p></div></div>
-    <div class="cat"><span class="n">04</span><div><h3>店員與安全</h3><p class="d">櫃台沒人、打卡、徘徊、打烊變保全</p></div></div>
-    <div class="cat"><span class="n">05</span><div><h3>遠端觀看與對講</h3><p class="d">另一支手機看畫面、按住說話</p></div></div>
-    <div class="cat"><span class="n">06</span><div><h3>數據報表</h3><p class="d">來客統計、打烊報告、週報、熱區圖</p></div></div>
-    <div class="cat"><span class="n">07</span><div><h3>迎賓看板</h3><p class="d">平板變成門口的看板，有 QR Code 和叫號</p></div></div>
-    <div class="cat"><span class="n">08</span><div><h3>更多接待功能</h3><p class="d">訂位接待、節日問候、員工區提醒、邀請評論</p></div></div>
+  <h2>八大類功能<span class="tip">點小卡看說明</span></h2>
+  <div class="ovgrid">
+    <button class="ovc" data-go="2" aria-label="迎賓與送客：看說明"><span class="n">01</span><span class="ic">🛎️</span><span class="t">迎賓與送客</span><span class="d">招呼、外語、自然的聲音、客滿、寵物</span><span class="more">看說明 ›</span></button>
+    <button class="ovc" data-go="3" aria-label="熟客經營：看說明"><span class="n">02</span><span class="ic">⭐</span><span class="t">熟客經營</span><span class="d">認得回頭客、叫名字、備註、生日、集點</span><span class="more">看說明 ›</span></button>
+    <button class="ovc" data-go="4" aria-label="現場服務：看說明"><span class="n">03</span><span class="ic">🙋</span><span class="t">現場服務</span><span class="d">店家問答、叫店員、排隊叫號、滿意度</span><span class="more">看說明 ›</span></button>
+    <button class="ovc" data-go="5" aria-label="店員與安全：看說明"><span class="n">04</span><span class="ic">🛡️</span><span class="t">店員與安全</span><span class="d">櫃台沒人、打卡、徘徊、打烊變保全</span><span class="more">看說明 ›</span></button>
+    <button class="ovc" data-go="6" aria-label="遠端觀看與對講：看說明"><span class="n">05</span><span class="ic">📺</span><span class="t">遠端觀看與對講</span><span class="d">另一支手機看畫面、按住說話</span><span class="more">看說明 ›</span></button>
+    <button class="ovc" data-go="7" aria-label="數據報表：看說明"><span class="n">06</span><span class="ic">📊</span><span class="t">數據報表</span><span class="d">來客統計、打烊報告、週報、熱區圖</span><span class="more">看說明 ›</span></button>
+    <button class="ovc" data-go="8" aria-label="迎賓看板：看說明"><span class="n">07</span><span class="ic">🖥️</span><span class="t">迎賓看板</span><span class="d">平板變成門口的看板，有 QR Code 和叫號</span><span class="more">看說明 ›</span></button>
+    <button class="ovc" data-go="9" aria-label="更多接待功能：看說明"><span class="n">08</span><span class="ic">📅</span><span class="t">更多接待功能</span><span class="d">訂位、節日問候、員工區、邀請評論</span><span class="more">看說明 ›</span></button>
   </div>
 </section>
 
@@ -308,7 +373,7 @@
   </div>
 </section>
 
-</div>
+</div></div>
 <div id="bar">
   <button id="prev" aria-label="上一張">◀</button>
   <span id="pageNo"></span>
@@ -317,7 +382,25 @@
   <button id="zlabel" aria-label="恢復原來大小">100%</button>
   <button id="zin" aria-label="放大">＋</button>
   <button id="fs" aria-label="全螢幕">全螢幕</button>
+  <button id="back" aria-label="返回上一層">↩ 返回</button>
 </div>
+<div id="parrot" aria-hidden="true">
+  <div class="bubble"></div>
+  <svg viewBox="0 0 80 80">
+    <path d="M50 74 C60 70 66 58 62 46 L54 30 C50 22 42 18 34 20 C40 30 44 44 40 60 C38 68 42 74 50 74 Z" fill="#1E9E5A"/>
+    <path d="M56 72 L64 79 L52 76 Z M50 74 L52 80 L44 76 Z" fill="#1565C0"/>
+    <path d="M54 46 C60 52 60 62 54 68 C50 62 50 52 54 46 Z" fill="#F4B400"/>
+    <circle cx="44" cy="30" r="17" fill="#22B566"/>
+    <path d="M34 22 C40 12 54 14 58 24 C52 20 42 20 34 22 Z" fill="#E53935"/>
+    <ellipse cx="47" cy="33" rx="8" ry="6" fill="#fff" opacity=".9"/>
+    <circle cx="44" cy="26" r="5.2" fill="#fff"/>
+    <circle cx="43" cy="26" r="3" fill="#14213D"/><circle cx="42" cy="25" r="1" fill="#fff"/>
+    <rect class="lid" x="38.5" y="20.5" width="11" height="11" rx="5.5" fill="#22B566"/>
+    <path d="M30 26 C22 26 18 32 20 40 C22 36 26 34 31 34 Z" fill="#F7E8C8" stroke="#14213D" stroke-width="1.2"/>
+    <path class="jaw" d="M31 36 C26 36 23 39 24 43 C27 43 31 42 33 39 Z" fill="#E9D3A6" stroke="#14213D" stroke-width="1.2"/>
+  </svg>
+</div>
+<nav id="path" aria-label="播放路徑"></nav>
 <div id="hint">左右滑動或點畫面換頁・會自動全螢幕</div>
 <script>
   const slides = [...document.querySelectorAll("#stage > section")];
@@ -352,8 +435,8 @@
   function finishAnim() {
     if (!anim) return;
     const a = anim; anim = null; clearTimeout(a.t);
-    [a.c, a.o].forEach((el) => { if (el) { el.classList.remove("anim", "peek"); el.style.transform = ""; } });
-    if (a.to !== null) go(a.to, false);
+    [a.c, a.o].forEach((el) => { if (el) { el.classList.remove("anim", "peek", "zoomer"); el.style.transform = el.style.opacity = el.style.borderRadius = ""; } });
+    if (a.to !== null) go(a.to, false, false);
   }
   /** 把 c（現在這頁）和 o（要去的那頁）滑到位置；to：滑完換到第幾頁（null＝彈回來） */
   function slideAnim(c, o, cx, ox, to) {
@@ -362,21 +445,90 @@
     if (o) o.style.transform = ox ? `translateX(${ox}px)` : "";
     anim = { c, o, to, t: setTimeout(finishAnim, 330) };
   }
-  function go(i, slide = true) {
+  const noMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const OVERVIEW = 1;
+  const cardOf = (n) => document.querySelector(`[data-go="${n}"]`);
+  /** 第 n 頁（說明頁）縮成小卡大小、放在小卡位置的 transform（和 border-radius） */
+  function cardRect(n) {
+    const st = stage.getBoundingClientRect(), s = st.width / 1920, r = cardOf(n).getBoundingClientRect();
+    const cx = (r.left + r.width / 2 - st.left) / s, cy = (r.top + r.height / 2 - st.top) / s, k = r.width / s / 1920;
+    return { t: `translate(${cx - 960}px, ${cy - 540}px) scale(${k})`, br: `${24 / k}px` };
+  }
+  /** 8 張小卡從畫面中間由小變大飛到定位 */
+  let flyTimer = 0;
+  function flyCards() {
+    const grid = slides[OVERVIEW].querySelector(".ovgrid");
+    if (!grid || noMotion()) return;
+    grid.classList.remove("fly");
+    const st = stage.getBoundingClientRect(), s = st.width / 1920;
+    grid.querySelectorAll(".ovc").forEach((c, i) => {
+      const r = c.getBoundingClientRect();
+      c.style.setProperty("--fx", `${960 - (r.left + r.width / 2 - st.left) / s}px`);
+      c.style.setProperty("--fy", `${540 - (r.top + r.height / 2 - st.top) / s}px`);
+      c.style.setProperty("--d", `${i * 55}ms`);
+    });
+    void grid.offsetWidth;
+    grid.classList.add("fly");
+    clearTimeout(flyTimer);
+    flyTimer = setTimeout(() => grid.classList.remove("fly"), 1300);   // 拿掉，滑鼠移上去、按下去的動畫才有效
+  }
+  /** 點小卡：說明頁從小卡的位置由小變大飛進來 */
+  function zoomIn(n) {
+    const o = slides[n], r = cardRect(n);
+    o.classList.add("peek", "zoomer");
+    o.style.transform = r.t; o.style.opacity = ".35"; o.style.borderRadius = r.br;
+    void o.offsetWidth;
+    o.classList.add("anim");
+    o.style.transform = ""; o.style.opacity = ""; o.style.borderRadius = "";
+    anim = { c: null, o, to: n, t: setTimeout(finishAnim, 480) };
+  }
+  /** 返回：說明頁縮回原來的小卡，總覽在下面 */
+  function zoomOut() {
+    const o = slides[cur], u = slides[OVERVIEW], r = cardRect(cur);
+    u.classList.add("peek");
+    o.classList.add("zoomer");
+    void o.offsetWidth;
+    o.classList.add("anim");
+    o.style.transform = r.t; o.style.opacity = "0"; o.style.borderRadius = r.br;
+    anim = { c: u, o, to: OVERVIEW, t: setTimeout(finishAnim, 480) };
+  }
+  /** 跳到第 n 頁（不是「下一頁」這種相對的） */
+  function goAbs(n) { finishAnim(); go(n); }
+  // 返回上一層：說明頁 → 總覽（第 2 頁）；總覽 → 封面。從小卡點進來的就用瀏覽器的上一頁（iPhone 往右滑返回也一樣）
+  function goBack() {
+    firstTouch();
+    finishAnim();
+    const fromCard = history.state && history.state.card && cur >= 2;
+    if (cardOf(cur) && !noMotion()) zoomOut();       // 八大類的說明頁：縮回小卡
+    if (fromCard) { history.back(); return; }
+    if (!anim) goAbs(cur >= 2 ? OVERVIEW : 0);
+  }
+  /** 點小卡：記一筆瀏覽紀錄，再跳到那一類的說明 */
+  function openCard(n) {
+    finishAnim();
+    document.activeElement?.blur?.();
+    history.pushState({ card: true }, "", "#" + (n + 1));
+    if (noMotion()) go(n, false); else zoomIn(n);
+  }
+  function go(i, slide = true, fly = true) {
     if (anim && anim.to !== null) i += anim.to - cur;   // 上一個動畫還沒滑完就又按：從要去的那頁算
     finishAnim();
     const n = Math.max(0, Math.min(slides.length - 1, i));
-    if (slide && n !== cur && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (slide && n !== cur && n !== OVERVIEW && !noMotion()) {   // 進總覽不滑，改成小卡飛進來
       const c = slides[cur], o = slides[n], dir = n > cur ? 1 : -1;
       o.classList.add("peek"); o.style.transform = `translateX(${dir * 1920}px)`;
       void o.offsetWidth;
       slideAnim(c, o, -dir * 1920, 0, n);
       return;
     }
+    const prev = cur;
     cur = n;
     slides.forEach((s, k) => s.classList.toggle("on", k === cur));
+    if (cur === OVERVIEW && fly && (prev !== OVERVIEW || !started)) flyCards();
     document.getElementById("pageNo").textContent = `${cur + 1} / ${slides.length}`;
-    history.replaceState(null, "", "#" + (cur + 1));
+    document.getElementById("back").hidden = cur === 0;
+    history.replaceState(history.state, "", "#" + (cur + 1));
+    if (prev !== cur || !path.length) { remember(cur); sayPage(cur); }
   }
 
   // 全螢幕：瀏覽器規定要使用者先點一下或按一下鍵，所以第一次操作時自動打開（iPhone 不支援，加到主畫面打開就是全螢幕）
@@ -412,8 +564,8 @@
     if (e.key !== "f" && e.key !== "F" && e.key !== "Escape") firstTouch();
     if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) { e.preventDefault(); go(cur + 1); }
     else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); go(cur - 1); }
-    else if (e.key === "Home") go(0);
-    else if (e.key === "End") go(slides.length - 1);
+    else if (e.key === "Home") goAbs(0);
+    else if (e.key === "End") goAbs(slides.length - 1);
     else if (e.key === "f" || e.key === "F") { started = true; hint.classList.add("off"); toggleFs(); }
     else if (e.key === "+" || e.key === "=") setZoom(zoom * 1.25);
     else if (e.key === "-" || e.key === "_") setZoom(zoom / 1.25);
@@ -427,11 +579,15 @@
 
   // 滑鼠／手指：點一下換頁（右邊下一張、左邊上一張）；放大時拖曳移動；兩指縮放；沒放大時左右滑換頁
   const pts = new Map();
-  let downX = 0, downY = 0, moved = false, pinch = null;
+  let downX = 0, downY = 0, moved = false, pinch = null, pressed = null;
+  const unpress = () => { pressed?.classList.remove("press"); pressed = null; };
   addEventListener("pointerdown", (e) => {
-    if (e.target.closest("a, #bar")) return;
+    if (e.target.closest("a, #bar, #path")) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 1) { downX = e.clientX; downY = e.clientY; moved = false; }
+    if (pts.size === 1) {
+      downX = e.clientX; downY = e.clientY; moved = false;
+      pressed = e.target.closest(".ovc"); pressed?.classList.add("press");   // 小卡按下去
+    }
     if (pts.size === 2) {
       const [a, b] = [...pts.values()];
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: zoom };
@@ -444,7 +600,7 @@
     if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
-    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 8) moved = true;
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 8) { moved = true; unpress(); }
     if (pts.size === 2 && pinch) {
       const [a, b] = [...pts.values()];
       setZoom(pinch.z * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2);
@@ -484,11 +640,16 @@
     if (pts.size) return;
     document.body.classList.remove("dragging");
     const wasPinch = !!pinch; pinch = null;
+    if (pressed && (moved || e.type === "pointercancel" || wasPinch)) unpress();
     if (e.type === "pointercancel" || wasPinch) { if (dragging) { dragging.dx = 0; dragEnd(); } return; }
     firstTouch();
     if (zoom > 1) return;                       // 放大時只拖曳，不換頁
     if (dragEnd()) return;
-    if (!moved) go(e.clientX > innerWidth / 2 ? cur + 1 : cur - 1);
+    if (!moved) {
+      const card = e.target.closest && e.target.closest("[data-go]");
+      if (card) { pressed = null; setTimeout(() => { card.classList.remove("press"); openCard(+card.dataset.go); }, 130); }   // 先看到按下去，再放大進去
+      else go(e.clientX > innerWidth / 2 ? cur + 1 : cur - 1);
+    }
   }
   addEventListener("pointerup", up);
   addEventListener("pointercancel", up);
@@ -502,8 +663,62 @@
   document.getElementById("zout").onclick = () => setZoom(zoom / 1.25);
   document.getElementById("zlabel").onclick = () => setZoom(1);
   document.getElementById("fs").onclick = () => { started = true; hint.classList.add("off"); toggleFs(); };
+  // ---- 說話的鸚鵡 ----
+  const parrot = document.getElementById("parrot"), bubble = parrot.querySelector(".bubble");
+  const HELLO = ["歡迎光臨！", "Welcome!", "いらっしゃいませ！", "어서 오세요!", "點小卡看說明喔", "左右滑動換頁"];
+  let sayTimer = 0, helloAt = 0, helloI = 0;
+  function say(text, ms = 2600) {
+    bubble.textContent = text;
+    parrot.classList.add("say", "talk");
+    clearTimeout(sayTimer);
+    const talkMs = Math.min(ms - 400, 300 + text.length * 120);
+    sayTimer = setTimeout(() => { parrot.classList.remove("talk"); sayTimer = setTimeout(() => parrot.classList.remove("say"), ms - talkMs); }, talkMs);
+    helloAt = Date.now();
+  }
+  const titleOf = (i) => slides[i].getAttribute("aria-label");
+  const sayPage = (i) => {
+    const eb = slides[i].querySelector(".eyebrow")?.textContent.trim() || titleOf(i);
+    say(i === 0 ? "嗨！我來介紹接待機器人" : i === OVERVIEW ? "八大類功能，點小卡看說明！" : `這一頁：${eb}`);
+  };
+  setInterval(() => { if (Date.now() - helloAt > 9000 && !document.hidden) say(HELLO[helloI++ % HELLO.length], 2200); }, 1000);
+
+  // ---- 播放路徑：看過的頁（依順序、不重複，最多 12 頁）記在這個瀏覽器，下次打開從上次那頁開始 ----
+  const PATH_KEY = "shopDeckPath";
+  let path = [];
+  try { path = JSON.parse(localStorage.getItem(PATH_KEY) || "{}").path || []; } catch { path = []; }
+  path = path.filter((i) => Number.isInteger(i) && i >= 0 && i < slides.length);
+  const shortOf = (i) => i === 0 ? "封面" : i === OVERVIEW ? "總覽" : (slides[i].querySelector(".eyebrow")?.textContent.trim() || titleOf(i)).replace(/^(\d\d) /, "$1 ");
+  function remember(i) {
+    path = path.filter((x) => x !== i); path.push(i); path = path.slice(-12);
+    try { localStorage.setItem(PATH_KEY, JSON.stringify({ path, last: i })); } catch { /* 存不下 */ }
+    drawPath();
+  }
+  function drawPath() {
+    const el = document.getElementById("path"), show = path.slice(-6);
+    el.replaceChildren();
+    show.forEach((i, k) => {
+      if (k) el.append(Object.assign(document.createElement("span"), { className: "arrow", textContent: "›" }));
+      const b = document.createElement("button");
+      b.className = "pc" + (i === cur ? " now" : "");
+      b.title = titleOf(i);
+      b.append(Object.assign(document.createElement("span"), { textContent: shortOf(i) }));
+      b.onclick = (e) => { e.stopPropagation(); firstTouch(); goAbs(i); };
+      el.append(b);
+    });
+  }
+  const savedLast = (() => { try { return JSON.parse(localStorage.getItem(PATH_KEY) || "{}").last; } catch { return null; } })();
+  if (!location.hash && Number.isInteger(savedLast) && savedLast > 0 && savedLast < slides.length) history.replaceState(null, "", "#" + (savedLast + 1));   // 從上次那頁繼續
+
   const fromHash = () => (parseInt(location.hash.slice(1), 10) || 1) - 1;
-  addEventListener("hashchange", () => { if (fromHash() !== cur) go(fromHash()); });
+  const onNav = () => {
+    if (anim && anim.to === fromHash()) return;      // 返回的縮小動畫正在跑
+    finishAnim(); if (fromHash() !== cur) go(fromHash());
+  };
+  addEventListener("hashchange", onNav);
+  addEventListener("popstate", onNav);
+  document.getElementById("back").onclick = goBack;
+  // 鍵盤操作小卡（Tab 到小卡按 Enter）
+  for (const c of document.querySelectorAll("[data-go]")) c.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); c.classList.add("press"); setTimeout(() => { c.classList.remove("press"); openCard(+c.dataset.go); }, 130); } });
   fit();
   go(fromHash(), false);
 </script>
