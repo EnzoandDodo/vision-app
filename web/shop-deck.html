@@ -940,7 +940,7 @@
   const textOf = (x) => typeof x === "string" ? x : x.text;   // 一句可以是字串，或 { text, pitch, rate }（唱歌）
   function speakAll(lines, done) {
     const id = ++speakId;
-    speakDone = done || null; cut = null; paused = null; lastLines = lines;
+    speakDone = done || null; cut = null; paused = null; lastLines = lines; prompting = false;
     speaking = true; spokeAt = Date.now();   // 念的時候照樣聽：客人一開口就停下來聽他說
     synth?.cancel(); tryStart();
     speakLines = lines;
@@ -1073,7 +1073,7 @@
     try {
       const b64 = c.toDataURL("image/jpeg", 0.6).split(",")[1];
       const r = await fetch("/api/ai/gemini/gemini-flash-lite-latest", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { "content-type": "application/json" }, signal: timeoutSig(15000),
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ inline_data: { mime_type: "image/jpeg", data: b64 } }, { text: PRAISE }] }],
           generationConfig: { maxOutputTokens: 256, responseMimeType: "application/json",
@@ -1165,20 +1165,37 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   }
   function updMic() {
     if (!SR) { micBtn.hidden = true; return; }
-    micBtn.classList.toggle("on", listening);
-    micBtn.textContent = listening ? "🎙️ 聽指令中" : "🎙️ 用說的";
+    micBtn.classList.toggle("on", listening && !needTap);
+    micBtn.textContent = needTap ? "👆 點我繼續聽" : listening ? "🎙️ 聽指令中" : "🎙️ 用說的";
   }
   let userOff = false;   // 客人自己按了「不聽」才停；不然一直聽
-  function wantListen() { if (!SR || userOff) return; listenOn = true; tryStart(); }
+  function wantListen() { if (!SR || userOff) return; listenOn = true; if (needTap) { needTap = false; updMic(); } tryStart(); }
   // 永遠聆聽：瀏覽器規定第一次要點一下才能開麥克風，之後任何一次點擊、回到這個分頁都會確保在聽
   for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => wantListen(), true);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) wantListen(); });
+
+  // ---- 螢幕不要變暗、不休眠（Screen Wake Lock；Chrome、Edge、iPhone Safari 16.4 以上）----
+  let wake = null;
+  async function keepAwake() {
+    if (wake || document.hidden || !("wakeLock" in navigator)) return;
+    try { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => { wake = null; }); } catch { wake = null; }
+  }
+  keepAwake();
+  for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, keepAwake, true);   // 有些瀏覽器要點過才給
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) keepAwake(); });   // 切回來要重新要
+  // 一直聽：辨識停了就重來；只處理「現在這個」辨識的事件（換語言時舊的停下來不會把新的關掉）
+  let everStarted = false, needTap = false, lastEvt = 0;
   function tryStart() {
-    if (!listenOn || listening) return;
+    if (!listenOn || listening || needTap || document.hidden) return;
+    let me;
     try {
-      rec = new SR();
-      rec.lang = LANGS[lang].rec; rec.continuous = true; rec.interimResults = true;
-      rec.onresult = (e) => {
+      me = rec = new SR();
+      me.lang = LANGS[lang].rec; me.continuous = true; me.interimResults = true;
+      me.onstart = () => { if (rec === me) { everStarted = true; lastEvt = Date.now(); } };
+      me.onaudiostart = me.onsoundstart = me.onspeechstart = () => { if (rec === me) lastEvt = Date.now(); };
+      me.onresult = (e) => {
+        if (rec !== me) return;
+        lastEvt = Date.now();
         for (let k = e.resultIndex; k < e.results.length; k++) {
           const said = e.results[k][0].transcript.trim(), t = said.replace(/\s/g, "");   // 英文要留空格給 AI 看
           if (isEcho(t)) continue;                                   // 自己的聲音，不理
@@ -1192,13 +1209,23 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
           if (e.results[k].isFinal) heard(said);
         }
       };
-      rec.onend = () => { listening = false; updMic(); if (listenOn) setTimeout(tryStart, 300); };   // 瀏覽器自己停了就馬上再聽
-      rec.onerror = (e) => {
-        if (e.error === "not-allowed" || e.error === "service-not-allowed") { listenOn = false; say("沒有麥克風權限，不能用說的", 3500); }
+      me.onend = () => { if (rec !== me) return; listening = false; updMic(); if (listenOn) setTimeout(tryStart, 300); };   // 瀏覽器自己停了就馬上再聽
+      me.onerror = (e) => {
+        if (rec !== me) return;
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+          if (!everStarted) { listenOn = false; say("沒有麥克風權限，不能用說的", 3500); }
+          else { needTap = true; updMic(); say("👆 點一下畫面，我就繼續聽", 6000); }   // 手機有時要點一下才肯再聽（不是沒有權限）
+        }
       };
-      rec.start(); listening = true; updMic();
-    } catch { listening = false; updMic(); }
+      me.start(); listening = true; lastEvt = Date.now(); updMic();
+    } catch { listening = false; updMic(); setTimeout(tryStart, 1500); }   // 開不起來：等一下再試
   }
+  // 看門狗：該聽卻沒在聽就重開；開著卻 40 秒沒有任何聲音事件（有些手機會「假聽」）也重開
+  setInterval(() => {
+    if (!listenOn || userOff || needTap || document.hidden) return;
+    if (!listening) { tryStart(); return; }
+    if (!speaking && Date.now() - lastEvt > 40000) { lastEvt = Date.now(); try { rec?.abort(); } catch { /* 已經停了 */ } }
+  }, 4000);
   function resumeListen() { tryStart(); }
   function stopListen() { if (listening) { try { rec?.abort(); } catch { /* 已經停了 */ } } listening = false; updMic(); }
   micBtn.onclick = (e) => { e.stopPropagation(); firstTouch(); if (listenOn) { userOff = true; listenOn = false; stopListen(); say("不聽了，要用說的再按一次", 2500); } else { userOff = false; wantListen(); say("請說：請介紹第一項功能", 3000); } };
@@ -1249,9 +1276,8 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   function autoPause(k) {
     const keep = speakLines ? { lines: speakLines, pos: speakPos, done: speakDone, intro: introRunning, at: Date.now() } : null;
     introRunning = false; swallow = { rec, k }; clearTimeout(narrateTimer);
-    prompting = true;
     speakAll([tr("repeat")], () => { prompting = false; parrotLive(tr("listen")); clearTimeout(bargeTimer); bargeTimer = setTimeout(() => { if (!speaking && !asking) parrotQuiet(); }, 8000); });
-    paused = keep;   // speakAll 會清掉，念「請重複」之後要記得剛剛念到哪
+    paused = keep; prompting = true;   // speakAll 會清掉，念「請重複」之後要記得剛剛念到哪；正在說「請重複」
   }
   function langWanted(t) {
     const x = t.toLowerCase();
@@ -1442,6 +1468,7 @@ ${deckText()}`;
   }
   const RECORDED = "這個問題我先記下來，等一下請店員為您說明。";   // 中文；其他語言用 tr("recorded")
   let asking = false;
+  const timeoutSig = (ms) => { if (AbortSignal.timeout) return AbortSignal.timeout(ms); const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };   // AI 太久沒回就放棄，不會一直卡住
   async function askAI(q) {
     if (asking) return;
     asking = true;
@@ -1462,7 +1489,7 @@ ${deckText()}`;
   const parseJson = (out) => { const a = out.indexOf("{"), b = out.lastIndexOf("}"); return a >= 0 && b > a ? JSON.parse(out.slice(a, b + 1)) : null; };
   async function askGemini(q) {
     const r = await fetch("/api/ai/gemini/gemini-flash-lite-latest", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "content-type": "application/json" }, signal: timeoutSig(15000),
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: AI_SYSTEM() }] },
         contents: [{ role: "user", parts: [{ text: q }] }],
@@ -1476,7 +1503,7 @@ ${deckText()}`;
   }
   async function askGroq(q) {
     const r = await fetch("/api/ai/groq", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "content-type": "application/json" }, signal: timeoutSig(15000),
       body: JSON.stringify({ model: "openai/gpt-oss-120b", max_tokens: 1024, reasoning_effort: "low", response_format: { type: "json_object" },
         messages: [{ role: "system", content: AI_SYSTEM() }, { role: "user", content: q }] }),
     });
