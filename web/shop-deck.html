@@ -140,6 +140,9 @@
     transition:opacity .25s, transform .3s cubic-bezier(.2,.9,.3,1.3); }
   #parrot .bubble::after { content:""; position:absolute; right:-9px; top:14px; border:8px solid transparent; border-left-color:#14213D; border-right:0; }
   #parrot.say .bubble { opacity:1; transform:none; }
+  #parrot .snap { position:absolute; top:84px; right:6px; width:72px; height:72px; object-fit:cover; border-radius:50%; border:3px solid #fff; box-shadow:0 3px 10px #0006; animation:snapIn .4s cubic-bezier(.2,.9,.3,1.3); }
+  @keyframes snapIn { from { transform:scale(.2); opacity:0; } }
+  @media (max-width:900px), (max-height:500px) { #parrot .snap { top:50px; width:44px; height:44px; } }
   #parrot .jaw { transform-origin:31px 41px; }
   #parrot.talk .jaw { animation:jaw .18s ease-in-out infinite alternate; }
   @keyframes jaw { from { transform:rotate(0); } to { transform:rotate(22deg); } }
@@ -724,7 +727,7 @@
   let zhVoice = null;
   const pickVoice = () => { const v = synth?.getVoices() || []; zhVoice = v.find((x) => /zh[-_]TW/i.test(x.lang)) || v.find((x) => /^zh/i.test(x.lang)) || null; };
   if (synth) { pickVoice(); synth.addEventListener?.("voiceschanged", pickVoice); }
-  let speakId = 0, speaking = false;
+  let speakId = 0, speaking = false, speakLines = null, speakPos = 0;
   /** 鸚鵡一直講話（直到 quiet） */
   function parrotLive(t) { clearTimeout(sayTimer); bubble.textContent = t; parrot.classList.add("say", "talk"); helloAt = Date.now() + 1e9; }
   function parrotQuiet() { parrot.classList.remove("talk"); clearTimeout(sayTimer); sayTimer = setTimeout(() => parrot.classList.remove("say"), 1800); helloAt = Date.now(); }
@@ -733,9 +736,11 @@
     const id = ++speakId;
     speaking = true; stopListen();
     synth?.cancel();
+    speakLines = lines;
     let i = 0;
     const next = () => {
       if (id !== speakId) return;
+      speakPos = i;
       if (i >= lines.length) { speaking = false; parrotQuiet(); resumeListen(); done?.(); return; }
       const t = lines[i++];
       parrotLive(t);
@@ -754,7 +759,10 @@
   const sentences = (t) => t.split(/(?<=[。！？!?])/).map((x) => x.trim()).filter(Boolean);
 
   // 一開始的介紹：在封面點第一下（瀏覽器規定要先點）開始念，念完自動跳到下一頁（總覽）
+  // 開場打招呼：依時間說早安、午安、晚安
+  const hiNow = () => { const h = new Date().getHours(); return h >= 5 && h < 11 ? "早安" : h >= 11 && h < 18 ? "午安" : "晚安"; };
   const INTRO = [
+    "%HI%，大家好！我是導覽鸚鵡小鸚，很高興見到您。",
     "歡迎！這是商店門口接待機器人。",
     "一支手機或平板，放在店門口，就是你的接待員。",
     "它有八大類功能：迎賓與送客、熟客經營、現場服務、店員與安全、遠端觀看與對講、數據報表、迎賓看板，還有訂位和節日問候這些更多接待功能。",
@@ -765,8 +773,52 @@
     introDone = true; introRunning = true;
     hint.classList.add("off");
     wantListen();                     // 在點擊裡先要麥克風權限
-    speakAll(INTRO, () => { introRunning = false; goAbs(OVERVIEW); });
+    INTRO_NOW = INTRO.map((t) => t.replace("%HI%", hiNow()));
+    lookAndPraise();                  // 同時看鏡頭前的人，拍好、AI 回來就插一句稱讚
+    speakAll(INTRO_NOW, () => { introRunning = false; goAbs(OVERVIEW); });
   }
+  /** 開場：用前鏡頭拍一張，AI 簡單描述、稱讚鏡頭前的人（照片只送去 AI 看這一次，不存） */
+  async function lookAndPraise() {
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    let stream, c;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 } }, audio: false }); } catch { return; }
+    try {
+      const v = document.createElement("video");
+      v.muted = true; v.playsInline = true; v.srcObject = stream;
+      await v.play();
+      await new Promise((r) => setTimeout(r, 800));        // 等自動曝光
+      const w = 320, h = Math.round(w * (v.videoHeight || 240) / (v.videoWidth || 320));
+      c = document.createElement("canvas"); c.width = w; c.height = h;
+      c.getContext("2d").drawImage(v, 0, 0, w, h);
+    } catch { return; } finally { stream.getTracks().forEach((t) => t.stop()); }
+    // 泡泡下面放一下拍到的照片（讓人知道剛剛有拍）
+    const snap = new Image(); snap.className = "snap"; snap.alt = ""; snap.src = c.toDataURL("image/jpeg", 0.7);
+    parrot.append(snap); setTimeout(() => snap.remove(), 7000);
+    let text = "";
+    try {
+      const b64 = c.toDataURL("image/jpeg", 0.6).split(",")[1];
+      const r = await fetch("/api/ai/gemini/gemini-flash-lite-latest", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ inline_data: { mime_type: "image/jpeg", data: b64 } }, { text: PRAISE }] }],
+          generationConfig: { maxOutputTokens: 256, responseMimeType: "application/json",
+            responseSchema: { type: "OBJECT", properties: { text: { type: "STRING" } }, required: ["text"] } },
+        }),
+      });
+      if (r.ok) { const res = await r.json(); text = parseJson((res.candidates?.[0]?.content?.parts || []).filter((x) => !x.thought).map((x) => x.text || "").join(""))?.text || ""; }
+    } catch (e) { console.warn("看鏡頭前的人失敗", e); }
+    text = String(text).trim().slice(0, 80);
+    if (!text) return;
+    // 還在念開場：插在下一句；念完了就直接說
+    if (introRunning && speakLines === INTRO_NOW) INTRO_NOW.splice(Math.max(speakPos, 1), 0, text);
+    else if (!speaking) speakAll([text]);
+  }
+  const PRAISE = `你是「商店門口接待機器人」介紹簡報的語音導覽鸚鵡，簡報剛開始。看這張前鏡頭的照片：
+如果有人在鏡頭前，用台灣正體中文、口語、親切地說一到兩句（40 個字以內）：先簡單描述看到的他（例如衣服的顏色、笑容、髮型、眼鏡或配件、精神很好），再真誠地稱讚。
+用「您」稱呼，不要猜性別、年齡、身份；不要提體型、膚色、長相好不好看；不要說任何負面的話。
+沒有人、太暗或看不清楚就給空字串。只輸出 JSON：{"text": "要說的話"}`;
+  let INTRO_NOW = null;
+
   function skipIntro() { introRunning = false; stopSpeak(); goAbs(OVERVIEW); }
 
   /** 念這一頁：標題＋卡片名稱 */
