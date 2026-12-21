@@ -53,6 +53,7 @@ import { personMemory } from "./memory.js";
 import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS, BELONGINGS, ShopQueue, QUEUE_TAKE_WORDS, QUEUE_NEXT_WORDS, QUEUE_AGAIN_WORDS, QUEUE_STATUS_WORDS } from "./shop.js";
 import { Customers, browserStore, labelOf, REGULAR_VISITS } from "./customers.js";
 import { playChime } from "./chime.js";
+import { Heatmap } from "./heatmap.js";
 import { voicePrints } from "./voiceprint.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels, robotModels, SceneVocab, toNCHW, canvas2d } from "./robot.js";
 
@@ -693,6 +694,7 @@ export class Engine {
     this.shopHoursTick();
     if (settings.voiceShopLoiter) this.loiterCheck(now, objects, faces); else sh.loiter.reset();
     if (this.shopClosed()) { sh.reset(); return; }     // 打烊了：不歡迎、不算來客
+    if (settings.voiceShopHeat !== false) this.heatFrame(now, objects, faces, frame);
     const regulars = settings.voiceShopRegulars !== false;
     const faceIn = (o) => faces.find((f) => { const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2; return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom; });
     if (regulars) {
@@ -752,6 +754,22 @@ export class Engine {
     if (before > 0 && sh.stable === 0) this.guestLangAt = 0;   // 客人都走了（謝謝光臨說完）：換回中文
     this.noStaffTick(now, sh.stable);
     this.announceTick(now, sh.stable);
+  }
+
+  // ---- 人潮熱區圖 ----
+  get heatmap() { return (this._heatmap ??= new Heatmap()); }
+  heatFrame(now, objects, faces, frame) {
+    const dt = this.heatAt ? Math.min(1000, now - this.heatAt) : 0;
+    this.heatAt = now;
+    const family = faces.filter((f) => f.state === "KNOWN");
+    const persons = objects.filter((o) => o.cls === PERSON);
+    const pts = persons.filter((o) => !family.some((f) => {
+      const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2;
+      return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom;
+    })).map((o) => ({ x: (o.left + o.right) / 2, y: (o.top + o.bottom) / 2 }));
+    this.heatmap.add(pts, dt);
+    // 背景：沒有人的時候拍（不會拍到客人），10 分鐘更新一次
+    if (!persons.length && frame?.width && Date.now() - this.heatmap.bgAt > 600000) this.heatmap.saveBackground(frame, frame.width, frame.height);
   }
 
   // ---- 徘徊提醒 ----

@@ -81,6 +81,8 @@ dependencies {
 
     // 遠端觀看（WebRTC）
     implementation("io.getstream:stream-webrtc-android:1.3.9")
+    // 迎賓看板的 QR Code（只用編碼）
+    implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")

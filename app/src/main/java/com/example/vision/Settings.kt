@@ -229,6 +229,37 @@ class VoiceSettings(context: Context) {
         get() = prefs.getBoolean("voice_shop_loiter_say", true)
         set(v) = prefs.edit().putBoolean("voice_shop_loiter_say", v).apply()
 
+    /** 人潮熱區圖：記錄客人在畫面哪裡停留 */
+    var shopHeat: Boolean
+        get() = prefs.getBoolean("voice_shop_heat", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_heat", v).apply()
+
+    // ---- 迎賓看板 ----
+    var signName: String
+        get() = prefs.getString("sign_name", "") ?: ""
+        set(v) = prefs.edit().putString("sign_name", v.take(30)).apply()
+    /** 看板上輪流顯示的字（每行一句；空白就用定時廣播的句子） */
+    var signText: String
+        get() = prefs.getString("sign_text", "") ?: ""
+        set(v) = prefs.edit().putString("sign_text", v.take(1000)).apply()
+    var signWifi: String
+        get() = prefs.getString("sign_wifi", "") ?: ""
+        set(v) = prefs.edit().putString("sign_wifi", v.take(32)).apply()
+    var signWifiPass: String
+        get() = prefs.getString("sign_wifi_pass", "") ?: ""
+        set(v) = prefs.edit().putString("sign_wifi_pass", v.take(63)).apply()
+    /** QR Code 網址（菜單、LINE、粉專…） */
+    var signUrl: String
+        get() = prefs.getString("sign_url", "") ?: ""
+        set(v) = prefs.edit().putString("sign_url", v.trim().take(300)).apply()
+    var signUrlLabel: String
+        get() = prefs.getString("sign_url_label", "") ?: ""
+        set(v) = prefs.edit().putString("sign_url_label", v.take(20)).apply()
+    /** 沒人時變暗（省電、不刺眼），有人靠近亮起來 */
+    var signDim: Boolean
+        get() = prefs.getBoolean("sign_dim", true)
+        set(v) = prefs.edit().putBoolean("sign_dim", v).apply()
+
     /** 打烊前 10 分鐘提醒客人（要設定營業時間） */
     var shopLastCall: Boolean
         get() = prefs.getBoolean("voice_shop_last_call", true)

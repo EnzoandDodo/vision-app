@@ -22,6 +22,8 @@ import { initUpdateCheck, checkUpdateNow, showUpdateSheet, updateInfo } from "./
 import { VERSION } from "./version.js";
 import { REMIND_NIGHT, REMIND_UNATTENDED } from "./robot.js";
 import { CAPTION_MB } from "./caption.js";
+import { SignBoard } from "./sign.js";
+import { KEEP_DAYS as HEAT_KEEP_DAYS } from "./heatmap.js";
 import { loadSoundGroups } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
@@ -48,6 +50,9 @@ remote.onChange = () => {
   el.hidden = !n;
   el.textContent = `👁️ 遠端觀看中（${n}）`;
 };
+// ---------------- 迎賓看板 ----------------
+const sign = new SignBoard(engine);
+
 // ---------------- 排隊叫號看板：「🎫 請 15 號　等候 3 位」 ----------------
 function showQueue(called, waiting) {
   let el = document.getElementById("queueIndicator");
@@ -224,6 +229,7 @@ async function tick() {
     const r = await engine.analyze(frame);
     if (r) {
       last = { ...r, crop: cropRect() };
+      if (sign.showing) sign.onFrame(r.objects || []);
       draw();
       $("stats").textContent = settings.showStats ? r.stats : "";
     }
@@ -792,8 +798,52 @@ async function shopStatsSheet() {
     h("h3", {}, "最近 7 天"),
     pre(days.map(([k, x]) => `${k.slice(5).replace("-", "/")}  ${bar(dayTotal(x), max7)} ${dayTotal(x)}` + (x.newCount + x.returning ? `（新 ${x.newCount}、回頭 ${x.returning}）` : ""))),
   ], [
+    { label: "🔥 人潮熱區圖", onClick: () => heatmapSheet(1) },
     { label: "清除統計", kind: "danger", onClick: () => confirmSheet("清除來客統計？", "刪除後無法復原。", "刪除", () => { c.clearStats(); toast("已刪除"); }) },
     { label: "關閉" },
+  ]);
+}
+
+/** 人潮熱區圖：客人在畫面哪裡停留比較久（今天、7 天、30 天） */
+async function heatmapSheet(days) {
+  const hm = engine.heatmap;
+  hm.saveIfDirty();
+  const g = hm.grid(days);
+  const img = await hm.render(g);
+  img.style.cssText = "width:100%;height:auto;border-radius:8px;margin:6px 0";
+  sheet(`🔥 人潮熱區圖（${days === 1 ? "今天" : `最近 ${days} 天`}）`, [
+    img,
+    h("p", {}, hm.describe(g)),
+    h("p", { class: "note" }, `紅色＝客人待最久的地方，藍色＝很少人。只算客人（認出是店員的不算），營業時間內記錄。背景是沒有人的時候拍的畫面（不會拍到客人），10 分鐘更新一次；鏡頭移動過，舊的資料位置就不準了，可以清除重來。全部只存在這個瀏覽器，留 ${HEAT_KEEP_DAYS} 天。`),
+    toggleRow("記錄人潮熱區", null, settings.voiceShopHeat !== false, (v) => { settings.voiceShopHeat = v; }),
+    h("div", { class: "buttons" }, ...[[1, "今天"], [7, "7 天"], [30, "30 天"]].map(([d, l]) => h("button", { class: "btn", onclick: () => heatmapSheet(d) }, l))),
+  ], [
+    { label: "清除", kind: "danger", onClick: () => confirmSheet("清除人潮熱區圖？", "熱區資料和背景畫面都會刪除，無法復原。", "刪除", () => { hm.clear(); toast("已刪除"); }) },
+    { label: "關閉" },
+  ]);
+}
+
+/** 迎賓看板設定 */
+function signSheet() {
+  const inp = (key, placeholder, max) => { const e = h("input", { type: "text", placeholder, maxlength: max }); e.value = settings[key] || ""; return e; };
+  const name = inp("signName", "例如：小鸚咖啡", 30), wifi = inp("signWifi", "例如：shop-guest", 32), pass = inp("signWifiPass", "", 63);
+  const url = inp("signUrl", "https://", 300), urlLabel = inp("signUrlLabel", "例如：掃描看菜單", 20);
+  const text = h("textarea", { rows: 3, maxlength: 1000, style: "width:100%;box-sizing:border-box", placeholder: "例如：\n今日特價：拿鐵第二杯半價\n加入會員送 50 元折價券" });
+  text.value = settings.signText || "";
+  const save = () => Object.assign(settings, { signName: name.value.trim(), signText: text.value, signWifi: wifi.value.trim(), signWifiPass: pass.value, signUrl: url.value.trim(), signUrlLabel: urlLabel.value.trim() });
+  sheet("🖥️ 迎賓看板", [
+    h("p", { class: "note" }, "整個畫面變成店門口的看板：大字「歡迎光臨」（中英日韓輪流；聽到客人說外語就用他的語言）、店名、輪播的字、Wi-Fi 和 QR Code、時間、叫號。鏡頭和辨識在後面照常跑（歡迎光臨、熟客、警報都照舊）。建議用平板，放在門口客人看得到、鏡頭對著門口的地方。要先按「開始」打開鏡頭。左上角「✕」或 Esc 離開。"),
+    h("p", {}, "店名（大字顯示在最上面）"), name,
+    h("p", {}, "輪流顯示的字（每行一句，6 秒換一句；空白就用「定時廣播」的句子）"), text,
+    h("p", {}, "Wi-Fi 名稱（空白＝不顯示）"), wifi,
+    h("p", {}, "Wi-Fi 密碼（會顯示在看板上，客人掃 QR Code 直接連線）"), pass,
+    h("p", {}, "QR Code 網址（菜單、LINE、粉絲專頁…；空白＝不顯示）"), url,
+    h("p", {}, "QR Code 下面的字"), urlLabel,
+    toggleRow("沒人時變暗", "1 分鐘沒看到人就蓋暗（瀏覽器不能調螢幕亮度）；有人靠近馬上亮起來", settings.signDim !== false, (v) => { settings.signDim = v; }),
+  ], [
+    { label: "取消" },
+    { label: "儲存", onClick: () => { save(); toast("已儲存"); } },
+    { label: "儲存並打開看板", kind: "primary", onClick: async () => { save(); if (!running) toast("鏡頭還沒開：看板會顯示，但不會偵測有沒有人"); await sign.show(); } },
   ]);
 }
 
@@ -1037,6 +1087,7 @@ function showSettings() {
       pick([[30, "30 秒"], [60, "1 分鐘"], [120, "2 分鐘"], [300, "5 分鐘"]], settings.voiceShopNoStaffSec || 60, (v) => { settings.voiceShopNoStaffSec = Number(v); })),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopInfoSheet }, "🏪 店家資料（客人問答）"), h("button", { class: "btn", onclick: shopHoursSheet }, "🕘 營業時間")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopAnnounceSheet }, "📢 定時廣播"), h("button", { class: "btn", onclick: shopQueueSheet }, "🎫 排隊叫號")),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: signSheet }, "🖥️ 迎賓看板"), h("button", { class: "btn", onclick: () => heatmapSheet(1) }, "🔥 人潮熱區圖")),
     tg("voiceShopLoiter", "　👀 徘徊提醒", "同一個地方一直有人（不是店員）超過設定的時間 → 推播給店員；營業中會親切地說「您好，需要幫忙嗎？歡迎進來看看」。適合鏡頭對著門口、騎樓、櫃台外；店裡有座位、客人會坐很久的不適合（會一直提醒）"),
     h("div", { class: "row" }, h("div", { class: "label" }, "　待多久算徘徊"),
       pick([[2, "2 分鐘"], [5, "5 分鐘"], [10, "10 分鐘"], [20, "20 分鐘"]], settings.voiceShopLoiterMin || 5, (v) => { settings.voiceShopLoiterMin = Number(v); })),

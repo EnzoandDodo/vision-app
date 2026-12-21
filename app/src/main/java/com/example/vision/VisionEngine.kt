@@ -212,6 +212,7 @@ class VisionEngine(private val context: Context) : Closeable {
         shopHoursTick()
         if (voice.shopLoiter) loiterCheck(sh, now, objects, faces) else sh.loiter.reset()
         if (shopClosed()) { sh.reset(); return }     // 打烊了：不歡迎、不算來客
+        if (sh === shop && voice.shopHeat) heatFrame(now, objects, faces, bitmap, rotation)
         if (sh.onArrive == null) sh.onArrive = { n -> customers.arrived(n) }
         val regulars = voice.shopRegulars
         if (regulars) {
@@ -275,6 +276,26 @@ class VisionEngine(private val context: Context) : Closeable {
             noStaffTick(now, n)
             announceTick(now, n)
         }
+    }
+
+    // ---- 人潮熱區圖（只看主鏡頭） ----
+    val heatmap = Heatmap(context)
+    private var heatAt = 0L
+
+    private fun heatFrame(now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int) {
+        val dt = if (heatAt == 0L) 0L else (now - heatAt).coerceAtMost(1_000L)
+        heatAt = now
+        val family = faces.filter { it.state == FaceLabel.State.KNOWN }
+        val persons = objects.filter { it.cls == Labels.PERSON }
+        val pts = persons.filter { o ->
+            family.none { f ->
+                val cx = (f.left + f.right) / 2; val cy = (f.top + f.bottom) / 2
+                cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom
+            }
+        }.map { (it.left + it.right) / 2 to (it.top + it.bottom) / 2 }
+        heatmap.add(pts, dt)
+        // 背景：沒有人的時候拍（不會拍到客人），10 分鐘更新一次
+        if (persons.isEmpty() && System.currentTimeMillis() - heatmap.bgAt > 10 * 60_000L) heatmap.saveBackground(bitmap, rotation)
     }
 
     // ---- 徘徊提醒 ----
@@ -1498,6 +1519,7 @@ class VisionEngine(private val context: Context) : Closeable {
         closeSecond(); closePendingSecond()
         genderClip?.close(); genderClip = null
         customers.save()
+        heatmap.saveIfDirty()
         stopSound()
         captioner?.close(); captioner = null
         voicePrint.close()

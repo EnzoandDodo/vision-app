@@ -56,6 +56,11 @@ copy(path.join(MPA, "audio_bundle.mjs"), path.join(VENDOR, "mediapipe-audio", "a
 for (const f of ["audio_wasm_internal.js", "audio_wasm_internal.wasm"]) copy(path.join(MPA, "wasm", f), path.join(VENDOR, "mediapipe-audio", "wasm", f));
 copy(path.join(MPA, "LICENSE"), path.join(VENDOR, "mediapipe-audio", "LICENSE"));
 
+// QR Code 產生器（迎賓看板；MIT，Kazuhiko Arase）：路徑帶版本號，換版本時快取跟著換
+const QR = path.join(NM, "qrcode-generator");
+copy(path.join(QR, "dist", "qrcode.mjs"), path.join(VENDOR, `qrcode-${pkgVersion("qrcode-generator")}`, "qrcode.mjs"));
+if (!fs.readFileSync(path.join(WEB, "js", "sign.js"), "utf8").includes(`qrcode-${pkgVersion("qrcode-generator")}/`)) throw new Error("js/sign.js 的 QR_PATH 版本和 qrcode-generator 不一樣");
+
 // 聲音類別對照表（和 Android 版共用）
 copy(path.join(WEB, "..", "shared", "sound_groups.json"), path.join(DIST, "sound_groups.json"));
 

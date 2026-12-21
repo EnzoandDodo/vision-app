@@ -85,6 +85,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settings: Settings
     private lateinit var more: MoreSettings
     private lateinit var voice: VoiceSettings
+    /** 迎賓看板（整個畫面變成店門口看板） */
+    private val sign by lazy { SignBoard(this, voice) { engine } }
     private lateinit var p7: P7Settings
     private lateinit var updater: Updater
     /** 等使用者允許「安裝 App」權限後要繼續的更新 */
@@ -108,6 +110,7 @@ class MainActivity : AppCompatActivity() {
         }
         override fun onFrame(frame: VisionEngine.Frame) = runOnUiThread {
             overlay.setResults(frame.objects, frame.faces, frame.petNames, frame.frameWidth, frame.frameHeight, frame.distances)
+            if (sign.showing) sign.onFrame(frame.objects)
             stats.text = frame.stats
             val s = engine?.searchCls
             if (s == null) searchStatus.visibility = View.GONE
@@ -167,6 +170,15 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // 返回鍵：迎賓看板開著時先關看板
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (sign.showing) { sign.hide(); return }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        })
         previewView = findViewById(R.id.preview)
         overlay = findViewById(R.id.overlay)
         secondBox = findViewById(R.id.secondBox)
@@ -250,6 +262,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        sign.hide()
         service?.let {
             it.onRecordingChanged = null
             it.onZoomChanged = null
@@ -611,6 +624,59 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /** 人潮熱區圖：客人在畫面哪裡停留比較久（今天、7 天、30 天） */
+    private fun showHeatmap(days: Int) {
+        val e = requireEngine() ?: return
+        val h = e.heatmap
+        h.saveIfDirty()
+        val g = h.grid(days)
+        val ui = SheetUi(this)
+        ui.title("🔥 人潮熱區圖（" + when (days) { 1 -> "今天"; 7 -> "最近 7 天"; else -> "最近 30 天" } + "）")
+        ui.image(h.render(g))
+        ui.info(h.describe(g))
+        ui.note("紅色＝客人待最久的地方，藍色＝很少人。只算客人（認出是店員的不算），用主鏡頭、營業時間內記錄。" +
+            "背景是沒有人的時候拍的畫面（不會拍到客人），10 分鐘更新一次；鏡頭移動過，舊的資料位置就不準了，可以清除重來。全部只存在這支手機，留 ${Heatmap.KEEP_DAYS} 天。")
+        ui.toggle("記錄人潮熱區", null, { voice.shopHeat }) { voice.shopHeat = it }
+        ui.buttons(ui.button("今天") { ui.dismiss(); showHeatmap(1) }, ui.button("7 天") { ui.dismiss(); showHeatmap(7) }, ui.button("30 天") { ui.dismiss(); showHeatmap(30) })
+        ui.show(
+            SheetUi.Btn("清除", SheetUi.Kind.DANGER) { confirmDelete("人潮熱區圖（和背景畫面）") { h.clear() } },
+            SheetUi.Btn("關閉"),
+        )
+    }
+
+    /** 迎賓看板設定 */
+    private fun showSignSettings() {
+        var name = voice.signName; var wifi = voice.signWifi; var pass = voice.signWifiPass; var url = voice.signUrl; var urlLabel = voice.signUrlLabel
+        val ui = SheetUi(this)
+        ui.title("🖥️ 迎賓看板")
+        ui.note("整個畫面變成店門口的看板：大字「歡迎光臨」（中英日韓輪流；聽到客人說外語就用他的語言）、店名、輪播的字、Wi-Fi 和 QR Code、時間、叫號。" +
+            "鏡頭和辨識在後面照常跑（歡迎光臨、熟客、警報都照舊）。建議用平板，放在門口客人看得到、鏡頭對著門口的地方。左上角「✕」或返回鍵離開。")
+        ui.field("店名（大字顯示在最上面）", voice.signName, "小鸚咖啡", afterChangeText { name = it })
+        ui.note("輪流顯示的字（每行一句，6 秒換一句；空白就用「定時廣播」的句子）：")
+        val box = ui.input("例如：\n今日特價：拿鐵第二杯半價\n加入會員送 50 元折價券", voice.signText)
+        box.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        box.minLines = 3
+        box.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        ui.field("Wi-Fi 名稱（空白＝不顯示）", voice.signWifi, "shop-guest", afterChangeText { wifi = it })
+        ui.field("Wi-Fi 密碼（會顯示在看板上，客人掃 QR Code 直接連線）", voice.signWifiPass, "", afterChangeText { pass = it })
+        ui.field("QR Code 網址（菜單、LINE、粉絲專頁…；空白＝不顯示）", voice.signUrl, "https://", afterChangeText { url = it })
+        ui.field("QR Code 下面的字", voice.signUrlLabel, "掃描看菜單", afterChangeText { urlLabel = it })
+        ui.toggle("沒人時變暗", "1 分鐘沒看到人就把螢幕調暗；有人靠近馬上亮起來", { voice.signDim }) { voice.signDim = it }
+        val save = {
+            voice.signName = name.trim(); voice.signText = box.text.toString(); voice.signWifi = wifi.trim(); voice.signWifiPass = pass
+            voice.signUrl = url; voice.signUrlLabel = urlLabel.trim()
+        }
+        ui.show(
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("儲存") { save(); toast("已儲存") },
+            SheetUi.Btn("儲存並打開看板", SheetUi.Kind.PRIMARY) {
+                save()
+                if (requireEngine() == null) return@Btn
+                sign.show()
+            },
+        )
+    }
+
     /** 畫面上方的叫號看板：「🎫 請 15 號　等候 3 位」 */
     private fun showQueue(called: Int, waiting: Int) {
         val on = voice.shopGreet && voice.shopQueue && (called > 0 || waiting > 0)
@@ -706,6 +772,7 @@ class MainActivity : AppCompatActivity() {
             "${k.substring(5).replace('-', '/')}  ${"▇".repeat((x.total * 12 + max7 - 1) / max7)} ${x.total}" +
                 if (x.newCount + x.returning > 0) "（新 ${x.newCount}、回頭 ${x.returning}）" else ""
         })
+        ui.buttons(ui.button("🔥 人潮熱區圖") { ui.dismiss(); showHeatmap(1) })
         ui.show(
             SheetUi.Btn("清除統計", SheetUi.Kind.DANGER) { confirmDelete("來客統計") { c.clearStats() } },
             SheetUi.Btn("關閉"),
@@ -1110,6 +1177,7 @@ class MainActivity : AppCompatActivity() {
             .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopNoStaffSec = waitOpts[i] } }
         ui.buttons(ui.button("🏪 店家資料（客人問答）") { ui.dismiss(); showShopInfo() }, ui.button("🕘 營業時間") { ui.dismiss(); showShopHours() })
         ui.buttons(ui.button("📢 定時廣播") { ui.dismiss(); showShopAnnounce() }, ui.button("🎫 排隊叫號") { ui.dismiss(); showShopQueue() })
+        ui.buttons(ui.button("🖥️ 迎賓看板") { ui.dismiss(); showSignSettings() }, ui.button("🔥 人潮熱區圖") { ui.dismiss(); showHeatmap(1) })
         ui.toggle("　👀 徘徊提醒",
             "同一個地方一直有人（不是店員）超過設定的時間 → 推播給店員；營業中會親切地說「您好，需要幫忙嗎？歡迎進來看看」。" +
                 "適合鏡頭對著門口、騎樓、櫃台外；店裡有座位、客人會坐很久的不適合（會一直提醒）",
@@ -1308,7 +1376,8 @@ class MainActivity : AppCompatActivity() {
             SheetUi.Btn("取消") { showSettings() },
             SheetUi.Btn("回到預設值", SheetUi.Kind.DANGER) {
                 if (SoundSettings(this).enabled) setSound(false)   // 先關麥克風（字幕、鸚鵡跟著停）
-                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last", "voice_shop_info", "voice_shop_announce_text", "share_code")
+                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last", "voice_shop_info", "voice_shop_announce_text", "share_code",
+                    "sign_name", "sign_text", "sign_wifi", "sign_wifi_pass", "sign_url", "sign_url_label")
                 val prefs = getSharedPreferences("settings", MODE_PRIVATE)
                 prefs.edit().apply {
                     for (k in prefs.all.keys) if (k !in keep && !k.endsWith("_v1")) remove(k)
