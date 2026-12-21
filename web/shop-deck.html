@@ -762,7 +762,6 @@
   // 開場打招呼：依時間說早安、午安、晚安
   const hiNow = () => { const h = new Date().getHours(); return h >= 5 && h < 11 ? "早安" : h >= 11 && h < 18 ? "午安" : "晚安"; };
   const INTRO = [
-    "%HI%，大家好！我是導覽鸚鵡小鸚，很高興見到您。",
     "歡迎！這是商店門口接待機器人。",
     "一支手機或平板，放在店門口，就是你的接待員。",
     "它有八大類功能：迎賓與送客、熟客經營、現場服務、店員與安全、遠端觀看與對講、數據報表、迎賓看板，還有訂位和節日問候這些更多接待功能。",
@@ -773,15 +772,42 @@
     introDone = true; introRunning = true;
     hint.classList.add("off");
     wantListen();                     // 在點擊裡先要麥克風權限
-    INTRO_NOW = INTRO.map((t) => t.replace("%HI%", hiNow()));
-    lookAndPraise();                  // 同時看鏡頭前的人，拍好、AI 回來就插一句稱讚
-    speakAll(INTRO_NOW, () => { introRunning = false; goAbs(OVERVIEW); });
+    // 先看鏡頭前有幾個人（最多等 5 秒）：一個人對他說「您好」，很多人說「大家好」，再稱讚一句
+    parrotLive("👀 讓我看看鏡頭前是誰…");
+    const id = speakId;
+    Promise.race([lookAndPraise(), new Promise((r) => setTimeout(() => r(null), 5000))]).then((look) => {
+      if (!introRunning || id !== speakId) return;          // 等的時候被跳過了
+      const n = look?.count || 0;
+      const hello = n === 1 ? `${hiNow()}！您好，我是導覽鸚鵡小鸚，很高興見到您。` : `${hiNow()}，大家好！我是導覽鸚鵡小鸚，很高興見到${n >= 2 ? "各位" : "您"}。`;
+      INTRO_NOW = [hello, ...(n && look.text ? [look.text] : []), ...INTRO];
+      speakAll(INTRO_NOW, () => { introRunning = false; goAbs(OVERVIEW); });
+    });
   }
   /** 開場：用前鏡頭拍一張，AI 簡單描述、稱讚鏡頭前的人（照片只送去 AI 看這一次，不存） */
   async function lookAndPraise() {
-    if (!navigator.mediaDevices?.getUserMedia) return;
+    if (!navigator.mediaDevices?.getUserMedia) return null;
     let stream, c;
-    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 } }, audio: false }); } catch { return; }
+    // 鏡頭縮到最廣、看到全場：要 4:3（感光元件全幅，16:9 會裁掉兩邊）、不裁切，可以調焦距的就調到最小
+    // 自動用前鏡頭：先指定一定要前鏡頭；不行就找名稱像前鏡頭的；電腦只有一個鏡頭就用那個
+    const wide = { aspectRatio: { ideal: 4 / 3 }, width: { ideal: 1280 }, resizeMode: "none" };
+    const open = (video) => navigator.mediaDevices.getUserMedia({ video, audio: false });
+    try { stream = await open({ facingMode: { exact: "user" }, ...wide }); }
+    catch {
+      try {
+        stream = await open({ facingMode: "user", ...wide });
+        const label = stream.getVideoTracks()[0]?.label || "";
+        const front = (await navigator.mediaDevices.enumerateDevices())
+          .find((d) => d.kind === "videoinput" && /front|前|facetime|user/i.test(d.label));
+        if (front && !/front|前|facetime|user/i.test(label)) {
+          stream.getTracks().forEach((t) => t.stop());
+          stream = await open({ deviceId: { exact: front.deviceId }, ...wide });
+        }
+      } catch { try { stream = await open(true); } catch { return null; } }
+    }
+    try {
+      const track = stream.getVideoTracks()[0], cap = track.getCapabilities?.() || {};
+      if (cap.zoom) await track.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] });
+    } catch { /* 不能調焦距 */ }
     try {
       const v = document.createElement("video");
       v.muted = true; v.playsInline = true; v.srcObject = stream;
@@ -790,11 +816,11 @@
       const w = 320, h = Math.round(w * (v.videoHeight || 240) / (v.videoWidth || 320));
       c = document.createElement("canvas"); c.width = w; c.height = h;
       c.getContext("2d").drawImage(v, 0, 0, w, h);
-    } catch { return; } finally { stream.getTracks().forEach((t) => t.stop()); }
+    } catch { return null; } finally { stream.getTracks().forEach((t) => t.stop()); }
     // 泡泡下面放一下拍到的照片（讓人知道剛剛有拍）
     const snap = new Image(); snap.className = "snap"; snap.alt = ""; snap.src = c.toDataURL("image/jpeg", 0.7);
     parrot.append(snap); setTimeout(() => snap.remove(), 7000);
-    let text = "";
+    let ans = null;
     try {
       const b64 = c.toDataURL("image/jpeg", 0.6).split(",")[1];
       const r = await fetch("/api/ai/gemini/gemini-flash-lite-latest", {
@@ -802,21 +828,21 @@
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ inline_data: { mime_type: "image/jpeg", data: b64 } }, { text: PRAISE }] }],
           generationConfig: { maxOutputTokens: 256, responseMimeType: "application/json",
-            responseSchema: { type: "OBJECT", properties: { text: { type: "STRING" } }, required: ["text"] } },
+            responseSchema: { type: "OBJECT", properties: { count: { type: "INTEGER" }, text: { type: "STRING" } }, required: ["count", "text"] } },
         }),
       });
-      if (r.ok) { const res = await r.json(); text = parseJson((res.candidates?.[0]?.content?.parts || []).filter((x) => !x.thought).map((x) => x.text || "").join(""))?.text || ""; }
+      if (r.ok) { const res = await r.json(); ans = parseJson((res.candidates?.[0]?.content?.parts || []).filter((x) => !x.thought).map((x) => x.text || "").join("")); }
     } catch (e) { console.warn("看鏡頭前的人失敗", e); }
-    text = String(text).trim().slice(0, 80);
-    if (!text) return;
-    // 還在念開場：插在下一句；念完了就直接說
-    if (introRunning && speakLines === INTRO_NOW) INTRO_NOW.splice(Math.max(speakPos, 1), 0, text);
-    else if (!speaking) speakAll([text]);
+    if (!ans) return null;
+    return { count: Math.max(0, Math.round(+ans.count || 0)), text: String(ans.text || "").trim().slice(0, 80) };
   }
   const PRAISE = `你是「商店門口接待機器人」介紹簡報的語音導覽鸚鵡，簡報剛開始。看這張前鏡頭的照片：
-如果有人在鏡頭前，用台灣正體中文、口語、親切地說一到兩句（40 個字以內）：先簡單描述看到的他（例如衣服的顏色、笑容、髮型、眼鏡或配件、精神很好），再真誠地稱讚。
-用「您」稱呼，不要猜性別、年齡、身份；不要提體型、膚色、長相好不好看；不要說任何負面的話。
-沒有人、太暗或看不清楚就給空字串。只輸出 JSON：{"text": "要說的話"}`;
+count 給鏡頭前看得到的人數（沒有人、太暗或看不清楚給 0）。
+text：用台灣正體中文、口語、親切地說一到兩句（40 個字以內），不要打招呼（招呼另外說）：
+- 一個人：簡單描述看到的他（例如衣服的顏色、笑容、髮型、眼鏡或配件、精神很好），再真誠地稱讚，用「您」稱呼。
+- 兩個人以上：一起稱讚大家（例如大家笑容都很燦爛、穿得很有精神），用「大家」或「各位」稱呼。
+不要猜性別、年齡、身份；不要提體型、膚色、長相好不好看；不要說任何負面的話。count 是 0 時 text 給空字串。
+只輸出 JSON：{"count": 人數, "text": "要說的話"}`;
   let INTRO_NOW = null;
 
   function skipIntro() { introRunning = false; stopSpeak(); goAbs(OVERVIEW); }
