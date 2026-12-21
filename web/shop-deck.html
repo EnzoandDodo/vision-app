@@ -45,6 +45,10 @@
   /* 立體外框：深色邊、底下一層厚邊加陰影，像一塊浮起來的板子 */
   .card { background:linear-gradient(#fff, var(--card) 40%); border:3px solid var(--ink); border-radius:20px; padding:28px; box-sizing:border-box;
     box-shadow:0 8px 0 var(--ink), 0 16px 28px rgba(20,33,61,.16), inset 0 2px 0 #fff; }
+  /* 說明頁的小功能卡片標號碼（說「第三個」「3 號」就放大那張） */
+  section .grid > .card { position:relative; }
+  .card .no { position:absolute; top:14px; right:16px; min-width:44px; height:44px; padding:0 8px; box-sizing:border-box; border-radius:22px; background:var(--ink); color:#fff;
+    font:900 24px/44px system-ui, sans-serif; text-align:center; pointer-events:none; }
   .card .ic { font-size:44px; line-height:1; margin:0 0 12px; }
   .card h3 { font-size:30px; font-weight:700; line-height:1.3; margin:0 0 8px; }
   .card .d { font-size:24px; line-height:1.5; color:var(--soft); margin:0; }
@@ -142,7 +146,7 @@
   }
 
   /* 右上角說話的鸚鵡：換頁時說這一頁是什麼，閒著時打招呼 */
-  #parrot { position:fixed; top:8px; right:10px; z-index:6; display:flex; align-items:flex-start; gap:6px; pointer-events:none; }
+  #parrot { position:fixed; top:8px; right:10px; z-index:10; display:flex; align-items:flex-start; gap:6px; pointer-events:none; }
   #parrot svg { width:76px; height:76px; flex:none; animation:bob 2.4s ease-in-out infinite; transform-origin:50% 90%; filter:drop-shadow(0 3px 4px #0005); }
   @keyframes bob { 0%, 100% { transform:rotate(-3deg); } 50% { transform:rotate(3deg) translateY(-2px); } }
   #parrot .bubble { margin-top:10px; max-width:min(46vw, 360px); background:#fff; color:#14213D; font:700 15px/1.35 "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
@@ -431,7 +435,6 @@
   <button id="zout" aria-label="縮小">－</button>
   <button id="zlabel" aria-label="恢復原來大小">100%</button>
   <button id="zin" aria-label="放大">＋</button>
-  <button id="fs" aria-label="全螢幕">全螢幕</button>
   <button id="mic" aria-label="用說的操作">🎙️ 用說的</button>
   <button id="back" aria-label="返回上一層">↩ 返回</button>
 </div>
@@ -622,6 +625,8 @@
     hint.classList.add("off");
     if (!fsEl()) enterFs();
   }
+  // 任何觸控／點一下：不是全螢幕就打開全螢幕（瀏覽器只在放開手指那一下允許）
+  addEventListener("pointerup", () => { if (!fsEl()) enterFs(); }, true);
   const onFs = () => document.body.classList.toggle("fs", !!fsEl());
   document.addEventListener("fullscreenchange", onFs);
   document.addEventListener("webkitfullscreenchange", onFs);
@@ -792,7 +797,6 @@
   document.getElementById("zin").onclick = () => setZoom(zoom * 1.25);
   document.getElementById("zout").onclick = () => setZoom(zoom / 1.25);
   document.getElementById("zlabel").onclick = () => setZoom(1);
-  document.getElementById("fs").onclick = () => { started = true; hint.classList.add("off"); toggleFs(); };
   // ---- 說話的鸚鵡 ----
   const parrot = document.getElementById("parrot"), bubble = parrot.querySelector(".bubble");
   const HELLO = ["歡迎光臨！", "Welcome!", "いらっしゃいませ！", "어서 오세요!", "點小卡看說明喔", "左右滑動換頁", "戳我一下試試看～", "想聽我唱歌嗎？", "我是小鸚，問我問題吧！"];
@@ -1129,6 +1133,30 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   /** 第 k 類的第 n 個小功能：跳過去、那張卡亮起來（其他變淡），念標題和說明 */
   const cardsOf = (k) => [...slides[k + 1].querySelectorAll(".card")];
   const cardTitle = (c) => c.querySelector("h3")?.childNodes[0]?.textContent.trim() || "";
+  for (let k = 1; k <= 8; k++) cardsOf(k).forEach((c, n) => { const b = document.createElement("span"); b.className = "no"; b.textContent = n + 1; b.setAttribute("aria-hidden", "true"); c.prepend(b); });
+  /** 這一頁上的卡片主題（總覽的八大類、說明頁的小功能）：鸚鵡念的時候說這些也聽 */
+  /** 說明頁上說號碼：「三」「3 號」「第三個」「介紹第三個」→ 第幾張；不是就 0 */
+  function cardNo(t) {
+    if (!cardOf(cur) && cur !== OVERVIEW) return 0;   // 總覽：說號碼就進那一類
+    const m = t.replace(/[\s，。？！,.?!、]/g, "").match(/^(?:請)?(?:介紹|說明|看)?(?:一下)?(?:第)?([一二兩三四五六七八九十0-9]{1,2})(?:個|張|樣|號)?(?:小)?(?:功能|卡片?)?(?:的說明)?$/);
+    return m ? cnNum(m[1]) : 0;
+  }
+  function pageTopic(t) {
+    if (lang !== "zh") return false;
+    if (cardNo(t)) return true;
+    for (const el of slides[cur].querySelectorAll(".card h3, .ovc .t")) {
+      const title = (el.childNodes[0]?.textContent || el.textContent).trim();
+      if (topicMatch(t, title)) return true;
+    }
+    return false;
+  }
+  /** 這句話是不是在說這個卡片主題（整個標題，或「、／」分開的 3 個字以上的部分；前後最多多兩個字） */
+  function topicMatch(t, title) {
+    const core = t.replace(/請|幫我|我想|想要|介紹|說明|一下|看看|看|講講|講|的|功能|是什麼|什麼是|怎麼用|怎麼|呢|嗎|吧|啊|[\s，。？！,.?!、]/g, "");
+    if (core.length < 2) return false;
+    const names = [title.replace(/[、／/（）()\s]/g, ""), ...title.split(/[、／/]/).map((x) => x.trim()).filter((x) => x.length >= 3)];
+    return names.some((nm) => nm.length >= 2 && core.includes(nm) && core.length <= nm.length + 2);
+  }
   /** 說小功能的名字：「排隊叫號」「介紹熟客備註」「叫名字是什麼」→ [第幾類, 第幾個] */
   function cardByName(t) {
     if (/退出|離開|結束|關閉|關掉|收起來|不用了|不要/.test(t)) return null;   // 「退出排隊叫號說明」是要關掉，不是要打開
@@ -1235,13 +1263,14 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
         lastEvt = Date.now();
         for (let k = e.resultIndex; k < e.results.length; k++) {
           const said = e.results[k][0].transcript.trim(), t = said.replace(/\s/g, "");   // 英文要留空格給 AI 看
-          if (isEcho(t)) continue;                                   // 自己的聲音，不理
+          const topic = speaking && pageTopic(t);                    // 說這一頁的卡片主題：念的時候也聽（不當回音）
+          if (!topic && isEcho(t)) continue;                         // 自己的聲音，不理
           showHeard(said, e.results[k].isFinal);
           const same = swallow && swallow.rec === rec && swallow.k === k;   // 還是剛剛那段被蓋住的長聲音
           if (same) { if (e.results[k].isFinal) swallow = null; continue; }
           const c = lang === "zh" ? t : (foreignCmd(t) || "");       // 外語的指令換成中文指令
           const long = /[a-z]/i.test(t) ? t.length >= 14 : [...t].length >= LONG_TALK;   // 英文字母多，門檻高一點
-          if (speaking && (WHILE_TALKING.test(c) || langWanted(t) || zoomed && ZOOM_CLOSE.test(c))) bargeIn();   // 念到一半聽到「停、跳過、暫停、快一點」或換語言：停下來
+          if (speaking && (topic || WHILE_TALKING.test(c) || langWanted(t) || zoomed && ZOOM_CLOSE.test(c))) bargeIn();   // 念到一半聽到「停、跳過、暫停、快一點」或換語言：停下來
           else if (speaking && !prompting && long) { autoPause(k); continue; }   // 聽到比較長的說話聲：自動暫停，請客人重複
           if (e.results[k].isFinal) heard(said);
         }
@@ -1282,7 +1311,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     ["換頁", "下一頁、上一頁（在某一項的說明頁是返回總覽）、回上頁、第 5 頁、最後一頁、總覽、封面"],
     ["聽功能", "請介紹第一項功能、介紹熟客經營、第八項的第三個小功能、排隊叫號（卡片放大）、說明這一頁"],
     ["關卡片", "上一頁、退出、返回、好了"],
-    ["念的時候", "只聽：停、跳過、暫停、講快一點（慢一點）；其他的等我念完再說"],
+    ["念的時候", "只聽：停、跳過、暫停、講快一點（慢一點），還有這一頁的卡片主題和號碼（例如「排隊叫號」「3 號」）；其他的等我念完再說"],
     ["暫停之後", "我念的時候有人說比較長的話，我會先停下來說「請重複」，再說一次指令我就照做；說「繼續」接著講"],
     ["聲音", "講快一點、講慢一點、正常速度、大聲一點、小聲一點"],
     ["畫面", "放大、縮小、恢復大小、全螢幕、離開全螢幕"],
@@ -1390,11 +1419,12 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   /** 聽到一句話：先看是不是指令，不是就問 AI */
   function heard(raw) {
     const plain = raw.replace(/\s/g, "");
-    if (!plain || isEcho(plain)) return;
+    const topic = pageTopic(plain);
+    if (!plain || !topic && isEcho(plain)) return;
     firstTouch(); lastActive = Date.now();
     const want = langWanted(plain);
     const t = lang === "zh" ? plain : (foreignCmd(plain) || "");   // 外語：常用指令換成中文指令來做，其他的交給 AI 用那個語言回答
-    if (speaking) { if (!(t && (WHILE_TALKING.test(t) || zoomed && ZOOM_CLOSE.test(t))) && !prompting && !want) return; bargeIn(); }   // 念的時候只聽這幾個指令，其他的不理（避免把自己的聲音當成客人）
+    if (speaking) { if (!(t && (topic || WHILE_TALKING.test(t) || zoomed && ZOOM_CLOSE.test(t))) && !prompting && !want) return; bargeIn(); }   // 念的時候只聽這幾個指令，其他的不理（避免把自己的聲音當成客人）
     introRunning = false;
     clearTimeout(bargeTimer); if (!speaking) parrotQuiet();
     const was = cut && Date.now() - cut.at < 15000 ? cut : null; cut = null;   // 剛剛被打斷的那段話
@@ -1466,10 +1496,14 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     if (sub2) { spotlight(NUM[sub2[1]] || +sub2[1], cnNum(sub2[2])); return; }
     const sub1 = t.match(/第([一二兩三四五六七八九十0-9]{1,2})(?:個|張|樣)(?:小)?(?:功能|卡)?/);
     if (sub1 && isCat(cur) && !/項|類/.test(t)) { spotlight(cur - 1, cnNum(sub1[1])); return; }
+    const no = cardNo(t);
+    if (no && cur === OVERVIEW) { if (no <= 8) openCategory(no); else speakAll(["只有八大類喔。"]); return; }
+    if (no) { spotlight(cur - 1, no); return; }   // 說明頁說號碼：那張卡放大
     const byName = cardByName(t);
     if (byName) { spotlight(byName[0], byName[1]); return; }
     const m = t.match(/第([一二兩三四五六七八1-8])(項|個|類|號|樣|部分)?/) || t.match(/([一二兩三四五六七八1-8])(項|類)/);
     let k = m ? NUM[m[1]] || +m[1] : null;
+    if (!k) { const i = [...slides[OVERVIEW].querySelectorAll(".ovc .t")].findIndex((el) => topicMatch(t, el.textContent.trim())); if (i >= 0) k = i + 1; }   // 直接說類別名字「熟客經營」
     if (!k && /介紹|說明|講|看/.test(t)) for (const [re, n] of NAMES) if (re.test(t)) { k = n; break; }
     if (k) { openCategory(k); return; }
     askAI(raw.trim());
