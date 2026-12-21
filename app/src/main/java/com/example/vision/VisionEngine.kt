@@ -209,7 +209,9 @@ class VisionEngine(private val context: Context) : Closeable {
                 val e = f.embedding ?: continue
                 if (now - (custSeenAt[f.trackId] ?: 0L) < 2_000L) continue
                 custSeenAt[f.trackId] = now
-                custOf[f.trackId] = customers.see(e).first
+                val (c, newVisit) = customers.see(e)
+                custOf[f.trackId] = c
+                if (newVisit) regularArrived(c)
             }
             if (custSeenAt.size > 300) { custSeenAt.clear(); custOf.clear() }
             if (now - custSweepAt > 60_000L) { custSweepAt = now; customers.sweep() }
@@ -231,6 +233,26 @@ class VisionEngine(private val context: Context) : Closeable {
                 else if (f?.state != FaceLabel.State.KNOWN) sh.pending = ShopGreeter.Pending(now, who.id)
             } else shopSay(ev, who, faces, bitmap, rotation)
         }
+    }
+
+    /** 熟客這次來店第一次看到：門口「叮咚」、推播給店員（每次來店一次） */
+    private fun regularArrived(c: Customers.Customer) {
+        if (c.visits < voice.shopNotifyVisits && c.name.isEmpty()) return
+        if (c.visits < Customers.REGULAR_VISITS) return
+        if (voice.shopChime) Chime.play()
+        val who = if (voice.shopNotifyName) c.label else "客人 #${c.id}"
+        val text = regularText(c, who)
+        listener?.onGesture("⭐ $text")
+        if (voice.shopNotify && more.pushEnabled && more.pushTopic.isNotBlank()) notifier.push("⭐ 熟客到店", text, tags = "star")
+    }
+
+    /** 「王先生（第 5 次來，上次 12/3，平均待 15 分鐘）」 */
+    private fun regularText(c: Customers.Customer, who: String): String {
+        val parts = mutableListOf("第 ${c.visits} 次來")
+        if (c.prevSeen > 0) parts += "上次 " + java.text.SimpleDateFormat("M/d", java.util.Locale.TAIWAN).format(java.util.Date(c.prevSeen))
+        val done = c.visits - 1                       // 這次還沒結束，平均用之前幾次
+        if (done > 0 && c.totalMs > 0) parts += "平均待 ${(c.totalMs / done / 60_000L).coerceAtLeast(1)} 分鐘"
+        return "$who 到店（${parts.joinToString("，")}）"
     }
 
     /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */

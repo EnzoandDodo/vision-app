@@ -51,7 +51,8 @@ import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
 import { ShopGreeter, timeWord } from "./shop.js";
-import { Customers, browserStore, labelOf } from "./customers.js";
+import { Customers, browserStore, labelOf, REGULAR_VISITS } from "./customers.js";
+import { playChime } from "./chime.js";
 import { voicePrints } from "./voiceprint.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels, robotModels, SceneVocab, toNCHW, canvas2d } from "./robot.js";
 
@@ -677,7 +678,9 @@ export class Engine {
         if (!f.embedding) continue;
         if (now - (this.custSeenAt.get(f.trackId) || 0) < 2000) continue;
         this.custSeenAt.set(f.trackId, now);
-        this.custOf.set(f.trackId, this.customers.see(f.embedding).c);
+        const { c, newVisit } = this.customers.see(f.embedding);
+        this.custOf.set(f.trackId, c);
+        if (newVisit) this.regularArrived(c);
       }
       if (this.custSeenAt.size > 300) { this.custSeenAt.clear(); this.custOf.clear(); }
       if (now - this.custSweepAt > 60000) { this.custSweepAt = now; this.customers.sweep(); }
@@ -697,6 +700,17 @@ export class Engine {
       if (f?.embedding) this.welcome(ev.target, faces, frame, this.custOf.get(f.trackId));
       else if (f?.state !== "KNOWN") sh.pending = { at: now, targetId: ev.target.id };
     } else this.shopSay(ev.event, ev.target, faces, frame);
+  }
+
+  /** 熟客這次來店第一次看到：門口「叮咚」、推播給店員（每次來店一次） */
+  regularArrived(c) {
+    if (c.visits < (settings.voiceShopNotifyVisits || 3) && !c.name) return;
+    if (c.visits < REGULAR_VISITS) return;
+    if (settings.voiceShopChime !== false) playChime();
+    const text = regularText(c, settings.voiceShopNotifyName !== false ? labelOf(c) : `客人 #${c.id}`);
+    this.ui.onGesture?.("⭐ " + text);
+    if (settings.voiceShopNotify !== false && settings.pushEnabled && settings.pushTopic)
+      push("⭐ 熟客到店", text, "star").catch((e) => console.warn("推播失敗", e));
   }
 
   /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */
@@ -868,3 +882,12 @@ export class Engine {
 export const PART_NAMES = { face: "人臉模型", pet: "寵物模型", custom: "自訂物品模型", gesture: "手勢模型", fall: "姿勢模型（跌倒）" };
 export const FEATURE_NAMES = { customItems: "自訂物品", gestures: "手勢控制", faces: "人臉辨識", pets: "寵物辨識" };
 export { BACKENDS };
+
+/** 「王先生 到店（第 5 次來，上次 12/3，平均待 15 分鐘）」（和 Android 版相同） */
+export function regularText(c, who) {
+  const parts = [`第 ${c.visits} 次來`];
+  if (c.prevSeen > 0) { const d = new Date(c.prevSeen); parts.push(`上次 ${d.getMonth() + 1}/${d.getDate()}`); }
+  const done = c.visits - 1;   // 這次還沒結束，平均用之前幾次
+  if (done > 0 && c.totalMs > 0) parts.push(`平均待 ${Math.max(1, Math.floor(c.totalMs / done / 60000))} 分鐘`);
+  return `${who} 到店（${parts.join("，")}）`;
+}

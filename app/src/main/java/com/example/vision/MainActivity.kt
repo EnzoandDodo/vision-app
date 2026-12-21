@@ -952,6 +952,21 @@ class MainActivity : AppCompatActivity() {
         ui.toggle("　認得熟客（記住客人的臉）",
             "再來的客人說「歡迎再次光臨」，取了名字會叫名字。只存臉部特徵、不存照片，只在這支手機，${Customers.KEEP_DAYS} 天沒來自動刪掉；建議在店裡貼告示",
             { voice.shopRegulars }) { voice.shopRegulars = it }
+        ui.toggle("　⭐ 熟客來店推播給店員",
+            "用下面「推播到家人手機（ntfy）」的頻道（要先打開推播、填好頻道）；店員手機裝 ntfy 訂閱同一個頻道。每位熟客每次來店通知一次",
+            { voice.shopNotify }) { voice.shopNotify = it }
+        ui.note("　來幾次以上算熟客要通知（取了名字的一律通知）：")
+        val visitOpts = intArrayOf(2, 3, 5, 10)
+        ui.choice("2 次", "3 次", "5 次", "10 次", selected = visitOpts.indexOf(voice.shopNotifyVisits).coerceAtLeast(0))
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopNotifyVisits = visitOpts[i] } }
+        ui.toggle("　推播寫客人名字", "關掉只寫「客人 #12」：名字不經過推播伺服器（公開的 ntfy.sh）", { voice.shopNotifyName }) { voice.shopNotifyName = it }
+        ui.toggle("　🔔 熟客來店時門口「叮咚」", "這支手機發出門鈴聲提醒附近的店員（不說是誰）", { voice.shopChime }) { voice.shopChime = it }
+        ui.buttons(ui.button("試聽叮咚") { Chime.play() }, ui.button("測試熟客推播") {
+            if (!more.pushEnabled || more.pushTopic.isBlank()) toast("請先在下面「推播到家人手機」打開推播、填好頻道")
+            else e.notifier.push("⭐ 熟客到店", "王先生 到店（第 5 次來，上次 12/3，平均待 15 分鐘）（測試）", { ok, info ->
+                runOnUiThread { toast(if (ok) "已送出（$info）" else "失敗：$info") }
+            }, tags = "star")
+        })
         ui.buttons(ui.button("🛎️ 熟客名單") { ui.dismiss(); showRegulars() }, ui.button("📊 來客統計") { ui.dismiss(); showShopStats() })
         ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
         ui.toggle("警報、找到東西時唸出來", null, { voice.alerts }) { voice.alerts = it }

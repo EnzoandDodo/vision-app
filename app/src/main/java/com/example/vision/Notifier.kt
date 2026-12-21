@@ -80,14 +80,14 @@ class Notifier(private val context: Context, private val more: MoreSettings) {
     }
 
     /** 送到 ntfy。@param done 結果回報（測試按鈕用），在背景執行緒呼叫 */
-    fun push(title: String, message: String, done: ((Boolean, String) -> Unit)? = null) {
+    fun push(title: String, message: String, done: ((Boolean, String) -> Unit)? = null, tags: String = "warning") {
         val server = more.pushServer
         val topic = more.pushTopic
         net.execute {
             try {
                 // 標題等參數放在網址上（ntfy 支援），中文才不會亂碼
                 val q = "?title=" + java.net.URLEncoder.encode(title, "UTF-8") +
-                    "&priority=high&tags=warning"
+                    "&priority=high&tags=" + tags
                 val conn = URL("$server/$topic$q").openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 10_000

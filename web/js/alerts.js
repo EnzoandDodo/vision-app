@@ -112,10 +112,10 @@ export const speaker = {
 };
 
 // ---- 推播（只送文字，預設關閉）----
-export async function push(title, message) {
+export async function push(title, message, tags = "warning") {
   // 標題放在網址參數（HTTP 標頭不能放中文）；純文字 POST 不需要 CORS 預檢
   const url = `${settings.pushServer.replace(/\/+$/, "")}/${encodeURIComponent(settings.pushTopic)}` +
-    `?title=${encodeURIComponent(title)}&priority=high&tags=warning`;
+    `?title=${encodeURIComponent(title)}&priority=high&tags=${tags}`;
   const r = await fetch(url, { method: "POST", body: message });
   return `HTTP ${r.status}`;
 }

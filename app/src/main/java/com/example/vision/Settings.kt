@@ -121,6 +121,26 @@ class VoiceSettings(context: Context) {
         get() = prefs.getBoolean("voice_shop_regulars", true)
         set(v) = prefs.edit().putBoolean("voice_shop_regulars", v).apply()
 
+    /** 商店模式：熟客來店推播給店員（要先在「推播到家人手機」設好 ntfy） */
+    var shopNotify: Boolean
+        get() = prefs.getBoolean("voice_shop_notify", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_notify", v).apply()
+
+    /** 來幾次以上才通知（有取名字的一律通知） */
+    var shopNotifyVisits: Int
+        get() = prefs.getInt("voice_shop_notify_visits", 3)
+        set(v) = prefs.edit().putInt("voice_shop_notify_visits", v).apply()
+
+    /** 推播寫名字（關掉只寫「客人 #12」，名字不經過推播伺服器） */
+    var shopNotifyName: Boolean
+        get() = prefs.getBoolean("voice_shop_notify_name", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_notify_name", v).apply()
+
+    /** 熟客來店時門口手機發出「叮咚」提示音 */
+    var shopChime: Boolean
+        get() = prefs.getBoolean("voice_shop_chime", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_chime", v).apply()
+
     /** 商店模式：客人待了 1 分鐘主動問「需要幫忙嗎」 */
     var shopCare: Boolean
         get() = prefs.getBoolean("voice_shop_care", true)

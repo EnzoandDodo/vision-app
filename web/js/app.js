@@ -11,6 +11,7 @@ import { progress } from "./runtime.js";
 import { idb } from "./storage.js";
 import { personMemory } from "./memory.js";
 import { labelOf, dayTotal, KEEP_DAYS } from "./customers.js";
+import { playChime } from "./chime.js";
 import { voicePrints, SPEAKER_MB, MIN_SAMPLES, MAX_SAMPLES } from "./voiceprint.js";
 import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
 import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
@@ -909,6 +910,15 @@ function showSettings() {
     tg("voiceShopGender", "　分辨先生／小姐（「先生您好」「小姐您好」）", "用畫面在這台裝置上判斷，不上傳；不確定時只說「您好」。看錯難免，介意可以關掉"),
     tg("voiceShopCare", "　主動關心客人", "客人待了 1 分鐘問「請問需要幫忙嗎」（每位客人一次）"),
     tg("voiceShopRegulars", "　認得熟客（記住客人的臉）", "再來的客人說「歡迎再次光臨」，取了名字會叫名字。只存臉部特徵、不存照片，加密存在這個瀏覽器，90 天沒來自動刪掉；建議在店裡貼告示"),
+    tg("voiceShopNotify", "　⭐ 熟客來店推播給店員", "用下面「推播到家人手機（ntfy）」的頻道（要先打開推播）；店員手機裝 ntfy 訂閱同一個頻道。每位熟客每次來店通知一次"),
+    h("div", { class: "row" }, h("div", { class: "label" }, "　來幾次以上要通知", h("span", { class: "sub" }, "取了名字的一律通知")),
+      pick([[2, "2 次"], [3, "3 次"], [5, "5 次"], [10, "10 次"]], settings.voiceShopNotifyVisits || 3, (v) => { settings.voiceShopNotifyVisits = Number(v); })),
+    tg("voiceShopNotifyName", "　推播寫客人名字", "關掉只寫「客人 #12」：名字不經過推播伺服器（公開的 ntfy.sh）"),
+    tg("voiceShopChime", "　🔔 熟客來店時門口「叮咚」", "這台裝置發出門鈴聲提醒附近的店員（不說是誰）"),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: playChime }, "試聽叮咚"), h("button", { class: "btn", onclick: async () => {
+      if (!settings.pushEnabled || !settings.pushTopic) { toast("請先在下面「推播到家人手機」打開推播"); return; }
+      try { toast("已送出（" + await push("⭐ 熟客到店", "王先生 到店（第 5 次來，上次 12/3，平均待 15 分鐘）（測試）", "star") + "）"); } catch (e) { toast("失敗：" + e.message); }
+    } }, "測試熟客推播")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: regularsSheet }, "🛎️ 熟客名單"), h("button", { class: "btn", onclick: shopStatsSheet }, "📊 來客統計")),
     tg("voicePets", "登記的寵物出現時唸名字"),
     tg("voiceAlerts", "警報、找到東西時唸出來"),
