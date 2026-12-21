@@ -261,6 +261,39 @@ class VoiceSettings(context: Context) {
         get() = prefs.getBoolean("voice_shop_pet_push", false)
         set(v) = prefs.edit().putBoolean("voice_shop_pet_push", v).apply()
 
+    /** 滿意度調查：客人離開時問滿意嗎（說的、比讚、點螢幕） */
+    var shopSurvey: Boolean
+        get() = prefs.getBoolean("voice_shop_survey", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_survey", v).apply()
+    /** 客人不滿意時推播給店員 */
+    var shopSurveyPush: Boolean
+        get() = prefs.getBoolean("voice_shop_survey_push", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_survey_push", v).apply()
+    /** 熟客生日問候 */
+    var shopBirthday: Boolean
+        get() = prefs.getBoolean("voice_shop_birthday", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_birthday", v).apply()
+    /** 來店集點 */
+    var shopStamp: Boolean
+        get() = prefs.getBoolean("voice_shop_stamp", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_stamp", v).apply()
+    /** 幾點換一次 */
+    var shopStampGoal: Int
+        get() = prefs.getInt("voice_shop_stamp_goal", 10)
+        set(v) = prefs.edit().putInt("voice_shop_stamp_goal", v).apply()
+    /** 集滿送什麼（「一杯飲料」） */
+    var shopStampReward: String
+        get() = prefs.getString("voice_shop_stamp_reward", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_stamp_reward", v.take(30)).apply()
+    /** 每週一推播上週營業報告 */
+    var shopWeekly: Boolean
+        get() = prefs.getBoolean("voice_shop_weekly", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_weekly", v).apply()
+    /** 上次推播的週報（那週的星期一 yyyy-MM-dd） */
+    var shopWeeklyLast: String
+        get() = prefs.getString("voice_shop_weekly_last", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_weekly_last", v).apply()
+
     /** 人潮熱區圖：記錄客人在畫面哪裡停留 */
     var shopHeat: Boolean
         get() = prefs.getBoolean("voice_shop_heat", true)

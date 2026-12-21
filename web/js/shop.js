@@ -196,6 +196,25 @@ export const PHRASES = {
     ja: dog ? "かわいいワンちゃん、いらっしゃいませ！" : "かわいいネコちゃん、いらっしゃいませ！",
     ko: dog ? "귀여운 강아지, 어서 오세요!" : "귀여운 고양이, 어서 오세요!",
   })[lang] || (custom?.trim() || (dog ? "哇，可愛的狗狗，歡迎光臨！" : "哇，可愛的貓咪，歡迎光臨！")),
+  /** 滿意度調查：謝謝光臨＋問滿意嗎 */
+  surveyAsk: (lang) => ({ en: "Thank you for coming! Were you happy with everything today?", ja: "ありがとうございました。本日はご満足いただけましたか？", ko: "감사합니다. 오늘 만족하셨나요?" })[lang] || "謝謝光臨，今天還滿意嗎？",
+  /** 客人回答之後（score：2 滿意、1 普通、0 不滿意） */
+  surveyReply: (lang, score) => (({
+    en: ["We're very sorry. We'll do better, and our staff will come to help.", "Thank you for your feedback. We'll keep improving.", "Thank you so much! See you again!"],
+    ja: ["申し訳ございません。改善いたします。ただいま店員がまいります。", "ご意見ありがとうございます。もっと頑張ります。", "ありがとうございます！またのお越しをお待ちしております。"],
+    ko: ["죄송합니다. 개선하겠습니다. 직원이 곧 오겠습니다.", "의견 감사합니다. 더 노력하겠습니다.", "감사합니다! 또 오세요!"],
+  })[lang] || ["很抱歉，我們會改進，已經請店員過來了解", "謝謝您的意見，我們會更努力", "謝謝您的鼓勵，歡迎再來！"])[score],
+  /** 熟客生日（name 可以是空的） */
+  birthday: (lang, name) => ({ en: "Happy birthday! Wishing you a wonderful year!", ja: "お誕生日おめでとうございます！素敵な一年になりますように。", ko: "생일 축하드립니다! 행복한 한 해 되세요!" })[lang]
+    || (name ? name + "，" : "") + "祝您生日快樂，天天開心！",
+  /** 集滿點數（reward：自己寫的中文獎品，空白就不說是什麼） */
+  stampFull: (lang, goal, reward) => ({
+    en: `Congratulations! You've collected ${goal} stamps and earned a reward. Please let our staff know.`,
+    ja: `おめでとうございます！ポイントが${goal}個たまりました。特典がございますので、店員にお声がけください。`,
+    ko: `축하합니다! 도장 ${goal}개를 모으셨어요. 직원에게 말씀해 주세요.`,
+  })[lang] || `恭喜您集滿 ${goal} 點，` + (reward?.trim() ? `可以兌換${reward.trim()}，` : "可以兌換好禮，") + "請跟店員說喔",
+  /** 差一點就集滿 */
+  stampAlmost: (lang) => ({ en: "Just one more visit to complete your stamp card!", ja: "あと一回でポイントカードがいっぱいになります！", ko: "한 번만 더 오시면 도장을 다 모으세요!" })[lang] || "再來一次就集滿點數囉",
   staffCalled: (lang, already) => (already
     ? { en: "A staff member is on the way. Please wait a moment.", ja: "ただいまスタッフが参りますので、少々お待ちください。", ko: "직원이 곧 갈 거예요. 잠시만 기다려 주세요." }[lang] || "已經通知店員了，請稍等一下"
     : { en: "Sure, I've called a staff member. Please wait a moment.", ja: "かしこまりました。スタッフをお呼びしましたので、少々お待ちください。", ko: "네, 직원을 불렀습니다. 잠시만 기다려 주세요." }[lang] || "好的，已經幫您通知店員，請稍等一下"),
@@ -245,3 +264,10 @@ export class ShopGreeter {
     return null;
   }
 }
+
+// 滿意度調查：客人的回答（先看不滿意（「不好」裡有「好」），再看普通，最後看滿意；和 Android 版 ShopPhrases 相同）
+export const SURVEY_BAD = /不好|不滿意|不太滿意|很差|太差|太慢|難吃|不喜歡|很爛|糟|\b((?<!not )bad|terrible|poor|awful|not good|not great|unhappy)\b|良くない|不満|まずい|悪い|별로|불만|나빠|맛없/i;
+export const SURVEY_OK = /普通|還好|還可以|還行|一般|馬馬虎虎|\b(so-so|okay|ok|not bad|average|fine)\b|まあまあ|ふつう|그저 그래|보통|괜찮/i;
+export const SURVEY_GOOD = /很好|不錯|滿意|很棒|很讚|讚|好吃|喜歡|開心|太好了|\b(good|great|excellent|awesome|amazing|love|perfect|happy|yes)\b|良かった|満足|最高|おいしい|美味しい|よかった|좋아|만족|최고|맛있/i;
+/** 聽到的話是哪一種回答（2 滿意、1 普通、0 不滿意；聽不出來是 null） */
+export function surveyScore(t) { return SURVEY_BAD.test(t) ? 0 : SURVEY_OK.test(t) ? 1 : SURVEY_GOOD.test(t) ? 2 : null; }

@@ -107,6 +107,7 @@ class MainActivity : AppCompatActivity() {
     private val uiListener = object : VisionEngine.Listener {
         override fun onRemoteViewers(count: Int) = runOnUiThread { remoteViewers = count; updateRemoteIndicator() }
         override fun onRemoteTalk(talking: Boolean) = runOnUiThread { remoteTalking = talking; updateRemoteIndicator() }
+        override fun onSurvey(open: Boolean) = runOnUiThread { showSurveyBar(open) }
         override fun onQueue(called: Int, waiting: Int) = runOnUiThread { showQueue(called, waiting) }
         override fun onSecondFrame(frame: VisionEngine.Frame?) = runOnUiThread {
             if (frame == null) secondOverlay.setResults(emptyList(), emptyList(), emptyMap(), 1, 1, emptyMap())
@@ -503,6 +504,80 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    // ---- 滿意度調查：客人離開時畫面下方出現 😊 😐 😞（30 秒） ----
+    private var surveyBar: android.widget.LinearLayout? = null
+    private val hideSurvey = Runnable { surveyBar?.visibility = View.GONE }
+
+    private fun showSurveyBar(open: Boolean) {
+        // 加在最上層（迎賓看板開著也看得到）
+        val root = window.decorView as android.view.ViewGroup
+        val bar = surveyBar ?: android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(0xE6101420.toInt())
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            addView(TextView(this@MainActivity).apply {
+                text = "今天還滿意嗎？"; setTextColor(0xFFFFFFFF.toInt()); textSize = 18f; setPadding(dp(4), 0, dp(10), 0)
+            })
+            for ((score, label) in listOf(2 to "😊\n滿意", 1 to "😐\n普通", 0 to "😞\n不滿意")) addView(TextView(this@MainActivity).apply {
+                text = label; textSize = 22f; gravity = android.view.Gravity.CENTER
+                setTextColor(0xFFFFFFFF.toInt())
+                setBackgroundColor(when (score) { 2 -> 0xFF1F8A4C.toInt(); 1 -> 0xFF8A7A1F.toInt(); else -> 0xFFB03A2E.toInt() })
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(5), 0, dp(5), 0) }
+                setOnClickListener { engine?.surveyAnswer(score, "點螢幕"); showSurveyBar(false) }
+            })
+            root.addView(this, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
+            surveyBar = this
+        }
+        root.removeCallbacks(hideSurvey)
+        if (open) {
+            @Suppress("DEPRECATION")
+            val navH = root.rootWindowInsets?.systemWindowInsetBottom ?: 0
+            bar.setPadding(dp(8), dp(10), dp(8), dp(10) + navH)
+            bar.visibility = View.VISIBLE
+            bar.bringToFront()
+            root.postDelayed(hideSurvey, 30_000L)
+        } else bar.visibility = View.GONE
+    }
+
+    /** 滿意度調查設定 */
+    private fun showShopSurvey() {
+        val e = engine
+        val ui = SheetUi(this)
+        ui.title("😊 滿意度調查")
+        ui.note("客人離開時（說謝謝光臨的時候）改說「謝謝光臨，今天還滿意嗎？」，接下來 30 秒：\n" +
+            "• 客人說「很好」「不錯」「普通」「不滿意」「太慢了」（要打開字幕；英日韓也聽得懂）\n" +
+            "• 或比 👍／👎（手勢控制沒開也會看，只看這 30 秒）\n" +
+            "• 或點畫面下方的 😊 😐 😞（平板放門口最方便）\n" +
+            "一次只收一個回答。客人不滿意會說「很抱歉，已經請店員過來了解」，門口叮咚、推播給店員。每天的滿意度會寫在來客統計和打烊報告裡。")
+        ui.toggle("滿意度調查", null, { voice.shopSurvey }) { voice.shopSurvey = it }
+        ui.toggle("客人不滿意時推播給店員", null, { voice.shopSurveyPush }) { voice.shopSurveyPush = it }
+        e?.customers?.today()?.let { d -> e.customers.satText(d.good, d.ok, d.bad)?.let { ui.info("今天：$it") } }
+        ui.show(SheetUi.Btn("關閉"))
+    }
+
+    /** 熟客生日問候、來店集點設定 */
+    private fun showShopStamp() {
+        var reward = voice.shopStampReward
+        val ui = SheetUi(this)
+        ui.title("🎂 生日問候・🎁 來店集點")
+        ui.section("🎂 熟客生日問候")
+        ui.toggle("熟客生日問候", "在「熟客名單」點客人填生日；生日當天或之後 7 天內來店，歡迎之後說「王先生，祝您生日快樂！」（一年一次），並推播給店員準備小驚喜",
+            { voice.shopBirthday }) { voice.shopBirthday = it }
+        ui.section("🎁 來店集點")
+        ui.toggle("來店集點", "認得臉的客人每來一次（隔 30 分鐘以上）自動集 1 點，不用帶卡。差一點時說「再來一次就集滿點數囉」；集滿時說「恭喜您集滿 10 點，可以兌換…，請跟店員說喔」，叮咚、推播給店員，點數重新算。要打開「認得熟客」",
+            { voice.shopStamp }) { voice.shopStamp = it }
+        ui.note("幾點換一次：")
+        val goals = intArrayOf(5, 8, 10, 15, 20)
+        ui.choice("5", "8", "10", "15", "20", selected = goals.indexOf(voice.shopStampGoal).let { if (it < 0) 2 else it })
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopStampGoal = goals[i] } }
+        ui.field("集滿送什麼（中文，例如：一杯美式咖啡）", voice.shopStampReward, "一杯美式咖啡", afterChangeText { reward = it })
+        ui.note("點數跟著臉走：看錯（長得像、戴口罩）可能集到別人身上，可以在熟客名單手動改點數。只存在這支手機；90 天沒來的客人連點數一起刪掉（有名字、備註、生日的會留著）。")
+        ui.show(SheetUi.Btn("取消"), SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { voice.shopStampReward = reward.trim(); toast("已儲存") })
+    }
+
     private fun requireEngine(): VisionEngine? = engine ?: run {
         Toast.makeText(this, "還在啟動中，請稍候", Toast.LENGTH_SHORT).show(); null
     }
@@ -583,7 +658,8 @@ class MainActivity : AppCompatActivity() {
         val fmt = java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.TAIWAN)
         for (x in list) {
             val avg = if (x.visits > 0 && x.totalMs > 0) "，平均待 ${(x.totalMs / x.visits / 60_000L).coerceAtLeast(1)} 分鐘" else ""
-            ui.item(x.label + (x.gender?.let { "（$it）" } ?: ""), "來了 ${x.visits} 次，上次 ${fmt.format(java.util.Date(x.lastSeen))}$avg" + (if (x.note.isNotEmpty()) "\n📝 ${x.note}" else "")) {
+            ui.item(x.label + (x.gender?.let { "（$it）" } ?: ""), "來了 ${x.visits} 次，上次 ${fmt.format(java.util.Date(x.lastSeen))}$avg" + (if (x.note.isNotEmpty()) "\n📝 ${x.note}" else "") +
+                (if (x.birthday.isNotEmpty()) "\n🎂 ${x.birthday.replace('-', '/')}" else "") + (if (voice.shopStamp) "　🎟️ ${x.stamps}／${voice.shopStampGoal} 點" else "")) {
                 ui.dismiss(); showRegular(x)
             }
         }
@@ -599,15 +675,25 @@ class MainActivity : AppCompatActivity() {
         val e = requireEngine() ?: return
         var name = x.name
         var note = x.note
+        var bday = x.birthday.replace('-', '/')
+        var stamps = x.stamps.toString()
         val ui = SheetUi(this)
         ui.title(x.label)
         ui.field("名字（例如：王先生、陳小姐；空白＝不叫名字）", x.name, "王先生", afterChangeText { name = it })
         ui.field("📝 備註（例如：喜歡無糖、常買拿鐵、對花生過敏）", x.note, "喜歡無糖", afterChangeText { note = it })
         ui.note("備註會寫在熟客到店的推播裡（「推播寫客人名字」關掉時不寫）；這位客人在鏡頭前時，備註也會和問題一起送給雲端 AI，讓助理參考（不會直接念出來）。只存在這支手機。")
+        ui.field("🎂 生日（月/日，例如 12/25；空白＝不知道）", bday, "12/25", afterChangeText { bday = it })
+        ui.field("🎟️ 集點（現在幾點${if (voice.shopStamp) "，集滿 ${voice.shopStampGoal} 點" else "；來店集點沒開"}）", stamps, "0", afterChangeText { stamps = it })
+        if (x.rewards > 0) ui.note("已經兌換過 ${x.rewards} 次。")
         ui.show(
             SheetUi.Btn("刪除", SheetUi.Kind.DANGER) { confirmDelete("${x.label}的臉部特徵") { e.customers.remove(x.id); showRegulars() } },
             SheetUi.Btn("取消") { showRegulars() },
-            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { e.customers.rename(x.id, name); e.customers.setNote(x.id, note); showRegulars() },
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) {
+                e.customers.rename(x.id, name); e.customers.setNote(x.id, note)
+                if (e.customers.setBirthday(x.id, bday) == null) toast("生日看不懂，請寫成 12/25", long = true)
+                stamps.trim().toIntOrNull()?.let { if (it != x.stamps) e.customers.setStamps(x.id, it) }
+                showRegulars()
+            },
         )
     }
 
@@ -825,7 +911,15 @@ class MainActivity : AppCompatActivity() {
             "${k.substring(5).replace('-', '/')}  ${"▇".repeat((x.total * 12 + max7 - 1) / max7)} ${x.total}" +
                 if (x.newCount + x.returning > 0) "（新 ${x.newCount}、回頭 ${x.returning}）" else ""
         })
-        ui.buttons(ui.button("🔥 人潮熱區圖") { ui.dismiss(); showHeatmap(1) })
+        c.satText(d.good, d.ok, d.bad)?.let { ui.note("今天$it") }
+        ui.section("📈 上週報告")
+        val week = e.weekText(e.lastWeekStart())
+        ui.info(week)
+        ui.toggle("每週一推播上週報告", "星期一早上 8 點以後推播到店員手機（用「推播到家人手機」的頻道）", { voice.shopWeekly }) { voice.shopWeekly = it }
+        ui.buttons(ui.button("🔥 人潮熱區圖") { ui.dismiss(); showHeatmap(1) }, ui.button("推播上週報告") {
+            if (!more.pushEnabled || more.pushTopic.isBlank()) toast("請先打開推播、填好頻道")
+            else e.notifier.push("📈 上週營業報告", week, "chart_with_upwards_trend") { ok, info -> runOnUiThread { toast(if (ok) "已送出" else "失敗：$info") } }
+        })
         ui.show(
             SheetUi.Btn("清除統計", SheetUi.Kind.DANGER) { confirmDelete("來客統計") { c.clearStats() } },
             SheetUi.Btn("關閉"),
@@ -1241,6 +1335,7 @@ class MainActivity : AppCompatActivity() {
         ui.buttons(ui.button("📢 定時廣播") { ui.dismiss(); showShopAnnounce() }, ui.button("🎫 排隊叫號") { ui.dismiss(); showShopQueue() })
         ui.buttons(ui.button("🖥️ 迎賓看板") { ui.dismiss(); showSignSettings() }, ui.button("🔥 人潮熱區圖") { ui.dismiss(); showHeatmap(1) })
         ui.buttons(ui.button("🕘 店員打卡") { ui.dismiss(); showStaffClock() }, ui.button("🐾 寵物入店提醒") { ui.dismiss(); showShopPet() })
+        ui.buttons(ui.button("😊 滿意度調查") { ui.dismiss(); showShopSurvey() }, ui.button("🎂 生日・🎁 集點") { ui.dismiss(); showShopStamp() })
         ui.note("　🈵 客滿提醒：畫面上的客人超過幾位，新來的客人就說「不好意思，目前客滿」（開了排隊叫號會請他取號），並推播給店員（10 分鐘一次）。只算鏡頭看得到的人（位）：")
         val capOpts = intArrayOf(0, 5, 10, 20, 30)
         ui.choice("不限", "5", "10", "20", "30", selected = capOpts.indexOf(voice.shopCapacity).coerceAtLeast(0))
@@ -1443,7 +1538,7 @@ class MainActivity : AppCompatActivity() {
             SheetUi.Btn("取消") { showSettings() },
             SheetUi.Btn("回到預設值", SheetUi.Kind.DANGER) {
                 if (SoundSettings(this).enabled) setSound(false)   // 先關麥克風（字幕、鸚鵡跟著停）
-                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last", "voice_shop_info", "voice_shop_announce_text", "share_code",
+                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last", "voice_shop_info", "voice_shop_announce_text", "share_code", "voice_shop_stamp_reward", "voice_shop_weekly_last",
                     "sign_name", "sign_text", "sign_wifi", "sign_wifi_pass", "sign_url", "sign_url_label")
                 val prefs = getSharedPreferences("settings", MODE_PRIVATE)
                 prefs.edit().apply {

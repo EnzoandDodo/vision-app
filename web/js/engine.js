@@ -50,8 +50,8 @@ import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
-import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS, BELONGINGS, ShopQueue, QUEUE_TAKE_WORDS, QUEUE_NEXT_WORDS, QUEUE_AGAIN_WORDS, QUEUE_STATUS_WORDS } from "./shop.js";
-import { Customers, browserStore, labelOf, REGULAR_VISITS, dayKey as dayKeyOf } from "./customers.js";
+import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS, BELONGINGS, ShopQueue, QUEUE_TAKE_WORDS, QUEUE_NEXT_WORDS, QUEUE_AGAIN_WORDS, QUEUE_STATUS_WORDS, surveyScore } from "./shop.js";
+import { Customers, browserStore, labelOf, REGULAR_VISITS, dayKey as dayKeyOf, stampsOf } from "./customers.js";
 import { playChime } from "./chime.js";
 import { Heatmap } from "./heatmap.js";
 import { StaffClock, hm } from "./staffclock.js";
@@ -135,6 +135,9 @@ export class Engine {
       // 沒開 AI 回覆時，商店模式自己聽排隊叫號、「店員」「結帳」這些詞（開了交給 AI 判斷）
       const q = !ai && settings.voiceShop && settings.voiceShopQueue;
       const sayQ = (r) => { speaker.say(r, false, true, lang); this.ui.onGesture?.("🎫 " + r); };
+      // 滿意度調查開著：客人（不是店員）說「很好」「普通」「不滿意」
+      const sc = settings.voiceShop && settings.voiceShopSurvey && !who && this.surveyOpen() ? surveyScore(t) : null;
+      if (sc !== null) { this.surveyAnswer(sc, "說的"); return; }
       if (q && QUEUE_NEXT_WORDS.test(t) && this.staffHere(who)) { this.ui.onGesture?.("🎫 " + this.queueNext()); return; }
       if (q && QUEUE_AGAIN_WORDS.test(t) && this.staffHere(who)) { this.ui.onGesture?.("🎫 " + this.queueAgain()); return; }
       if (q && !who && QUEUE_STATUS_WORDS.test(t)) { sayQ(this.queueStatus(lang)); return; }
@@ -588,7 +591,9 @@ export class Engine {
 
   // ---- 手勢 ----
   runGesture(frame, objects, faces, allObjects, petNames) {
-    if (!settings.gestures) return;
+    // 滿意度調查開著時，手勢控制關著也跑（看 👍 👎）
+    const survey = settings.voiceShop && settings.voiceShopSurvey && this.surveyOpen();
+    if (!settings.gestures && !survey) return;
     const now = performance.now();
     const every = now - this.handSeenAt < 1500 ? 1 : objects.some((o) => o.cls === PERSON) ? 2 : 6;
     if (this.frameNo % every !== 0) return;
@@ -609,6 +614,11 @@ export class Engine {
     }
     const family = faces.filter((f) => f.state === "KNOWN").map((f) => f.name);
     const blocked = settings.gestureFamilyOnly && !family.length;
+    if (survey && !family.length && (res.triggered === "Thumb_Up" || res.triggered === "Thumb_Down")) {
+      this.surveyAnswer(res.triggered === "Thumb_Up" ? 2 : 0, "比手勢");
+      return;
+    }
+    if (!settings.gestures) return;
 
     if (res.pinchScale !== null) {
       if (!settings.gesturePinchZoom) return;
@@ -697,6 +707,7 @@ export class Engine {
     if (this.shopClosed()) { sh.reset(); return; }     // 打烊了：不歡迎、不算來客
     if (settings.voiceShopHeat !== false) this.heatFrame(now, objects, faces, frame);
     if (settings.voiceShopPet) this.petCheck(now, objects, pets);
+    this.extrasTick(now); this.weeklyTick();
     const regulars = settings.voiceShopRegulars !== false;
     const faceIn = (o) => faces.find((f) => { const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2; return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom; });
     if (regulars) {
@@ -1022,6 +1033,8 @@ export class Engine {
 
   /** 熟客這次來店第一次看到：門口「叮咚」、推播給店員（每次來店一次） */
   regularArrived(c) {
+    // 生日、集點：等歡迎光臨說完再說（最多等 3 秒）
+    if ((settings.voiceShopBirthday !== false && c.birthday) || settings.voiceShopStamp) { this.extraC = c; this.extraAt = performance.now(); }
     if (c.visits < (settings.voiceShopNotifyVisits || 3) && !c.name && !c.note) return;
     if (c.visits < REGULAR_VISITS) return;
     if (settings.voiceShopChime !== false) playChime();
@@ -1048,6 +1061,86 @@ export class Engine {
     speaker.say(text, false, true, lang);
     if (lang === "zh" && settings.voiceShopWelcomeEn) speaker.say("Welcome!", false, true, "en");
     this.ui.onGesture?.("🛎️ " + text + (back ? `（${labelOf(c)}，第 ${c.visits} 次來）` : ""));
+    if (c && this.extraC === c) this.visitExtras(c);
+  }
+
+  // ---- 熟客生日問候、來店集點（和 Android 版相同） ----
+  extrasTick(now) { if (this.extraC && now - this.extraAt > 3000) this.visitExtras(this.extraC); }
+
+  /** 這位客人這次來店：生日祝福、集點（每次來店一次） */
+  visitExtras(c) {
+    this.extraC = null;
+    const lang = settings.voiceShopForeign !== false ? c.lang || this.guestLang() : "zh";
+    const canPush = settings.pushEnabled && settings.pushTopic;
+    const who = settings.voiceShopNotifyName !== false ? labelOf(c) : `客人 #${c.id}`;
+    if (settings.voiceShopBirthday !== false && this.customers.birthdayDue(c)) {
+      const text = PHRASES.birthday(lang, c.name || "");
+      speaker.say(text, false, true, lang);
+      this.ui.onGesture?.("🎂 " + text);
+      const md = c.birthday.split("-").map(Number).join("/");
+      if (canPush) push("🎂 壽星到店", `${who} 生日（${md}）到店，可以準備小驚喜`, "birthday").catch(() => {});
+    }
+    if (settings.voiceShopStamp) {
+      const goal = Math.max(2, +settings.voiceShopStampGoal || 10), st = stampsOf(c);
+      if (st >= goal) {
+        const text = PHRASES.stampFull(lang, goal, settings.voiceShopStampReward);
+        speaker.say(text, false, true, lang);
+        this.customers.redeem(c);
+        this.ui.onGesture?.(`🎁 ${text}（${labelOf(c)}）`);
+        if (settings.voiceShopChime !== false) playChime();
+        if (canPush) push("🎁 集點兌換", `${who} 集滿 ${goal} 點，請送上${settings.voiceShopStampReward?.trim() || "集點好禮"}`, "gift").catch(() => {});
+      } else {
+        if (st === goal - 1) speaker.say(PHRASES.stampAlmost(lang), false, true, lang);
+        this.ui.onGesture?.(`🎟️ ${labelOf(c)} 集點 ${st}／${goal}`);
+      }
+    }
+  }
+
+  // ---- 滿意度調查 ----
+  surveyOpen() { return performance.now() < (this.surveyUntil || 0); }
+
+  /** 客人回答了（score：2 滿意、1 普通、0 不滿意；via：說的、比手勢、點螢幕）。一次只收一個回答 */
+  surveyAnswer(score, via) {
+    if (!settings.voiceShopSurvey) return false;
+    if (!this.surveyOpen() && via !== "點螢幕") return false;
+    this.surveyUntil = 0;
+    this.ui.onSurvey?.(false);
+    this.customers.survey(score);
+    const lang = this.guestLang();
+    speaker.say(PHRASES.surveyReply(lang, score), false, true, lang);
+    this.ui.onGesture?.(`${["😞 不滿意", "😐 普通", "😊 滿意"][score]}（${via}）`);
+    if (score === 0) {
+      playChime();
+      if (settings.voiceShopSurveyPush !== false && settings.pushEnabled && settings.pushTopic)
+        push("😞 客人不滿意", `剛離開的客人說不滿意（${hm(Date.now())}，${via}），可以去了解一下`, "disappointed").catch(() => {});
+    }
+    return true;
+  }
+
+  // ---- 每週營業報告 ----
+  /** 上週星期一（當天這個時間） */
+  lastWeekStart(now = Date.now()) { const back = (new Date(now).getDay() + 6) % 7; return now - (back + 7) * 86400000; }
+
+  /** 週報全文（來客＋店員出勤） */
+  weekText(startMs) {
+    const staff = settings.voiceShopClock !== false ? this.staffClock.rangeText(dayKeyOf(startMs), dayKeyOf(startMs + 6 * 86400000)) : null;
+    return this.customers.weekReport(startMs) + (staff ? "\n" + staff : "");
+  }
+
+  /** 每分鐘看一次：星期一 8 點以後，推播上週報告（每週一次） */
+  weeklyTick() {
+    const now = Date.now();
+    if (now - (this.weeklyAt || 0) < 60000) return;
+    this.weeklyAt = now;
+    if (settings.voiceShopWeekly === false || !settings.pushEnabled || !settings.pushTopic) return;
+    const d = new Date(now), back = (d.getDay() + 6) % 7;
+    const monday = dayKeyOf(now - back * 86400000);
+    if (settings.voiceShopWeeklyLast === monday) return;
+    if (back === 0 && d.getHours() < 8) return;
+    settings.voiceShopWeeklyLast = monday;
+    const last = this.lastWeekStart(now);
+    if (!this.customers.week(last).some(([, x]) => x.hours.some((n) => n > 0))) return;   // 上週沒資料（剛開始用）
+    push("📈 上週營業報告", this.weekText(last), "chart_with_upwards_trend").catch(() => {});
   }
 
   /** 商店模式要說的話：時段問候＋先生／小姐（先生／小姐在背景執行緒算，算完才說） */
@@ -1056,7 +1149,10 @@ export class Engine {
     let text;
     if (event === "WELCOME") return this.welcome(target, faces, frame, null);
     else if (event === "WELCOME_MANY") { if (this.shopFull()) return; text = PHRASES.welcomeMany(lang); }
-    else if (event === "THANKS") text = PHRASES.thanks(lang);
+    else if (event === "THANKS") {
+      if (settings.voiceShopSurvey) { this.surveyUntil = performance.now() + 30000; this.ui.onSurvey?.(true); text = PHRASES.surveyAsk(lang); }
+      else text = PHRASES.thanks(lang);
+    }
     else if (event === "CARE") { if (settings.voiceShopCare === false) return; text = PHRASES.care(lang); }
     if (!text) return;
     speaker.say(text, false, true, lang);

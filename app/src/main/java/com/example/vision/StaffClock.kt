@@ -72,6 +72,17 @@ class StaffClock(context: Context) {
         return "$ym 出勤：" + m.entries.joinToString("；") { (n, v) -> "$n ${v.first} 天、共 ${dur(v.second)}" }
     }
 
+    /** 一段日期（含頭尾，yyyy-MM-dd）每個人上班幾天、總時數；沒人是 null */
+    @Synchronized fun rangeText(from: String, to: String): String? {
+        val out = LinkedHashMap<String, Pair<Int, Long>>()
+        for ((k, d) in days.subMap(from, true, to, true)) for ((n, s) in d) {
+            val (c, ms) = out[n] ?: (0 to 0L)
+            out[n] = (c + 1) to (ms + s.ms)
+        }
+        if (out.isEmpty()) return null
+        return "店員出勤：" + out.entries.joinToString("；") { (n, v) -> "$n ${v.first} 天、共 ${dur(v.second)}" }
+    }
+
     @Synchronized fun clear() { days.clear(); save() }
 
     @Synchronized fun saveIfDirty() { if (dirtyAt > savedAt) save() }

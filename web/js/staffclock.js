@@ -46,6 +46,16 @@ export class StaffClock {
     return m.length ? `${ym} 出勤：` + m.map(([n, [c, ms]]) => `${n} ${c} 天、共 ${dur(ms)}`).join("；") : `${ym} 沒有出勤紀錄`;
   }
 
+  /** 一段日期（含頭尾，yyyy-MM-dd）每個人上班幾天、總時數；沒人是 null */
+  rangeText(from, to) {
+    const out = {};
+    for (const [k, d] of Object.entries(this.days)) if (k >= from && k <= to) for (const [n, [a, b]] of Object.entries(d)) {
+      const v = (out[n] ||= [0, 0]); v[0]++; v[1] += b - a;
+    }
+    const e = Object.entries(out);
+    return e.length ? "店員出勤：" + e.map(([n, [c, ms]]) => `${n} ${c} 天、共 ${dur(ms)}`).join("；") : null;
+  }
+
   clear() { this.days = {}; this.save(); }
   saveIfDirty() { if (this.dirtyAt > this.savedAt) this.save(); }
 

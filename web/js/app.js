@@ -10,7 +10,7 @@ import { petSpecies, petName } from "./pet.js";
 import { progress } from "./runtime.js";
 import { idb } from "./storage.js";
 import { personMemory } from "./memory.js";
-import { labelOf, dayTotal, KEEP_DAYS } from "./customers.js";
+import { labelOf, dayTotal, KEEP_DAYS, stampsOf, satText } from "./customers.js";
 import { playChime } from "./chime.js";
 import { cloudVoice, VOICES as CLOUD_VOICES } from "./cloudvoice.js";
 import { timeWord } from "./shop.js";
@@ -331,6 +331,7 @@ engine.ui = {
   onAlert: showAlert,
   onGesture: showGesture,
   onQueue: showQueue,
+  onSurvey: showSurveyBar,
   onSound: (t) => { $("soundLabel").textContent = t || ""; $("soundLabel").hidden = !t; },
   onCaption: (t) => { $("captionLabel").textContent = t || ""; $("captionLabel").hidden = !t; },
   onRobot: (t) => { $("robotLabel").textContent = t || ""; $("robotLabel").hidden = !t; },
@@ -690,6 +691,55 @@ function voicePrintSheet() {
   h("p", { class: "note" }, `登記的家人單獨站在鏡頭前、被認出時說話，就會學他的聲音（每人留最近 ${MAX_SAMPLES} 句）；學滿 ${MIN_SAMPLES} 句後，不在鏡頭前也認得出是誰說的。要先打開「聽聲音」。聲紋只存在這個瀏覽器。認錯人的話，刪掉重學。`));
 }
 
+// ---------------- 滿意度調查：客人離開時畫面下方出現 😊 😐 😞（30 秒） ----------------
+let surveyTimer = 0;
+function showSurveyBar(open) {
+  let bar = document.getElementById("surveyBar");
+  if (!bar) {
+    bar = h("div", { id: "surveyBar", style: "position:fixed;left:0;right:0;bottom:0;z-index:1001;background:#101420e6;display:flex;gap:10px;align-items:center;justify-content:center;padding:12px 10px calc(12px + env(safe-area-inset-bottom));color:#fff;font-size:18px" },
+      h("span", {}, "今天還滿意嗎？"),
+      ...[[2, "😊<br>滿意", "#1f8a4c"], [1, "😐<br>普通", "#8a7a1f"], [0, "😞<br>不滿意", "#b03a2e"]].map(([score, label, bg]) => {
+        const b = h("button", { style: `flex:1;max-width:160px;border:0;border-radius:10px;color:#fff;font-size:22px;padding:8px 0;background:${bg}`,
+          onclick: () => { engine.surveyAnswer(score, "點螢幕"); showSurveyBar(false); } });
+        b.innerHTML = label;
+        return b;
+      }));
+    document.body.append(bar);
+  }
+  clearTimeout(surveyTimer);
+  bar.hidden = !open;
+  if (open) surveyTimer = setTimeout(() => { bar.hidden = true; }, 30000);
+}
+
+/** 滿意度調查設定 */
+async function shopSurveySheet() {
+  await engine.customers.ready;
+  const d = engine.customers.today(), sat = satText(d.good, d.ok, d.bad);
+  sheet("😊 滿意度調查", [
+    h("p", { class: "note" }, "客人離開時（說謝謝光臨的時候）改說「謝謝光臨，今天還滿意嗎？」，接下來 30 秒：客人說「很好」「不錯」「普通」「不滿意」「太慢了」（要打開字幕；英日韓也聽得懂）；或比 👍／👎（手勢控制沒開也會看，只看這 30 秒，第一次要下載手勢模型）；或點畫面下方的 😊 😐 😞（平板放門口最方便）。一次只收一個回答。客人不滿意會說「很抱歉，已經請店員過來了解」，門口叮咚、推播給店員。每天的滿意度會寫在來客統計和打烊報告裡。"),
+    toggleRow("滿意度調查", null, !!settings.voiceShopSurvey, (v) => { settings.voiceShopSurvey = v; }),
+    toggleRow("客人不滿意時推播給店員", null, settings.voiceShopSurveyPush !== false, (v) => { settings.voiceShopSurveyPush = v; }),
+    sat ? h("p", {}, "今天：" + sat) : null,
+  ], [{ label: "關閉" }]);
+}
+
+/** 熟客生日問候、來店集點設定 */
+function shopStampSheet() {
+  const reward = h("input", { type: "text", maxlength: 30, placeholder: "例如：一杯美式咖啡", value: settings.voiceShopStampReward || "" });
+  sheet("🎂 生日問候・🎁 來店集點", [
+    h("h3", {}, "🎂 熟客生日問候"),
+    toggleRow("熟客生日問候", "在「熟客名單」點客人填生日；生日當天或之後 7 天內來店，歡迎之後說「王先生，祝您生日快樂！」（一年一次），並推播給店員準備小驚喜",
+      settings.voiceShopBirthday !== false, (v) => { settings.voiceShopBirthday = v; }),
+    h("h3", {}, "🎁 來店集點"),
+    toggleRow("來店集點", "認得臉的客人每來一次（隔 30 分鐘以上）自動集 1 點，不用帶卡。差一點時說「再來一次就集滿點數囉」；集滿時說「恭喜您集滿 10 點，可以兌換…，請跟店員說喔」，叮咚、推播給店員，點數重新算。要打開「認得熟客」",
+      !!settings.voiceShopStamp, (v) => { settings.voiceShopStamp = v; }),
+    h("div", { class: "row" }, h("div", { class: "label" }, "幾點換一次"),
+      pick([[5, "5 點"], [8, "8 點"], [10, "10 點"], [15, "15 點"], [20, "20 點"]], +settings.voiceShopStampGoal || 10, (v) => { settings.voiceShopStampGoal = Number(v); })),
+    h("p", {}, "集滿送什麼（中文）"), reward,
+    h("p", { class: "note" }, "點數跟著臉走：看錯（長得像、戴口罩）可能集到別人身上，可以在熟客名單手動改點數。只存在這個瀏覽器；90 天沒來的客人連點數一起刪掉（有名字、備註、生日的會留著）。"),
+  ], [{ label: "取消" }, { label: "儲存", kind: "primary", onClick: () => { settings.voiceShopStampReward = reward.value.trim(); toast("已儲存"); } }]);
+}
+
 /** 熟客名單：來過 2 次以上（或取了名字）的客人；點一下取名字或刪除 */
 async function regularsSheet() {
   const c = engine.customers;
@@ -698,7 +748,8 @@ async function regularsSheet() {
   const fmt = (t) => new Date(t).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
   listSheet(`🛎️ 熟客名單（${list.length} 位）`, list.length ? list.map((x) => ({
     label: labelOf(x) + (x.gender ? `（${x.gender}）` : ""),
-    sub: `來了 ${x.visits} 次，上次 ${fmt(x.lastSeen)}` + (x.totalMs > 0 ? `，平均待 ${Math.max(1, Math.floor(x.totalMs / x.visits / 60000))} 分鐘` : "") + (x.note ? `　📝 ${x.note}` : ""),
+    sub: `來了 ${x.visits} 次，上次 ${fmt(x.lastSeen)}` + (x.totalMs > 0 ? `，平均待 ${Math.max(1, Math.floor(x.totalMs / x.visits / 60000))} 分鐘` : "") + (x.note ? `　📝 ${x.note}` : "")
+      + (x.birthday ? `　🎂 ${x.birthday.replace("-", "/")}` : "") + (settings.voiceShopStamp ? `　🎟️ ${stampsOf(x)}／${settings.voiceShopStampGoal || 10} 點` : ""),
     onClick: () => regularSheet(x),
   })) : [{ label: `（還沒有熟客，共記得 ${c.count()} 位客人）` }], [
     ...(c.count() ? [{ label: "全部刪除", kind: "danger", onClick: () => confirmSheet(`刪除所有客人的臉部特徵（${c.count()} 位）？`, "來客統計會留著。刪除後無法復原。", "刪除", () => { c.clearCustomers(); toast("已刪除"); }) }] : []),
@@ -710,11 +761,22 @@ function regularSheet(x) {
   const c = engine.customers;
   const name = h("input", { type: "text", placeholder: "例如：王先生、陳小姐（空白＝不叫名字）", maxlength: 12, value: x.name || "" });
   const note = h("input", { type: "text", placeholder: "例如：喜歡無糖、常買拿鐵、對花生過敏", maxlength: 100, value: x.note || "" });
+  const bday = h("input", { type: "text", placeholder: "月/日，例如 12/25（空白＝不知道）", maxlength: 5, value: (x.birthday || "").replace("-", "/") });
+  const stamps = h("input", { type: "number", min: 0, max: 99, style: "width:6em", value: String(stampsOf(x)) });
   sheet(labelOf(x), [h("p", {}, "名字"), name, h("p", {}, "📝 備註"), note,
-    h("p", { class: "note" }, "備註會寫在熟客到店的推播裡（「推播寫客人名字」關掉時不寫）；這位客人在鏡頭前時，備註也會和問題一起送給雲端 AI，讓助理參考（不會直接念出來）。加密存在這個瀏覽器。")], [
+    h("p", { class: "note" }, "備註會寫在熟客到店的推播裡（「推播寫客人名字」關掉時不寫）；這位客人在鏡頭前時，備註也會和問題一起送給雲端 AI，讓助理參考（不會直接念出來）。加密存在這個瀏覽器。"),
+    h("p", {}, "🎂 生日"), bday,
+    h("p", {}, `🎟️ 集點（現在幾點${settings.voiceShopStamp ? `，集滿 ${settings.voiceShopStampGoal || 10} 點` : "；來店集點沒開"}）`), stamps,
+    x.rewards ? h("p", { class: "note" }, `已經兌換過 ${x.rewards} 次。`) : null], [
     { label: "刪除", kind: "danger", onClick: () => confirmSheet(`刪除${labelOf(x)}的臉部特徵？`, "刪除後無法復原。", "刪除", () => { c.remove(x.id); toast("已刪除"); regularsSheet(); }) },
     { label: "取消", onClick: regularsSheet },
-    { label: "儲存", kind: "primary", onClick: () => { c.rename(x.id, name.value); c.setNote(x.id, note.value); toast("已儲存"); regularsSheet(); } },
+    { label: "儲存", kind: "primary", onClick: () => {
+      c.rename(x.id, name.value); c.setNote(x.id, note.value);
+      const okB = c.setBirthday(x.id, bday.value) !== null;
+      const n = parseInt(stamps.value, 10);
+      if (Number.isFinite(n) && n !== stampsOf(x)) c.setStamps(x.id, n);
+      toast(okB ? "已儲存" : "生日看不懂，請寫成 12/25"); regularsSheet();
+    } },
   ]);
 }
 
@@ -838,6 +900,7 @@ async function shopStatsSheet() {
   const max = Math.max(...d.hours);
   const hours = d.hours.map((n, hr) => [hr, n]).filter(([, n]) => n > 0);
   const days = c.lastDays(7), max7 = Math.max(...days.map(([, x]) => dayTotal(x)));
+  const week = engine.weekText(engine.lastWeekStart());
   const pre = (lines) => h("pre", { style: "font-family:inherit;white-space:pre-wrap;margin:4px 0;line-height:1.6" }, lines.join("\n"));
   sheet("📊 來客統計", [
     h("p", { class: "note" }, `商店模式打開時自動統計：畫面上的人變多就算來客（看不到臉的也算，店員不算）；新客／回頭客、停留時間要打開「認得熟客」，看得到臉的才算。只存在這個瀏覽器，留 ${KEEP_DAYS} 天。`),
@@ -846,7 +909,15 @@ async function shopStatsSheet() {
     hours.length ? pre(hours.map(([hr, n]) => `${String(hr).padStart(2, "0")} 點  ${bar(n, max)} ${n}`)) : h("p", { class: "note" }, "今天還沒有客人。"),
     h("h3", {}, "最近 7 天"),
     pre(days.map(([k, x]) => `${k.slice(5).replace("-", "/")}  ${bar(dayTotal(x), max7)} ${dayTotal(x)}` + (x.newCount + x.returning ? `（新 ${x.newCount}、回頭 ${x.returning}）` : ""))),
+    satText(d.good, d.ok, d.bad) ? h("p", {}, "今天" + satText(d.good, d.ok, d.bad)) : null,
+    h("h3", {}, "📈 上週報告"),
+    pre(week.split("\n")),
+    toggleRow("每週一推播上週報告", "星期一早上 8 點以後推播到店員手機（用「推播到家人手機」的頻道）", settings.voiceShopWeekly !== false, (v) => { settings.voiceShopWeekly = v; }),
   ], [
+    { label: "推播上週報告", keepOpen: true, onClick: async () => {
+      if (!settings.pushEnabled || !settings.pushTopic) { toast("請先打開推播、填好頻道"); return; }
+      try { await push("📈 上週營業報告", week, "chart_with_upwards_trend"); toast("已送出"); } catch (e) { toast("失敗：" + e.message); }
+    } },
     { label: "🔥 人潮熱區圖", onClick: () => heatmapSheet(1) },
     { label: "清除統計", kind: "danger", onClick: () => confirmSheet("清除來客統計？", "刪除後無法復原。", "刪除", () => { c.clearStats(); toast("已刪除"); }) },
     { label: "關閉" },
@@ -1140,6 +1211,7 @@ function showSettings() {
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopAnnounceSheet }, "📢 定時廣播"), h("button", { class: "btn", onclick: shopQueueSheet }, "🎫 排隊叫號")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: signSheet }, "🖥️ 迎賓看板"), h("button", { class: "btn", onclick: () => heatmapSheet(1) }, "🔥 人潮熱區圖")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: () => staffClockSheet(0) }, "🕘 店員打卡"), h("button", { class: "btn", onclick: shopPetSheet }, "🐾 寵物入店提醒")),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopSurveySheet }, "😊 滿意度調查"), h("button", { class: "btn", onclick: shopStampSheet }, "🎂 生日・🎁 集點")),
     h("div", { class: "row" }, h("div", { class: "label" }, "　🈵 客滿提醒", h("span", { class: "sub" }, "畫面上的客人超過幾位，新來的客人就說「不好意思，目前客滿」（開了排隊叫號會請他取號），並推播給店員（10 分鐘一次）。只算鏡頭看得到的人")),
       pick([[0, "不限"], [5, "5 位"], [10, "10 位"], [20, "20 位"], [30, "30 位"]], +settings.voiceShopCapacity || 0, (v) => { settings.voiceShopCapacity = Number(v); })),
     tg("voiceShopLoiter", "　👀 徘徊提醒", "同一個地方一直有人（不是店員）超過設定的時間 → 推播給店員；營業中會親切地說「您好，需要幫忙嗎？歡迎進來看看」。適合鏡頭對著門口、騎樓、櫃台外；店裡有座位、客人會坐很久的不適合（會一直提醒）"),
