@@ -13,8 +13,12 @@ import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.JavaI420Buffer
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
+import org.webrtc.audio.JavaAudioDeviceModule
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpTransceiver
@@ -41,7 +45,9 @@ import javax.crypto.spec.SecretKeySpec
  * 遠端觀看：把前後鏡頭的畫面即時分享給另一台手機（觀看端用瀏覽器開 view.html）。
  * 和網頁版 web/js/share.js 相同的協定（配對碼 → ntfy 頻道＋AES-GCM 金鑰；hello → offer → answer；不用 trickle）。
  * 畫面走 WebRTC 點對點（DTLS-SRTP 加密），不經過伺服器；只用 STUN，沒有 TURN 轉接。
- * 兩個鏡頭各一個影像軌：0＝主鏡頭，1＝第二鏡頭（雙鏡頭開著才有畫面）。沒有聲音。
+ * 兩個鏡頭各一個影像軌：0＝主鏡頭，1＝第二鏡頭（雙鏡頭開著才有畫面）。
+ * 對講：一個聲音軌 —— 觀看端按住說話，聲音從這支手機的喇叭播出來；[shareAudio] 打開時這支手機的麥克風也送過去（店裡的聲音）。
+ * 資料通道「ctl」：觀看端送 {"talk": true/false}，這邊顯示「遠端說話中」。
  */
 class RemoteShare(private val context: Context) {
     companion object {
@@ -65,6 +71,10 @@ class RemoteShare(private val context: Context) {
 
     /** 觀看人數變了（任何執行緒） */
     var onChange: ((Int) -> Unit)? = null
+    /** 要不要把這支手機的麥克風（店裡的聲音）送給觀看端（新的連線才算） */
+    var shareAudio: () -> Boolean = { false }
+    /** 觀看端開始／停止說話（任何執行緒） */
+    var onTalk: ((Boolean) -> Unit)? = null
     /** 兩個鏡頭的名字（「後鏡頭」「前鏡頭」） */
     var labels: () -> List<String> = { listOf("鏡頭 1", "鏡頭 2") }
 
@@ -82,6 +92,10 @@ class RemoteShare(private val context: Context) {
     private val tracks = arrayOfNulls<VideoTrack>(2)
     private val peers = ConcurrentHashMap<String, PeerConnection>()
     private val connected = ConcurrentHashMap.newKeySet<String>()
+    private val talking = ConcurrentHashMap.newKeySet<String>()
+    private var adm: JavaAudioDeviceModule? = null
+    private var micSource: AudioSource? = null
+    private var micTrack: AudioTrack? = null
     private val lastFrame = LongArray(2)
     private val rgba = arrayOfNulls<ByteBuffer>(2)
 
@@ -104,6 +118,7 @@ class RemoteShare(private val context: Context) {
             peers.values.forEach { it.close() }
             peers.clear(); connected.clear()
             onChange?.invoke(0)
+            setTalking(null, false)
         }
     }
 
@@ -112,7 +127,9 @@ class RemoteShare(private val context: Context) {
         stop()
         rtc.execute {
             tracks.forEach { it?.dispose() }; sources.forEach { it?.dispose() }
+            micTrack?.dispose(); micSource?.dispose(); micTrack = null; micSource = null
             factory?.dispose(); factory = null; egl?.release(); egl = null
+            adm?.release(); adm = null
         }
         rtc.shutdown(); net.shutdown()
     }
@@ -147,7 +164,16 @@ class RemoteShare(private val context: Context) {
         factory?.let { return it }
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions())
         val e = EglBase.create().also { egl = it }
+        // 對講的聲音從喇叭播（當成媒體聲音，不是聽筒）；回音消除、降噪用手機內建的
+        val a = JavaAudioDeviceModule.builder(context.applicationContext)
+            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setUseHardwareAcousticEchoCanceler(true)
+            .setUseHardwareNoiseSuppressor(true)
+            .createAudioDeviceModule().also { adm = it }
         val f = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(a)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(e.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(e.eglBaseContext))
             .createPeerConnectionFactory()
@@ -159,6 +185,23 @@ class RemoteShare(private val context: Context) {
         }
         factory = f
         return f
+    }
+
+    /** 這支手機的麥克風（店裡的聲音）：設定打開、而且有麥克風權限才送 */
+    private fun mic(f: PeerConnectionFactory): AudioTrack? {
+        if (!shareAudio()) return null
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
+        micTrack?.let { return it }
+        val s = f.createAudioSource(MediaConstraints()).also { micSource = it }
+        return f.createAudioTrack("mic", s).also { micTrack = it }
+    }
+
+    /** 誰在說話（viewer = null：全部清掉） */
+    private fun setTalking(viewer: String?, on: Boolean) {
+        val before = talking.isNotEmpty()
+        if (viewer == null) talking.clear() else if (on) talking.add(viewer) else talking.remove(viewer)
+        val now = talking.isNotEmpty()
+        if (now != before) onTalk?.invoke(now)
     }
 
     private fun iceServers() = listOf(
@@ -194,10 +237,10 @@ class RemoteShare(private val context: Context) {
                     when (s) {
                         PeerConnection.PeerConnectionState.CONNECTED -> connected.add(viewer)
                         PeerConnection.PeerConnectionState.FAILED, PeerConnection.PeerConnectionState.CLOSED -> {
-                            connected.remove(viewer); peers.remove(viewer, me)
+                            connected.remove(viewer); peers.remove(viewer, me); setTalking(viewer, false)
                             if (s == PeerConnection.PeerConnectionState.FAILED) me.close()
                         }
-                        PeerConnection.PeerConnectionState.DISCONNECTED -> connected.remove(viewer)
+                        PeerConnection.PeerConnectionState.DISCONNECTED -> { connected.remove(viewer); setTalking(viewer, false) }
                         else -> {}
                     }
                     onChange?.invoke(connected.size)
@@ -214,6 +257,23 @@ class RemoteShare(private val context: Context) {
                 tr.sender.parameters = p
             } catch (e: Throwable) { Log.w(TAG, "設定位元率失敗", e) }
         }
+        // 對講：收觀看端的聲音（喇叭播出）；設定打開時也送這支手機的麥克風
+        val m = mic(f)
+        if (m != null) pc.addTransceiver(m, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("s")))
+        else pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
+        val dc = pc.createDataChannel("ctl", DataChannel.Init())
+        dc?.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(p: Long) {}
+            override fun onStateChange() {}
+            override fun onMessage(b: DataChannel.Buffer) {
+                try {
+                    val bytes = ByteArray(b.data.remaining()).also { b.data.get(it) }
+                    val j = JSONObject(String(bytes))
+                    if (j.has("talk")) rtc.execute { if (peers[viewer] === pc) setTalking(viewer, j.optBoolean("talk")) }
+                } catch (_: Exception) { }
+            }
+        })
+        val sendAudio = m != null
         pc.createOffer(object : Sdp() {
             override fun onCreateSuccess(d: SessionDescription) {
                 pc.setLocalDescription(object : Sdp() {
@@ -225,7 +285,7 @@ class RemoteShare(private val context: Context) {
                                     sent = true
                                     val sdp = pc.localDescription?.description
                                     if (sdp != null) send(JSONObject().put("t", "offer").put("from", id).put("to", viewer).put("sdp", sdp)
-                                        .put("cams", JSONArray(labels())))
+                                        .put("cams", JSONArray(labels())).put("audio", sendAudio).put("talk", true))
                                 }
                             }
                             if (pc.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE) sendOffer()
@@ -248,7 +308,7 @@ class RemoteShare(private val context: Context) {
     }
 
     private fun onBye(viewer: String) = rtc.execute {
-        peers.remove(viewer)?.close(); connected.remove(viewer); onChange?.invoke(connected.size)
+        peers.remove(viewer)?.close(); connected.remove(viewer); setTalking(viewer, false); onChange?.invoke(connected.size)
     }
 
     private open class Sdp : SdpObserver {

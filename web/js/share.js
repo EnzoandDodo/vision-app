@@ -5,6 +5,8 @@
 //  - 觀看端送 hello → 分享端回 offer（有幾個鏡頭、叫什麼）→ 觀看端回 answer；不用 trickle（等候選位址收齊再送）
 //  - ntfy 一則訊息最多 4096 字：加密後切成 3000 字一段
 //  - 只用 STUN（沒有 TURN 轉接）：同一個 Wi-Fi、大部分家用網路可以；兩邊都是行動網路時可能連不上
+//  - 對講：offer 裡一個聲音軌（分享端打開「也送店裡的聲音」時 sendrecv，否則 recvonly），觀看端按住說話才送聲音；
+//    資料通道「ctl」：觀看端送 {"talk": true/false}，分享端顯示「遠端說話中」
 export const STUN = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
 export const MAX_VIEWERS = 3;
 const CHUNK = 3000;
@@ -85,7 +87,25 @@ function gathered(pc) {
 
 /** 分享端（網頁版：一個鏡頭） */
 export class ShareSender {
-  constructor() { this.id = rid(); this.peers = new Map(); this.track = null; this.label = "鏡頭"; this.signal = null; this.onChange = null; }
+  constructor() {
+    this.id = rid(); this.peers = new Map(); this.track = null; this.label = "鏡頭"; this.signal = null; this.onChange = null;
+    this.mic = null;          // 店裡的聲音（打開「也送店裡的聲音」才有）
+    this.onTalk = null;       // 觀看端開始／停止說話
+    this.talking = new Set();
+  }
+
+  setTalking(id, on) {
+    const before = this.talking.size > 0;
+    if (id === null) this.talking.clear(); else if (on) this.talking.add(id); else this.talking.delete(id);
+    if ((this.talking.size > 0) !== before) this.onTalk?.(this.talking.size > 0);
+  }
+
+  /** 打開／關掉「也送店裡的聲音」（新的連線才生效） */
+  async setMic(on) {
+    if (!on) { this.mic?.getTracks().forEach((t) => t.stop()); this.mic = null; return true; }
+    if (this.mic) return true;
+    try { this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); return true; } catch { return false; }
+  }
 
   get viewers() { return [...this.peers.values()].filter((p) => p.connectionState === "connected").length; }
 
@@ -98,13 +118,13 @@ export class ShareSender {
   stop() {
     this.signal?.close(); this.signal = null;
     for (const pc of this.peers.values()) pc.close();
-    this.peers.clear(); this.onChange?.();
+    this.peers.clear(); this.onChange?.(); this.setTalking(null, false);
   }
 
   /** 換鏡頭時呼叫：已經連上的觀看者直接換畫面 */
   setTrack(track, label) {
     this.track = track; this.label = label || this.label;
-    for (const pc of this.peers.values()) pc.getSenders()[0]?.replaceTrack(track).catch(() => {});
+    for (const pc of this.peers.values()) pc.getTransceivers()[0]?.sender.replaceTrack(track).catch(() => {});
   }
 
   async onMessage(msg) {
@@ -115,25 +135,56 @@ export class ShareSender {
       const pc = new RTCPeerConnection({ iceServers: STUN });
       this.peers.set(msg.from, pc);
       pc.addTransceiver(this.track || "video", { direction: "sendonly", streams: [] });
+      // 對講：收觀看端的聲音（從喇叭播）；打開「也送店裡的聲音」時也送麥克風
+      const micTrack = this.mic?.getAudioTracks()[0];
+      pc.addTransceiver(micTrack || "audio", { direction: micTrack ? "sendrecv" : "recvonly" });
+      pc.ontrack = (e) => {
+        if (e.track.kind !== "audio") return;
+        const a = new Audio(); a.autoplay = true; a.srcObject = new MediaStream([e.track]);
+        a.play().catch(() => {});
+        pc.addEventListener("connectionstatechange", () => { if (["failed", "closed"].includes(pc.connectionState)) a.srcObject = null; });
+      };
+      const dc = pc.createDataChannel("ctl");
+      dc.onmessage = (e) => { try { const j = JSON.parse(e.data); if ("talk" in j && this.peers.get(msg.from) === pc) this.setTalking(msg.from, !!j.talk); } catch { /* 不理 */ } };
       pc.onconnectionstatechange = () => {
+        if (["failed", "closed", "disconnected"].includes(pc.connectionState)) this.setTalking(msg.from, false);
         if (["failed", "closed"].includes(pc.connectionState)) { pc.close(); if (this.peers.get(msg.from) === pc) this.peers.delete(msg.from); }
         this.onChange?.();
       };
       await pc.setLocalDescription(await pc.createOffer());
       await gathered(pc);
-      await this.signal.send({ t: "offer", from: this.id, to: msg.from, sdp: pc.localDescription.sdp, cams: [this.label] });
+      await this.signal.send({ t: "offer", from: this.id, to: msg.from, sdp: pc.localDescription.sdp, cams: [this.label], audio: !!micTrack, talk: true });
     } else if (msg.t === "answer" && msg.to === this.id) {
       const pc = this.peers.get(msg.from);
       if (pc && pc.signalingState === "have-local-offer") await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
     } else if (msg.t === "bye") {
-      this.peers.get(msg.from)?.close(); this.peers.delete(msg.from); this.onChange?.();
+      this.peers.get(msg.from)?.close(); this.peers.delete(msg.from); this.setTalking(msg.from, false); this.onChange?.();
     }
   }
 }
 
 /** 觀看端 */
 export class ShareViewer {
-  constructor(onTrack, onStatus) { this.id = rid(); this.onTrack = onTrack; this.onStatus = onStatus; this.pc = null; this.signal = null; }
+  constructor(onTrack, onStatus) {
+    this.id = rid(); this.onTrack = onTrack; this.onStatus = onStatus; this.pc = null; this.signal = null;
+    this.onAudio = null;      // (stream, 分享端有沒有送店裡的聲音, 可不可以對講)
+    this.mic = null; this.audioTx = null; this.dc = null;
+  }
+
+  /** 按住說話（true）／放開（false）：第一次會要麥克風權限 */
+  async talk(on) {
+    if (!this.audioTx) return false;
+    if (on && !this.mic) {
+      try { this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+      catch { this.onStatus("沒有麥克風權限，不能說話"); return false; }
+    }
+    const t = this.mic?.getAudioTracks()[0];
+    if (!t) return false;
+    t.enabled = on;
+    if (this.audioTx.sender.track !== t) await this.audioTx.sender.replaceTrack(t).catch(() => {});
+    try { if (this.dc?.readyState === "open") this.dc.send(JSON.stringify({ talk: on })); } catch { /* 不理 */ }
+    return true;
+  }
 
   async start(server, code) {
     this.signal = new Signal(server, code, (msg) => this.onMessage(msg));
@@ -157,7 +208,11 @@ export class ShareViewer {
     const pc = this.pc = new RTCPeerConnection({ iceServers: STUN });
     const cams = msg.cams || [];
     let i = 0;
-    pc.ontrack = (e) => { const k = i++; this.onTrack(k, new MediaStream([e.track]), cams[k] || `鏡頭 ${k + 1}`); };
+    pc.ontrack = (e) => {
+      if (e.track.kind === "audio") return;   // 聲音在下面 setRemoteDescription 之後處理
+      const k = i++; this.onTrack(k, new MediaStream([e.track]), cams[k] || `鏡頭 ${k + 1}`);
+    };
+    pc.ondatachannel = (e) => { this.dc = e.channel; };
     pc.onconnectionstatechange = () => {
       const s = pc.connectionState;
       if (s === "connected") this.onStatus("");
@@ -168,11 +223,19 @@ export class ShareViewer {
       }
     };
     await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+    // 對講：聲音軌改成可以送（按住說話才真的送聲音）
+    this.audioTx = null;
+    if (msg.talk) {
+      const tx = pc.getTransceivers().find((t) => t.receiver.track.kind === "audio");
+      if (tx) { tx.direction = msg.audio ? "sendrecv" : "sendonly"; this.audioTx = tx; if (this.mic) tx.sender.replaceTrack(this.mic.getAudioTracks()[0]).catch(() => {}); }
+    }
+    const rx = pc.getTransceivers().find((t) => t.receiver.track.kind === "audio");
+    if (rx && (msg.talk || msg.audio)) this.onAudio?.(new MediaStream([rx.receiver.track]), !!msg.audio, !!this.audioTx);
     await pc.setLocalDescription(await pc.createAnswer());
     await gathered(pc);
     await this.signal.send({ t: "answer", from: this.id, to: msg.from, sdp: pc.localDescription.sdp });
     this.onStatus("連線中…");
   }
 
-  stop() { this.signal?.send({ t: "bye", from: this.id }).catch(() => {}); this.signal?.close(); this.pc?.close(); }
+  stop() { this.signal?.send({ t: "bye", from: this.id }).catch(() => {}); this.signal?.close(); this.pc?.close(); this.mic?.getTracks().forEach((t) => t.stop()); this.mic = null; }
 }

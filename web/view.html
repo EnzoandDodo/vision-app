@@ -20,6 +20,11 @@
   figure[hidden] { display: none; }
   video { width: 100%; max-height: 80vh; display: block; background: #000; }
   figcaption { position: absolute; left: 8px; top: 6px; background: #000a; padding: 2px 8px; border-radius: 6px; font-size: 13px; }
+  #talkbar { display: flex; gap: 10px; padding: 0 14px 10px; flex-wrap: wrap; }
+  #talkbar[hidden] { display: none; }
+  #talk { touch-action: none; user-select: none; -webkit-user-select: none; padding: 14px 22px; font-size: 17px; background: #1f8a4c; }
+  #talk.on { background: #d63b2b; }
+  #listen.on { background: #2b5cd6; }
   .note { color: #9a9aa0; font-size: 13px; padding: 0 14px 14px; }
 </style>
 </head>
@@ -31,8 +36,12 @@
   <button id="full" class="gray" hidden>全螢幕</button>
 </header>
 <div id="status"></div>
+<div id="talkbar" hidden>
+  <button id="talk">🎙️ 按住說話</button>
+  <button id="listen" class="gray" hidden>🔊 聽店裡聲音</button>
+</div>
 <div id="cams"></div>
-<p class="note">輸入店裡（或家裡）那支手機「分享畫面給遠端手機」顯示的配對碼。畫面點對點加密傳送，不經過伺服器、不錄影。沒有聲音。兩邊都用行動網路時可能連不上，其中一邊連 Wi-Fi 比較穩。</p>
+<p class="note">輸入店裡（或家裡）那支手機「分享畫面給遠端手機」顯示的配對碼。畫面點對點加密傳送，不經過伺服器、不錄影。按住「🎙️ 按住說話」可以對店裡說話（從那支手機的喇叭播出）；店裡那支手機有打開「也送店裡的聲音」時，可以按「🔊 聽店裡聲音」。兩邊都用行動網路時可能連不上，其中一邊連 Wi-Fi 比較穩。</p>
 <script type="module" src="js/view.js"></script>
 </body>
 </html>

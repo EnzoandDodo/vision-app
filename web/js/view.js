@@ -24,13 +24,45 @@ function onTrack(i, stream, label) {
   $("full").hidden = false;
 }
 
+// 對講：店裡的聲音（要按了才播，瀏覽器不讓自動播聲音）＋按住說話
+const shopAudio = new Audio();
+function onAudio(stream, hasAudio, canTalk) {
+  shopAudio.srcObject = stream;
+  $("talkbar").hidden = !canTalk && !hasAudio;
+  $("talk").hidden = !canTalk;
+  $("listen").hidden = !hasAudio;
+  setListen(false);
+}
+function setListen(on) {
+  $("listen").classList.toggle("on", on);
+  $("listen").textContent = on ? "🔇 關掉店裡聲音" : "🔊 聽店裡聲音";
+  if (on) shopAudio.play().catch(() => {}); else shopAudio.pause();
+}
+$("listen").onclick = () => setListen(!$("listen").classList.contains("on"));
+let talking = false;
+async function setTalk(on) {
+  if (talking === on || !viewer) return;
+  talking = on;
+  $("talk").classList.toggle("on", on);
+  $("talk").textContent = on ? "🎙️ 說話中…放開結束" : "🎙️ 按住說話";
+  const ok = await viewer.talk(on);
+  if (!ok && on) { talking = false; $("talk").classList.remove("on"); $("talk").textContent = "🎙️ 按住說話"; }
+}
+const talkBtn = $("talk");
+talkBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); talkBtn.setPointerCapture?.(e.pointerId); setTalk(true); });
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) talkBtn.addEventListener(ev, () => setTalk(false));
+talkBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+addEventListener("blur", () => setTalk(false));
+
 async function go() {
   const code = cleanCode($("code").value);
   if (code.length < 6) { status("請輸入配對碼"); return; }
   history.replaceState(null, "", "#" + code);
   viewer?.stop();
   $("cams").replaceChildren();
+  $("talkbar").hidden = true; talking = false;
   viewer = new ShareViewer(onTrack, status);
+  viewer.onAudio = onAudio;
   try { await viewer.start(server, code); } catch (e) { status("連線失敗：" + (e.message || e)); }
 }
 

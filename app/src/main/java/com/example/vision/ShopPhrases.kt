@@ -143,4 +143,28 @@ object ShopPhrases {
         "ko" -> "안녕하세요. 편하게 들어와서 구경하세요."
         else -> "您好，需要幫忙嗎？歡迎進來看看"
     }
+
+    /** 客滿：「歡迎光臨，不好意思，目前客滿，…」 */
+    fun full(lang: String, queue: Boolean) = when (lang) {
+        "en" -> "Welcome! Sorry, we're full right now." + if (queue) " Say \"take a number\" to join the waiting list." else " Please wait a moment."
+        "ja" -> "いらっしゃいませ。申し訳ございません、ただいま満席です。" + if (queue) "「順番待ち」とおっしゃっていただければ番号をお取りします。" else "少々お待ちください。"
+        "ko" -> "어서 오세요. 죄송합니다, 지금 자리가 다 찼습니다." + if (queue) " '번호표'라고 말씀하시면 대기 번호를 드립니다." else " 잠시만 기다려 주세요."
+        else -> "歡迎光臨，不好意思，目前客滿，" + if (queue) "可以說「我要候位」幫您取號" else "請稍候一下"
+    }
+
+    /** 寵物進店：提醒規定（custom：自己寫的中文） */
+    fun petRule(lang: String, custom: String) = when (lang) {
+        "en" -> "Hello! Please keep your pet in a carrier or stroller. Thank you."
+        "ja" -> "こんにちは。ペットはキャリーやカートに入れていただけますよう、お願いいたします。"
+        "ko" -> "안녕하세요. 반려동물은 이동장이나 유모차에 넣어 주세요. 감사합니다."
+        else -> custom.ifBlank { "您好，本店寵物請放在推車或籠子裡，謝謝配合" }
+    }
+
+    /** 寵物進店：歡迎毛小孩 */
+    fun petWelcome(lang: String, dog: Boolean, custom: String) = when (lang) {
+        "en" -> if (dog) "What a cute dog! Welcome!" else "What a cute cat! Welcome!"
+        "ja" -> if (dog) "かわいいワンちゃん、いらっしゃいませ！" else "かわいいネコちゃん、いらっしゃいませ！"
+        "ko" -> if (dog) "귀여운 강아지, 어서 오세요!" else "귀여운 고양이, 어서 오세요!"
+        else -> custom.ifBlank { if (dog) "哇，可愛的狗狗，歡迎光臨！" else "哇，可愛的貓咪，歡迎光臨！" }
+    }
 }

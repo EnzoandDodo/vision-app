@@ -178,6 +178,24 @@ export const PHRASES = {
   welcomeMany: (lang) => ({ en: `${hiOf("en")}, everyone. Welcome!`, ja: `いらっしゃいませ。皆様、${hiOf("ja")}。`, ko: "어서 오세요. 여러분 안녕하세요." })[lang] || `${hiOf("zh")}，各位好，歡迎光臨`,
   thanks: (lang) => ({ en: "Thank you for coming. See you again!", ja: "ありがとうございました。またお越しくださいませ。", ko: "감사합니다. 또 오세요." })[lang] || "謝謝光臨，歡迎再來",
   care: (lang) => ({ en: "Is there anything I can help you with? Just let me know.", ja: "何かお探しですか？お気軽にお声がけください。", ko: "도와드릴까요? 필요하시면 말씀해 주세요." })[lang] || "請問需要幫忙嗎？有需要可以跟我說",
+  /** 客滿（queue：有開排隊叫號） */
+  full: (lang, queue) => ({
+    en: "Welcome! Sorry, we're full right now." + (queue ? " Say \"take a number\" to join the waiting list." : " Please wait a moment."),
+    ja: "いらっしゃいませ。申し訳ございません、ただいま満席です。" + (queue ? "「順番待ち」とおっしゃっていただければ番号をお取りします。" : "少々お待ちください。"),
+    ko: "어서 오세요. 죄송합니다, 지금 자리가 다 찼습니다." + (queue ? " '번호표'라고 말씀하시면 대기 번호를 드립니다." : " 잠시만 기다려 주세요."),
+  })[lang] || "歡迎光臨，不好意思，目前客滿，" + (queue ? "可以說「我要候位」幫您取號" : "請稍候一下"),
+  /** 寵物進店：提醒規定（custom：自己寫的中文） */
+  petRule: (lang, custom) => ({
+    en: "Hello! Please keep your pet in a carrier or stroller. Thank you.",
+    ja: "こんにちは。ペットはキャリーやカートに入れていただけますよう、お願いいたします。",
+    ko: "안녕하세요. 반려동물은 이동장이나 유모차에 넣어 주세요. 감사합니다.",
+  })[lang] || (custom?.trim() || "您好，本店寵物請放在推車或籠子裡，謝謝配合"),
+  /** 寵物進店：歡迎毛小孩 */
+  petWelcome: (lang, dog, custom) => ({
+    en: dog ? "What a cute dog! Welcome!" : "What a cute cat! Welcome!",
+    ja: dog ? "かわいいワンちゃん、いらっしゃいませ！" : "かわいいネコちゃん、いらっしゃいませ！",
+    ko: dog ? "귀여운 강아지, 어서 오세요!" : "귀여운 고양이, 어서 오세요!",
+  })[lang] || (custom?.trim() || (dog ? "哇，可愛的狗狗，歡迎光臨！" : "哇，可愛的貓咪，歡迎光臨！")),
   staffCalled: (lang, already) => (already
     ? { en: "A staff member is on the way. Please wait a moment.", ja: "ただいまスタッフが参りますので、少々お待ちください。", ko: "직원이 곧 갈 거예요. 잠시만 기다려 주세요." }[lang] || "已經通知店員了，請稍等一下"
     : { en: "Sure, I've called a staff member. Please wait a moment.", ja: "かしこまりました。スタッフをお呼びしましたので、少々お待ちください。", ko: "네, 직원을 불렀습니다. 잠시만 기다려 주세요." }[lang] || "好的，已經幫您通知店員，請稍等一下"),

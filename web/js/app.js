@@ -24,6 +24,7 @@ import { REMIND_NIGHT, REMIND_UNATTENDED } from "./robot.js";
 import { CAPTION_MB } from "./caption.js";
 import { SignBoard } from "./sign.js";
 import { KEEP_DAYS as HEAT_KEEP_DAYS } from "./heatmap.js";
+import { hm as hmOf } from "./staffclock.js";
 import { loadSoundGroups } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
@@ -43,13 +44,15 @@ let running = false, busy = false, wakeLock = null;
 
 // ---------------- 遠端觀看：把鏡頭畫面分享給另一台手機 ----------------
 const remote = new ShareSender();
+let remoteTalking = false;
 remote.onChange = () => {
   const n = remote.viewers;
   let el = document.getElementById("remoteIndicator");
   if (!el) { el = h("div", { id: "remoteIndicator", style: "background:#c0392bcc;color:#fff;padding:2px 8px;border-radius:6px;font-size:13px;margin-top:4px" }); document.getElementById("topRight").append(el); }
-  el.hidden = !n;
-  el.textContent = `👁️ 遠端觀看中（${n}）`;
+  el.hidden = !n && !remoteTalking;
+  el.textContent = remoteTalking ? "🎙️ 遠端說話中" : `👁️ 遠端觀看中（${n}）`;
 };
+remote.onTalk = (on) => { remoteTalking = on; remote.onChange(); };
 // ---------------- 迎賓看板 ----------------
 const sign = new SignBoard(engine);
 
@@ -63,6 +66,8 @@ function showQueue(called, waiting) {
 
 function shareCode() { if (!settings.shareCode) settings.shareCode = newCode(); return settings.shareCode; }
 async function syncShare() {
+  if (settings.shareOn && settings.shareAudio && !(await remote.setMic(true))) { settings.shareAudio = false; toast("需要麥克風權限才能傳送店裡的聲音"); }
+  if (!settings.shareOn || !settings.shareAudio) remote.setMic(false);
   if (settings.shareOn) { try { await remote.start(settings.pushServer, shareCode()); } catch (e) { toast("遠端觀看開不起來：" + (e.message || e)); } }
   else remote.stop();
 }
@@ -739,6 +744,50 @@ function shopQueueSheet() {
   ]);
 }
 
+/** 店員打卡：今天、這個月（或上個月）的出勤 */
+function staffClockSheet(monthOffset) {
+  const sc = engine.staffClock;
+  sc.saveIfDirty();
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - monthOffset);
+  const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  const rows = sc.monthDays(ym).reverse().map(([k, m]) => k.slice(5).replace("-", "/") + "  " + Object.entries(m).map(([n, [a, b]]) => `${n} ${hmOf(a)}～${hmOf(b)}`).join("，"));
+  sheet("🕘 店員打卡", [
+    h("p", { class: "note" }, "登記成「家人」的店員，每天第一次被認出＝上班，最後一次被認出＝下班（臉要被鏡頭認出來；中途離開不會扣掉）。只存在這個瀏覽器，留 100 天。打烊報告會附上當天出勤，月底最後一天附上整個月的總計。"),
+    toggleRow("店員打卡", null, settings.voiceShopClock !== false, (v) => { settings.voiceShopClock = v; }),
+    toggleRow("店員上班時推播", "例如「小美 08:55 到店」", !!settings.voiceShopClockPush, (v) => { settings.voiceShopClockPush = v; }),
+    monthOffset === 0 ? h("h3", {}, "今天") : null,
+    monthOffset === 0 ? h("p", {}, sc.dayText() || "今天還沒有人打卡") : null,
+    h("h3", {}, `${ym} 總計`),
+    h("p", {}, sc.monthText(ym)),
+    rows.length ? h("pre", { style: "white-space:pre-wrap;font-size:13px;margin:4px 0" }, rows.join("\n")) : null,
+  ], [
+    { label: "全部刪除", kind: "danger", onClick: () => confirmSheet("刪除所有出勤紀錄？", "刪除後無法復原。", "刪除", () => { sc.clear(); toast("已刪除"); }) },
+    { label: "推播總計", keepOpen: true, onClick: async () => {
+      if (!settings.pushEnabled || !settings.pushTopic) { toast("請先打開推播、填好頻道"); return; }
+      try { await push("🕘 出勤總計", sc.monthText(ym), "clock"); toast("已送出"); } catch (e) { toast("失敗：" + e.message); }
+    } },
+    { label: monthOffset === 0 ? "看上個月" : "看這個月", onClick: () => setTimeout(() => staffClockSheet(monthOffset === 0 ? 1 : 0), 0) },
+    { label: "關閉" },
+  ]);
+}
+
+/** 寵物入店提醒 */
+function shopPetSheet() {
+  const box = h("input", { maxlength: 100, style: "width:100%;box-sizing:border-box", placeholder: "您好，本店寵物請放在推車或籠子裡，謝謝配合" });
+  box.value = settings.voiceShopPetText || "";
+  sheet("🐾 寵物入店提醒", [
+    toggleRow("寵物入店提醒", "看到狗或貓（登記過的自己家寵物不算）就說一句；同一隻 2 分鐘內不重複", !!settings.voiceShopPet, (v) => { settings.voiceShopPet = v; }),
+    h("div", { class: "row" }, h("div", { class: "label" }, "要說什麼"),
+      pick([["rule", "提醒規定"], ["welcome", "歡迎毛小孩"]], settings.voiceShopPetMode || "rule", (v) => { settings.voiceShopPetMode = v; })),
+    h("p", {}, "自己寫要說的話（中文；空白用預設）"), box,
+    h("p", { class: "note" }, "預設：提醒規定說「您好，本店寵物請放在推車或籠子裡，謝謝配合」；歡迎毛小孩說「哇，可愛的狗狗，歡迎光臨！」。外國客人用英日韓說。"),
+    toggleRow("看到寵物時推播給店員", null, !!settings.voiceShopPetPush, (v) => { settings.voiceShopPetPush = v; }),
+  ], [
+    { label: "取消" },
+    { label: "儲存", kind: "primary", onClick: () => { settings.voiceShopPetText = box.value.trim(); toast("已儲存"); } },
+  ]);
+}
+
 /** 定時廣播：有客人時每隔幾分鐘念一句（每行一句，輪流） */
 function shopAnnounceSheet() {
   const box = h("textarea", { rows: 6, maxlength: 1000, style: "width:100%;box-sizing:border-box",
@@ -1049,8 +1098,10 @@ function showSettings() {
     } }, "傳送測試通知")),
 
     h("h3", {}, "📺 遠端觀看"),
-    toggleRow("分享畫面給遠端手機", "另一台手機用瀏覽器打開連結（或輸入配對碼）就能即時看這個鏡頭；點對點加密、不錄影、沒有聲音。有人在看時右上角會顯示「👁️ 遠端觀看中」",
+    toggleRow("分享畫面給遠端手機", "另一台手機用瀏覽器打開連結（或輸入配對碼）就能即時看這個鏡頭；點對點加密、不錄影。有人在看時右上角會顯示「👁️ 遠端觀看中」。📞 對講：看的人按住「說話」，聲音從這台裝置的喇叭播出來（右上角顯示「🎙️ 遠端說話中」）",
       settings.shareOn, (v) => { settings.shareOn = v; syncShare(); }),
+    toggleRow("　🎤 也送這台裝置的聲音（店裡的聲音）", "打開後看的人也聽得到店裡的聲音，可以和客人對話。⚠️ 會傳送店裡的談話，請在店裡告知。改了之後，看的人要重新連線才生效",
+      !!settings.shareAudio, (v) => { settings.shareAudio = v; syncShare(); }),
     h("p", { class: "note" }, `配對碼：${shareCode()}（等於密碼，只給信任的人）。連線資訊經過「推播到家人手機」設定的 ntfy 伺服器（加密，看不到畫面）。網頁版只能分享一個鏡頭；兩邊都用行動網路時可能連不上，其中一邊連 Wi-Fi 比較穩。這個網頁要開著才能看。`),
     h("div", { class: "buttons" },
       h("button", { class: "btn", onclick: async () => {
@@ -1088,6 +1139,9 @@ function showSettings() {
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopInfoSheet }, "🏪 店家資料（客人問答）"), h("button", { class: "btn", onclick: shopHoursSheet }, "🕘 營業時間")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopAnnounceSheet }, "📢 定時廣播"), h("button", { class: "btn", onclick: shopQueueSheet }, "🎫 排隊叫號")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: signSheet }, "🖥️ 迎賓看板"), h("button", { class: "btn", onclick: () => heatmapSheet(1) }, "🔥 人潮熱區圖")),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: () => staffClockSheet(0) }, "🕘 店員打卡"), h("button", { class: "btn", onclick: shopPetSheet }, "🐾 寵物入店提醒")),
+    h("div", { class: "row" }, h("div", { class: "label" }, "　🈵 客滿提醒", h("span", { class: "sub" }, "畫面上的客人超過幾位，新來的客人就說「不好意思，目前客滿」（開了排隊叫號會請他取號），並推播給店員（10 分鐘一次）。只算鏡頭看得到的人")),
+      pick([[0, "不限"], [5, "5 位"], [10, "10 位"], [20, "20 位"], [30, "30 位"]], +settings.voiceShopCapacity || 0, (v) => { settings.voiceShopCapacity = Number(v); })),
     tg("voiceShopLoiter", "　👀 徘徊提醒", "同一個地方一直有人（不是店員）超過設定的時間 → 推播給店員；營業中會親切地說「您好，需要幫忙嗎？歡迎進來看看」。適合鏡頭對著門口、騎樓、櫃台外；店裡有座位、客人會坐很久的不適合（會一直提醒）"),
     h("div", { class: "row" }, h("div", { class: "label" }, "　待多久算徘徊"),
       pick([[2, "2 分鐘"], [5, "5 分鐘"], [10, "10 分鐘"], [20, "20 分鐘"]], settings.voiceShopLoiterMin || 5, (v) => { settings.voiceShopLoiterMin = Number(v); })),

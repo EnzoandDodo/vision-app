@@ -56,7 +56,8 @@ class VisionEngine(private val context: Context) : Closeable {
         fun onCaption(text: String?) {}                   // 說話字幕（null = 清掉）
         fun onSecondFrame(frame: Frame?) {}               // 雙鏡頭：第二個鏡頭的結果（null = 關掉了）
         fun onRemoteViewers(count: Int) {}
-        fun onQueue(called: Int, waiting: Int) {}               // 排隊叫號：叫到幾號、還有幾位在等                // 遠端觀看：現在有幾個人在看
+        fun onQueue(called: Int, waiting: Int) {}
+        fun onRemoteTalk(talking: Boolean) {}                 // 遠端對講：觀看端在說話               // 排隊叫號：叫到幾號、還有幾位在等                // 遠端觀看：現在有幾個人在看
     }
 
     @Volatile var listener: Listener? = null
@@ -98,6 +99,8 @@ class VisionEngine(private val context: Context) : Closeable {
     /** 遠端觀看：把前後鏡頭畫面分享給另一台手機 */
     val remoteShare = RemoteShare(context).also { r ->
         r.onChange = { n -> listener?.onRemoteViewers(n) }
+        r.shareAudio = { more.shareAudio }
+        r.onTalk = { on -> listener?.onRemoteTalk(on) }
     }
     /** 依設定開始／停止分享（換配對碼、換推播伺服器後也呼叫） */
     fun syncRemoteShare() { if (more.shareOn) remoteShare.start(more.pushServer, more.shareCode) else remoteShare.stop() }
@@ -208,11 +211,12 @@ class VisionEngine(private val context: Context) : Closeable {
     }
 
     /** 商店模式每一幀（分析執行緒，主鏡頭和第二鏡頭各自的 ShopGreeter） */
-    private fun shopFrame(sh: ShopGreeter, now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int) {
+    private fun shopFrame(sh: ShopGreeter, now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int, pets: Set<Int> = emptySet()) {
         shopHoursTick()
         if (voice.shopLoiter) loiterCheck(sh, now, objects, faces) else sh.loiter.reset()
         if (shopClosed()) { sh.reset(); return }     // 打烊了：不歡迎、不算來客
         if (sh === shop && voice.shopHeat) heatFrame(now, objects, faces, bitmap, rotation)
+        if (voice.shopPet) petCheck(now, objects, pets)
         if (sh.onArrive == null) sh.onArrive = { n -> customers.arrived(n) }
         val regulars = voice.shopRegulars
         if (regulars) {
@@ -275,6 +279,63 @@ class VisionEngine(private val context: Context) : Closeable {
             val n = shop.count + (second?.takeIf { secondOn }?.shop?.count ?: 0)
             noStaffTick(now, n)
             announceTick(now, n)
+        }
+    }
+
+    // ---- 店員打卡 ----
+    val staffClock = StaffClock(context)
+
+    /** 認出一位家人（店員）：記上班、下班時間；今天第一次看到可以推播 */
+    private fun staffSeen(name: String) {
+        if (!voice.shopGreet || !voice.shopClock) return
+        val now = System.currentTimeMillis()
+        if (!staffClock.see(name, now)) return
+        val text = "$name ${StaffClock.hm(now)} 到店"
+        listener?.onGesture("🕘 $text（上班打卡）")
+        if (voice.shopClockPush && more.pushEnabled && more.pushTopic.isNotBlank()) notifier.push("🕘 上班打卡", text, "clock")
+    }
+
+    // ---- 客滿提醒 ----
+    private var fullAt = 0L
+
+    /** 客人超過設定的人數：跟新來的客人說客滿（代替歡迎光臨）；回傳 true＝客滿了 */
+    private fun shopFull(): Boolean {
+        val cap = voice.shopCapacity
+        if (cap <= 0) return false
+        val n = shop.count + (second?.takeIf { secondOn }?.shop?.count ?: 0)
+        if (n <= cap) return false
+        val lang = guestLang()
+        val text = ShopPhrases.full(lang, voice.shopQueue)
+        speaker.say(text, force = true, lang = lang)
+        listener?.onGesture("🈵 $text（現在 $n 位，上限 $cap 位）")
+        val now = SystemClock.elapsedRealtime()
+        if (now - fullAt > 10 * 60_000L && more.pushEnabled && more.pushTopic.isNotBlank())
+            notifier.push("🈵 客滿", "店裡現在有 $n 位客人（上限 $cap 位）", "no_entry")
+        fullAt = now
+        return true
+    }
+
+    // ---- 寵物入店提醒 ----
+    private var petSince = 0L
+    private var petLast = 0L
+    private var petDone = false
+
+    /** 看到沒登記的貓狗（店裡自己養的不算）待了 1 秒 → 提醒一次；2 分鐘沒看到才重新算 */
+    private fun petCheck(now: Long, objects: List<TrackedObject>, registered: Set<Int>) {
+        val pets = objects.filter { (it.cls == Labels.CAT || it.cls == Labels.DOG) && it.id !in registered }
+        if (pets.isEmpty()) return
+        if (petSince == 0L || now - petLast > 120_000L) { petSince = now; petDone = false }
+        petLast = now
+        if (petDone || now - petSince < 1_000L) return
+        petDone = true
+        val dog = pets.any { it.cls == Labels.DOG }
+        val lang = guestLang()
+        val text = if (voice.shopPetMode == "welcome") ShopPhrases.petWelcome(lang, dog, voice.shopPetText) else ShopPhrases.petRule(lang, voice.shopPetText)
+        speaker.say(text, force = true, lang = lang)
+        listener?.onGesture("🐾 $text")
+        if (voice.shopPetPush && more.pushEnabled && more.pushTopic.isNotBlank()) {
+            val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
+            notifier.push("🐾 有寵物進店", "看到一隻${if (dog) "狗" else "貓"}（$t）", "dog")
         }
     }
 
@@ -470,7 +531,12 @@ class VisionEngine(private val context: Context) : Closeable {
                 // 營業到隔天（例如 18:00～02:00）：報告的是開店那天
                 val o = ShopGreeter.parseHm(voice.shopOpen) ?: 0
                 val day = if (minute < o) now - 24 * 3600_000L else now
-                notifier.push("📊 今日來客報告", customers.report(day), "bar_chart")
+                val staff = if (voice.shopClock) staffClock.dayText(day).takeIf { it.isNotEmpty() }?.let { "\n店員出勤：$it" } ?: "" else ""
+                // 月底最後一天：加上這個月的出勤總計
+                val cal2 = java.util.Calendar.getInstance().apply { timeInMillis = day }
+                val lastDay = cal2.get(java.util.Calendar.DAY_OF_MONTH) == cal2.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+                val month = if (voice.shopClock && lastDay) "\n" + staffClock.monthText(Customers.day(day).take(7)) else ""
+                notifier.push("📊 今日來客報告", customers.report(day) + staff + month, "bar_chart")
             }
             if (voice.shopGuard) {
                 settings.strangerAlert = true
@@ -540,6 +606,7 @@ class VisionEngine(private val context: Context) : Closeable {
 
     /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */
     private fun welcome(target: TrackedObject?, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int, c: Customers.Customer?) {
+        if (shopFull()) return
         val back = c != null && c.visits >= 2
         // 熟客上次說外語：這次直接用那個語言歡迎
         val lang = if (voice.shopForeign) c?.lang ?: "zh" else "zh"
@@ -575,7 +642,7 @@ class VisionEngine(private val context: Context) : Closeable {
         val lang = guestLang()
         val text = when (ev) {
             ShopGreeter.Event.WELCOME -> return welcome(target, faces, bitmap, rotation, null)
-            ShopGreeter.Event.WELCOME_MANY -> ShopPhrases.welcomeMany(lang)
+            ShopGreeter.Event.WELCOME_MANY -> if (shopFull()) return else ShopPhrases.welcomeMany(lang)
             ShopGreeter.Event.THANKS -> ShopPhrases.thanks(lang)
             ShopGreeter.Event.CARE -> if (voice.shopCare) ShopPhrases.care(lang) else return
         }
@@ -744,10 +811,10 @@ class VisionEngine(private val context: Context) : Closeable {
             alerts.check(objects, faces.faces, bitmap, rotation)
             run {
                 val t = SystemClock.elapsedRealtime()
-                for (f in faces.faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = t }
+                for (f in faces.faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = t; staffSeen(it) }
             }
             speaker.greet(faces.faces, petNames.values)
-            if (voice.shopGreet) shopFrame(shop, SystemClock.elapsedRealtime(), objects, faces.faces, bitmap, rotation)
+            if (voice.shopGreet) shopFrame(shop, SystemClock.elapsedRealtime(), objects, faces.faces, bitmap, rotation, petNames.keys)
 
             val now = SystemClock.elapsedRealtime()
             if (allObjects.isNotEmpty() || faces.faces.isNotEmpty()) governor.reportActivity(now)
@@ -1251,9 +1318,9 @@ class VisionEngine(private val context: Context) : Closeable {
             }
             s.alerts.pausedUntil = alerts.pausedUntil
             s.alerts.check(objects, faces, bitmap, rotation)
-            for (f in faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = now }
+            for (f in faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = now; staffSeen(it) }
             speaker.greet(faces, petNames.values)
-            if (voice.shopGreet) shopFrame(s.shop, now, objects, faces, bitmap, rotation)
+            if (voice.shopGreet) shopFrame(s.shop, now, objects, faces, bitmap, rotation, petNames.keys)
             if (objects.isNotEmpty() || faces.isNotEmpty()) governor.reportActivity(now)
 
             if (s.windowStart == 0L) s.windowStart = now
@@ -1520,6 +1587,7 @@ class VisionEngine(private val context: Context) : Closeable {
         genderClip?.close(); genderClip = null
         customers.save()
         heatmap.saveIfDirty()
+        staffClock.saveIfDirty()
         stopSound()
         captioner?.close(); captioner = null
         voicePrint.close()

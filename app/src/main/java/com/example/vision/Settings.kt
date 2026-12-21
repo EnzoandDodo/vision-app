@@ -80,6 +80,10 @@ class MoreSettings(context: Context) {
     var shareOn: Boolean
         get() = prefs.getBoolean("share_on", false)
         set(v) = prefs.edit().putBoolean("share_on", v).apply()
+    /** 遠端觀看時把這支手機的麥克風（店裡的聲音）也送過去（預設關閉；觀看端按住說話一律可以） */
+    var shareAudio: Boolean
+        get() = prefs.getBoolean("share_audio", false)
+        set(v) = prefs.edit().putBoolean("share_audio", v).apply()
     /** 遠端觀看的配對碼（等於密碼） */
     var shareCode: String
         get() = prefs.getString("share_code", null) ?: RemoteShare.newCode().also { shareCode = it }
@@ -228,6 +232,34 @@ class VoiceSettings(context: Context) {
     var shopLoiterSay: Boolean
         get() = prefs.getBoolean("voice_shop_loiter_say", true)
         set(v) = prefs.edit().putBoolean("voice_shop_loiter_say", v).apply()
+
+    /** 店員打卡：登記的家人每天第一次、最後一次被認出 */
+    var shopClock: Boolean
+        get() = prefs.getBoolean("voice_shop_clock", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_clock", v).apply()
+    /** 店員上班時推播 */
+    var shopClockPush: Boolean
+        get() = prefs.getBoolean("voice_shop_clock_push", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_clock_push", v).apply()
+    /** 客滿人數（0 = 不限） */
+    var shopCapacity: Int
+        get() = prefs.getInt("voice_shop_capacity", 0)
+        set(v) = prefs.edit().putInt("voice_shop_capacity", v).apply()
+    /** 寵物入店提醒 */
+    var shopPet: Boolean
+        get() = prefs.getBoolean("voice_shop_pet", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_pet", v).apply()
+    /** rule＝提醒規定（推車、籠子），welcome＝歡迎毛小孩 */
+    var shopPetMode: String
+        get() = prefs.getString("voice_shop_pet_mode", "rule") ?: "rule"
+        set(v) = prefs.edit().putString("voice_shop_pet_mode", v).apply()
+    /** 自己寫的中文提醒（空白用預設） */
+    var shopPetText: String
+        get() = prefs.getString("voice_shop_pet_text", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_pet_text", v.take(100)).apply()
+    var shopPetPush: Boolean
+        get() = prefs.getBoolean("voice_shop_pet_push", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_pet_push", v).apply()
 
     /** 人潮熱區圖：記錄客人在畫面哪裡停留 */
     var shopHeat: Boolean

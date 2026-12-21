@@ -85,6 +85,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settings: Settings
     private lateinit var more: MoreSettings
     private lateinit var voice: VoiceSettings
+    private var remoteViewers = 0
+    private var remoteTalking = false
+    private fun updateRemoteIndicator() {
+        remoteIndicator.text = if (remoteTalking) "🎙️ 遠端說話中" else "👁️ 遠端觀看中（$remoteViewers）"
+        remoteIndicator.visibility = if (remoteViewers > 0 || remoteTalking) View.VISIBLE else View.GONE
+    }
     /** 迎賓看板（整個畫面變成店門口看板） */
     private val sign by lazy { SignBoard(this, voice) { engine } }
     private lateinit var p7: P7Settings
@@ -99,10 +105,8 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val uiListener = object : VisionEngine.Listener {
-        override fun onRemoteViewers(count: Int) = runOnUiThread {
-            remoteIndicator.text = "👁️ 遠端觀看中（$count）"
-            remoteIndicator.visibility = if (count > 0) View.VISIBLE else View.GONE
-        }
+        override fun onRemoteViewers(count: Int) = runOnUiThread { remoteViewers = count; updateRemoteIndicator() }
+        override fun onRemoteTalk(talking: Boolean) = runOnUiThread { remoteTalking = talking; updateRemoteIndicator() }
         override fun onQueue(called: Int, waiting: Int) = runOnUiThread { showQueue(called, waiting) }
         override fun onSecondFrame(frame: VisionEngine.Frame?) = runOnUiThread {
             if (frame == null) secondOverlay.setResults(emptyList(), emptyList(), emptyMap(), 1, 1, emptyMap())
@@ -624,6 +628,55 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /** 店員打卡：今天、這個月、上個月 */
+    private fun showStaffClock(monthOffset: Int = 0) {
+        val e = requireEngine() ?: return
+        val sc = e.staffClock
+        sc.saveIfDirty()
+        val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MONTH, -monthOffset) }
+        val ym = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(cal.time)
+        val ui = SheetUi(this)
+        ui.title("🕘 店員打卡")
+        ui.note("登記成「家人」的店員，每天第一次被認出＝上班，最後一次被認出＝下班（臉要被鏡頭認出來；中途離開不會扣掉）。只存在這支手機，留 ${StaffClock.KEEP_DAYS} 天。" +
+            "打烊報告會附上當天出勤，月底最後一天附上整個月的總計。")
+        ui.toggle("店員打卡", null, { voice.shopClock }) { voice.shopClock = it }
+        ui.toggle("店員上班時推播", "例如「小美 08:55 到店」", { voice.shopClockPush }) { voice.shopClockPush = it }
+        if (monthOffset == 0) {
+            ui.section("今天")
+            ui.info(sc.dayText().ifEmpty { "今天還沒有人打卡" })
+        }
+        ui.section("$ym 總計")
+        ui.info(sc.monthText(ym))
+        val rows = sc.monthDays(ym).reversed()
+        if (rows.isNotEmpty()) ui.info(rows.joinToString("\n") { (d, m) ->
+            d.substring(5).replace('-', '/') + "  " + m.entries.joinToString("，") { (n, s) -> "$n ${StaffClock.hm(s.first)}～${StaffClock.hm(s.last)}" }
+        }, mono = true)
+        ui.buttons(ui.button(if (monthOffset == 0) "看上個月" else "看這個月") { ui.dismiss(); showStaffClock(if (monthOffset == 0) 1 else 0) },
+            ui.button("推播這份總計") {
+                if (!more.pushEnabled || more.pushTopic.isBlank()) toast("請先打開推播、填好頻道")
+                else e.notifier.push("🕘 出勤總計", sc.monthText(ym), "clock") { ok, info -> runOnUiThread { toast(if (ok) "已送出" else "失敗：$info") } }
+            })
+        ui.show(
+            SheetUi.Btn("全部刪除", SheetUi.Kind.DANGER) { confirmDelete("所有出勤紀錄") { sc.clear() } },
+            SheetUi.Btn("關閉"),
+        )
+    }
+
+    /** 寵物入店提醒 */
+    private fun showShopPet() {
+        var text = voice.shopPetText
+        val ui = SheetUi(this)
+        ui.title("🐾 寵物入店提醒")
+        ui.toggle("寵物入店提醒", "看到狗或貓（登記過的自己家寵物不算）就說一句；同一隻 2 分鐘內不重複", { voice.shopPet }) { voice.shopPet = it }
+        val modes = listOf("rule", "welcome")
+        ui.choice("提醒規定（推車、籠子）", "歡迎毛小孩", selected = modes.indexOf(voice.shopPetMode).coerceAtLeast(0))
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopPetMode = modes[i] } }
+        ui.field("自己寫要說的話（中文；空白用預設）", voice.shopPetText, "您好，本店寵物請放在推車或籠子裡，謝謝配合", afterChangeText { text = it })
+        ui.note("預設：提醒規定說「您好，本店寵物請放在推車或籠子裡，謝謝配合」；歡迎毛小孩說「哇，可愛的狗狗，歡迎光臨！」。外國客人用英日韓說。")
+        ui.toggle("看到寵物時推播給店員", null, { voice.shopPetPush }) { voice.shopPetPush = it }
+        ui.show(SheetUi.Btn("取消"), SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { voice.shopPetText = text.trim(); toast("已儲存") })
+    }
+
     /** 人潮熱區圖：客人在畫面哪裡停留比較久（今天、7 天、30 天） */
     private fun showHeatmap(days: Int) {
         val e = requireEngine() ?: return
@@ -1098,8 +1151,17 @@ class MainActivity : AppCompatActivity() {
 
         ui.section("📺 遠端觀看")
         ui.toggle("分享畫面給遠端手機",
-            "另一台手機用瀏覽器打開連結（或輸入配對碼）就能即時看；雙鏡頭開著時前後兩個畫面都看得到。點對點加密、不錄影、沒有聲音。有人在看時上方會顯示「👁️ 遠端觀看中」",
+            "另一台手機用瀏覽器打開連結（或輸入配對碼）就能即時看；雙鏡頭開著時前後兩個畫面都看得到。點對點加密、不錄影。有人在看時上方會顯示「👁️ 遠端觀看中」。" +
+                "📞 對講：看的人按住「說話」，聲音從這支手機的喇叭播出來（畫面上顯示「🎙️ 遠端說話中」）",
             { more.shareOn }) { more.shareOn = it; e.syncRemoteShare() }
+        ui.toggle("　🎤 也送這支手機的聲音（店裡的聲音）",
+            "打開後看的人也聽得到店裡的聲音，可以和客人對話。⚠️ 會傳送店裡的談話，請在店裡告知。有人在看時，部分手機的說話字幕會暫停。改了之後，看的人要重新連線才生效",
+            { more.shareAudio }) { on ->
+            if (on && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                onMicResult = { ok -> more.shareAudio = ok; if (!ok) toast("需要麥克風權限才能傳送店裡的聲音", long = true) }
+                micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            } else more.shareAudio = on
+        }
         ui.note("配對碼：${more.shareCode}（等於密碼，只給信任的人）。連線資訊經過下面「推播到家人手機」的 ntfy 伺服器（加密，看不到畫面）。" +
             "兩邊都用行動網路時可能連不上，其中一邊連 Wi-Fi 比較穩；看的時候每小時約用 0.3～1 GB 流量。App 要開著（或打開背景監看）。")
         ui.buttons(ui.button("分享觀看連結") {
@@ -1178,6 +1240,11 @@ class MainActivity : AppCompatActivity() {
         ui.buttons(ui.button("🏪 店家資料（客人問答）") { ui.dismiss(); showShopInfo() }, ui.button("🕘 營業時間") { ui.dismiss(); showShopHours() })
         ui.buttons(ui.button("📢 定時廣播") { ui.dismiss(); showShopAnnounce() }, ui.button("🎫 排隊叫號") { ui.dismiss(); showShopQueue() })
         ui.buttons(ui.button("🖥️ 迎賓看板") { ui.dismiss(); showSignSettings() }, ui.button("🔥 人潮熱區圖") { ui.dismiss(); showHeatmap(1) })
+        ui.buttons(ui.button("🕘 店員打卡") { ui.dismiss(); showStaffClock() }, ui.button("🐾 寵物入店提醒") { ui.dismiss(); showShopPet() })
+        ui.note("　🈵 客滿提醒：畫面上的客人超過幾位，新來的客人就說「不好意思，目前客滿」（開了排隊叫號會請他取號），並推播給店員（10 分鐘一次）。只算鏡頭看得到的人（位）：")
+        val capOpts = intArrayOf(0, 5, 10, 20, 30)
+        ui.choice("不限", "5", "10", "20", "30", selected = capOpts.indexOf(voice.shopCapacity).coerceAtLeast(0))
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopCapacity = capOpts[i] } }
         ui.toggle("　👀 徘徊提醒",
             "同一個地方一直有人（不是店員）超過設定的時間 → 推播給店員；營業中會親切地說「您好，需要幫忙嗎？歡迎進來看看」。" +
                 "適合鏡頭對著門口、騎樓、櫃台外；店裡有座位、客人會坐很久的不適合（會一直提醒）",

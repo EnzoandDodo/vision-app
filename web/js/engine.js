@@ -51,9 +51,10 @@ import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
 import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS, BELONGINGS, ShopQueue, QUEUE_TAKE_WORDS, QUEUE_NEXT_WORDS, QUEUE_AGAIN_WORDS, QUEUE_STATUS_WORDS } from "./shop.js";
-import { Customers, browserStore, labelOf, REGULAR_VISITS } from "./customers.js";
+import { Customers, browserStore, labelOf, REGULAR_VISITS, dayKey as dayKeyOf } from "./customers.js";
 import { playChime } from "./chime.js";
 import { Heatmap } from "./heatmap.js";
+import { StaffClock, hm } from "./staffclock.js";
 import { voicePrints } from "./voiceprint.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels, robotModels, SceneVocab, toNCHW, canvas2d } from "./robot.js";
 
@@ -306,9 +307,9 @@ export class Engine {
     }
     this.visiblePets = allObjects.filter((o) => petNames.has(o.id)).map((o) => [o.cls, petNames.get(o.id).replace(/ \d+%$/, "")]);
     this.alerts.check(objects, faces.faces);
-    for (const f of faces.faces) if (f.state === "KNOWN" && f.name) this.familySeen.set(f.name, performance.now());
+    for (const f of faces.faces) if (f.state === "KNOWN" && f.name) { this.familySeen.set(f.name, performance.now()); if (settings.voiceShop) this.staffSeen(f.name); }
     speaker.greet(faces.faces, [...petNames.values()].map((s) => s.replace(/ \d+%$/, "")));
-    if (settings.voiceShop) this.shopFrame(objects, faces.faces, frame);
+    if (settings.voiceShop) this.shopFrame(objects, faces.faces, frame, new Set(petNames.keys()));
 
     const now = performance.now();
     if (allObjects.length || faces.faces.length) this.lastActivity = now;
@@ -689,12 +690,13 @@ export class Engine {
 
   /** 說「幫我找○○」：先說上次在哪裡看到，再開始找（看到時提醒） */
   /** 商店模式每一幀：記熟客、等看清楚臉再歡迎、來客統計（和 Android 版 VisionEngine.shopFrame 相同） */
-  shopFrame(objects, faces, frame) {
+  shopFrame(objects, faces, frame, pets = new Set()) {
     const now = performance.now(), sh = this.shop;
     this.shopHoursTick();
     if (settings.voiceShopLoiter) this.loiterCheck(now, objects, faces); else sh.loiter.reset();
     if (this.shopClosed()) { sh.reset(); return; }     // 打烊了：不歡迎、不算來客
     if (settings.voiceShopHeat !== false) this.heatFrame(now, objects, faces, frame);
+    if (settings.voiceShopPet) this.petCheck(now, objects, pets);
     const regulars = settings.voiceShopRegulars !== false;
     const faceIn = (o) => faces.find((f) => { const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2; return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom; });
     if (regulars) {
@@ -754,6 +756,52 @@ export class Engine {
     if (before > 0 && sh.stable === 0) this.guestLangAt = 0;   // 客人都走了（謝謝光臨說完）：換回中文
     this.noStaffTick(now, sh.stable);
     this.announceTick(now, sh.stable);
+  }
+
+  // ---- 店員打卡 ----
+  get staffClock() { return (this._staffClock ??= new StaffClock()); }
+
+  /** 認出一位家人（店員）：記上班、下班時間；今天第一次看到可以推播 */
+  staffSeen(name) {
+    if (settings.voiceShopGreet === false || settings.voiceShopClock === false) return;
+    const now = Date.now();
+    if (!this.staffClock.see(name, now)) return;
+    const text = `${name} ${hm(now)} 到店`;
+    this.ui.onGesture?.(`🕘 ${text}（上班打卡）`);
+    if (settings.voiceShopClockPush && settings.pushEnabled && settings.pushTopic) push("🕘 上班打卡", text, "clock").catch(() => {});
+  }
+
+  // ---- 客滿提醒 ----
+  /** 客人超過設定的人數：跟新來的客人說客滿（代替歡迎光臨）；回傳 true＝客滿了 */
+  shopFull() {
+    const cap = +settings.voiceShopCapacity || 0;
+    if (cap <= 0) return false;
+    const n = this.shop.count;
+    if (n <= cap) return false;
+    const lang = this.guestLang();
+    const text = PHRASES.full(lang, !!settings.voiceShopQueue);
+    speaker.say(text, false, true, lang);
+    this.ui.onGesture?.(`🈵 ${text}（現在 ${n} 位，上限 ${cap} 位）`);
+    const now = performance.now();
+    if (now - (this.fullAt || -1e9) > 600000 && settings.pushEnabled && settings.pushTopic) push("🈵 客滿", `店裡現在有 ${n} 位客人（上限 ${cap} 位）`, "no_entry").catch(() => {});
+    this.fullAt = now;
+    return true;
+  }
+
+  // ---- 寵物入店提醒 ----
+  /** 看到沒登記的貓狗（店裡自己養的不算）待了 1 秒 → 提醒一次；2 分鐘沒看到才重新算 */
+  petCheck(now, objects, registered) {
+    const pets = objects.filter((o) => (o.cls === CAT || o.cls === DOG) && !registered.has(o.id));
+    if (!pets.length) return;
+    if (!this.petSince || now - this.petLast > 120000) { this.petSince = now; this.petDone = false; }
+    this.petLast = now;
+    if (this.petDone || now - this.petSince < 1000) return;
+    this.petDone = true;
+    const dog = pets.some((o) => o.cls === DOG), lang = this.guestLang();
+    const text = settings.voiceShopPetMode === "welcome" ? PHRASES.petWelcome(lang, dog, settings.voiceShopPetText) : PHRASES.petRule(lang, settings.voiceShopPetText);
+    speaker.say(text, false, true, lang);
+    this.ui.onGesture?.("🐾 " + text);
+    if (settings.voiceShopPetPush && settings.pushEnabled && settings.pushTopic) push("🐾 有寵物進店", `看到一隻${dog ? "狗" : "貓"}（${hm(Date.now())}）`, "dog").catch(() => {});
   }
 
   // ---- 人潮熱區圖 ----
@@ -923,7 +971,13 @@ export class Engine {
       this.customers.sweep();
       if (!first && settings.voiceShopReport !== false && canPush) {
         const o = parseHm(settings.voiceShopOpen) ?? 0;   // 營業到隔天：報告的是開店那天
-        push("📊 今日來客報告", this.customers.report(minute < o ? now - 86400000 : now), "bar_chart").catch(() => {});
+        const day = minute < o ? now - 86400000 : now;
+        const clockOn = settings.voiceShopClock !== false;
+        const staff = clockOn && this.staffClock.dayText(day);
+        // 月底最後一天：加上這個月的出勤總計
+        const dd = new Date(day), lastDay = new Date(dd.getFullYear(), dd.getMonth() + 1, 0).getDate() === dd.getDate();
+        const month = clockOn && lastDay ? "\n" + this.staffClock.monthText(dayKeyOf(day).slice(0, 7)) : "";
+        push("📊 今日來客報告", this.customers.report(day) + (staff ? "\n店員出勤：" + staff : "") + month, "bar_chart").catch(() => {});
       }
       if (settings.voiceShopGuard !== false) {
         settings.strangerAlert = true;
@@ -980,6 +1034,7 @@ export class Engine {
 
   /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */
   async welcome(target, faces, frame, c) {
+    if (this.shopFull()) return;   // 客滿：說客滿代替歡迎光臨
     const back = !!c && c.visits >= 2;
     // 熟客上次說外語：這次直接用那個語言歡迎
     const lang = settings.voiceShopForeign !== false ? c?.lang || "zh" : "zh";
@@ -1000,7 +1055,7 @@ export class Engine {
     const lang = this.guestLang();
     let text;
     if (event === "WELCOME") return this.welcome(target, faces, frame, null);
-    else if (event === "WELCOME_MANY") text = PHRASES.welcomeMany(lang);
+    else if (event === "WELCOME_MANY") { if (this.shopFull()) return; text = PHRASES.welcomeMany(lang); }
     else if (event === "THANKS") text = PHRASES.thanks(lang);
     else if (event === "CARE") { if (settings.voiceShopCare === false) return; text = PHRASES.care(lang); }
     if (!text) return;
