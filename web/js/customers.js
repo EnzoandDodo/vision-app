@@ -101,6 +101,19 @@ export class Customers {
     return `今天來客 ${dayTotal(d)} 位（認得臉的：新客 ${d.newCount}、回頭客 ${d.returning}）${avg}`;
   }
 
+  /** 打烊報告：「12/21 來客 58 位（新客 21、回頭客 9），平均停留 12 分鐘；最忙 12～13 點（15 位）；比昨天多 5 位」 */
+  report(dayMs) {
+    const d = this.days[dayKey(dayMs)] || newDay(), y = this.days[dayKey(dayMs - DAY_MS)];
+    const dt = new Date(dayMs);
+    let s = `${dt.getMonth() + 1}/${dt.getDate()} 來客 ${dayTotal(d)} 位`;
+    if (d.newCount + d.returning) s += `（新客 ${d.newCount}、回頭客 ${d.returning}）`;
+    if (d.dwellN) s += `，平均停留 ${Math.max(1, Math.floor(d.dwellMs / d.dwellN / 60000))} 分鐘`;
+    const peak = d.hours.indexOf(Math.max(...d.hours));
+    if (d.hours[peak] > 0) s += `；最忙 ${peak}～${peak + 1} 點（${d.hours[peak]} 位）`;
+    if (y) { const diff = dayTotal(d) - dayTotal(y); s += diff > 0 ? `；比昨天多 ${diff} 位` : diff < 0 ? `；比昨天少 ${-diff} 位` : "；和昨天一樣"; }
+    return s;
+  }
+
   // ---------------- 存檔 ----------------
 
   dirty(now) { this.dirtyAt = now; if (now - this.savedAt > 30000) this.save(now); }

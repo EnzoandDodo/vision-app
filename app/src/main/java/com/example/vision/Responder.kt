@@ -68,6 +68,7 @@ class Responder(
             "TIME" to "念出現在時間",
             "BATTERY" to "念出電量",
             "CALL_FAMILY" to "通知家人過來（需要幫忙、叫家人）",
+            "CALL_STAFF" to "通知店員過來（商店模式：客人要找店員、要結帳、需要幫忙）",
             "VOICE_TOGGLE" to "開／關語音播報",
             "SET_ON" to "打開一個設定（target 填設定名稱）",
             "SET_OFF" to "關掉一個設定（target 填設定名稱）",

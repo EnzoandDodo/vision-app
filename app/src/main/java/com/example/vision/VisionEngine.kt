@@ -201,6 +201,8 @@ class VisionEngine(private val context: Context) : Closeable {
 
     /** 商店模式每一幀（分析執行緒，主鏡頭和第二鏡頭各自的 ShopGreeter） */
     private fun shopFrame(sh: ShopGreeter, now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int) {
+        shopHoursTick()
+        if (shopClosed()) { sh.reset(); return }     // 打烊了：不歡迎、不算來客
         if (sh.onArrive == null) sh.onArrive = { n -> customers.arrived(n) }
         val regulars = voice.shopRegulars
         if (regulars) {
@@ -233,6 +235,75 @@ class VisionEngine(private val context: Context) : Closeable {
                 else if (f?.state != FaceLabel.State.KNOWN) sh.pending = ShopGreeter.Pending(now, who.id)
             } else shopSay(ev, who, faces, bitmap, rotation)
         }
+    }
+
+    // ---- 營業時間：打烊報告、打烊後變保全 ----
+    private var hoursCheckAt = 0L
+    @Volatile private var lastStaffCall = 0L
+
+    /** 現在是設定的營業時間以外 */
+    fun shopClosed(): Boolean = voice.shopHours && voice.shopHoursState == "closed"
+
+    /** 每 20 秒看一次：營業狀態變了就切換（開店 → 接待；打烊 → 報告、保全） */
+    private fun shopHoursTick() {
+        if (!voice.shopHours) return
+        val now = System.currentTimeMillis()
+        if (now - hoursCheckAt < 20_000L) return
+        hoursCheckAt = now
+        val cal = java.util.Calendar.getInstance()
+        val minute = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        val open = ShopGreeter.isOpen(voice.shopOpen, voice.shopClose, minute) ?: return
+        val state = if (open) "open" else "closed"
+        val last = voice.shopHoursState
+        if (state == last) return
+        voice.shopHoursState = state
+        val first = last.isEmpty()            // 剛打開營業時間：只套用狀態，不報告
+        val push = more.pushEnabled && more.pushTopic.isNotBlank()
+        if (open) {
+            if (voice.shopGuard) settings.strangerAlert = false     // 客人都是「陌生人」，營業時間不警報
+            if (!first) listener?.onGesture("🏪 開店了：切換成接待模式")
+        } else {
+            customers.sweep()
+            if (!first && voice.shopReport && push) {
+                // 營業到隔天（例如 18:00～02:00）：報告的是開店那天
+                val o = ShopGreeter.parseHm(voice.shopOpen) ?: 0
+                val day = if (minute < o) now - 24 * 3600_000L else now
+                notifier.push("📊 今日來客報告", customers.report(day), "bar_chart")
+            }
+            if (voice.shopGuard) {
+                settings.strangerAlert = true
+                if (!first) {
+                    listener?.onGesture("🔒 已打烊：切換成保全模式（陌生人出現會警報）")
+                    if (push) notifier.push("🔒 已打烊", "已切換成保全模式：陌生人出現會通知", "lock")
+                }
+            }
+        }
+    }
+
+    /** 叫店員：門口叮咚＋推播；30 秒內只叫一次。回傳要對客人說的話 */
+    fun callStaff(): String {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastStaffCall < 30_000L) return "已經通知店員了，請稍等一下"
+        lastStaffCall = now
+        Chime.play()
+        if (more.pushEnabled && more.pushTopic.isNotBlank()) {
+            val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
+            notifier.push("🙋 客人找店員", "門口客人需要幫忙（$t）", "raising_hand")
+        }
+        return "好的，已經幫您通知店員，請稍等一下"
+    }
+
+    /** 商店模式給助理的說明、店家資料、今天來客（沒開商店模式就空字串） */
+    private fun shopContext(): String {
+        if (!voice.shopGreet) return ""
+        val sb = StringBuilder()
+        sb.append("【商店模式】這台裝置現在放在店門口當接待，")
+        sb.append(if (shopClosed()) "現在已經打烊。" else "現在營業中。")
+        sb.append("客人可能直接問問題、不會叫你的名字：客人問店家的事（營業時間、價格、商品、怎麼走、廁所、Wi-Fi…）也要回，用「您」、有禮貌；" +
+            "照下面的店家資料回答，資料裡沒有的就說不確定、請客人問店員，不要編。客人要找店員、要結帳、需要幫忙 → action 給 CALL_STAFF。\n")
+        sb.append(customers.summary()).append('\n')
+        voice.shopInfo.trim().takeIf { it.isNotEmpty() }?.let { sb.append("店家資料：\n").append(it) }
+        return sb.toString().trimEnd()
     }
 
     /** 熟客這次來店第一次看到：門口「叮咚」、推播給店員（每次來店一次） */
@@ -309,7 +380,7 @@ class VisionEngine(private val context: Context) : Closeable {
     }
     val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) }, { a -> voiceAction = a },
         voiceToggles.mapValues { it.value.label }, personMemory, { familyOnCamera() },
-        { if (voice.shopGreet) customers.summary() else "" })
+        { shopContext() })
     /** 說話指令（AI 回覆給的），下一幀在分析執行緒做（和手勢一樣） */
     @Volatile private var voiceAction: String? = null
     val places = HomePlaces(context)
@@ -743,6 +814,7 @@ class VisionEngine(private val context: Context) : Closeable {
             // 暫停警報很重要：和手勢一樣，設定「只接受家人」時要看得到家人才行（聲音分不出是誰）
             cmd == "PAUSE_ALERTS" && p7.gestureFamilyOnly && family.isEmpty() ->
                 "暫停警報要家人在鏡頭前說".also { speaker.parrot(it) }
+            cmd == "CALL_STAFF" -> callStaff().also { speaker.parrot(it) }
             cmd == "RECORD_START" && recording -> "已經在錄影了".also { speaker.parrot(it) }
             cmd == "RECORD_STOP" && !recording -> "現在沒有在錄影".also { speaker.parrot(it) }
             else -> {
@@ -997,7 +1069,13 @@ class VisionEngine(private val context: Context) : Closeable {
         if (want && sound.voicePrint) voicePrint.ensureModel()
         if (want && captioner == null) {
             captioner = Captioner(context, { t -> listener?.onCaption(t) }, { listener != null },
-                onFinal = { t, who -> if (sound.parrot) { if (sound.parrotAi) responder.heard(t, who) else speaker.parrot(t) } },
+                onFinal = { t, who ->
+                    val ai = sound.parrot && sound.parrotAi
+                    // 沒開 AI 回覆時，商店模式自己聽「店員」「結帳」這些詞（開了交給 AI 判斷）
+                    if (!ai && voice.shopGreet && voice.shopCallStaff && who == null && ShopGreeter.STAFF_WORDS.containsMatchIn(t)) {
+                        val r = callStaff(); speaker.say(r, force = true); listener?.onGesture("🗣️ $r")
+                    } else if (sound.parrot) { if (ai) responder.heard(t, who) else speaker.parrot(t) }
+                },
                 who = { a -> speakerOf(a) })
         } else if (!want && captioner != null) {
             captioner?.close(); captioner = null

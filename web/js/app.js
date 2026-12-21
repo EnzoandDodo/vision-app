@@ -677,6 +677,39 @@ function regularSheet(x) {
   ]);
 }
 
+/** 店家資料：客人問助理（AI 回覆）就照這個回答 */
+function shopInfoSheet() {
+  const box = h("textarea", { rows: 8, maxlength: 2000, style: "width:100%;box-sizing:border-box",
+    placeholder: "例如：\n營業時間 9:00～21:00，週一公休\n拿鐵 80 元、美式 60 元，今天第二杯半價\n廁所在店內最後面左手邊\nWi-Fi：shop-guest，密碼 12345678" });
+  box.value = settings.voiceShopInfo || "";
+  sheet("🏪 店家資料", [
+    h("p", { class: "note" }, "寫下客人常問的事，客人問助理時就照這個回答；沒寫到的會說不確定、請問店員。要打開字幕和 AI 回覆。⚠️ 這些文字會和聽到的話一起送到雲端 AI（Groq／Gemini），只寫可以公開給客人的事。"),
+    box,
+  ], [{ label: "取消" }, { label: "儲存", kind: "primary", onClick: () => { settings.voiceShopInfo = box.value.slice(0, 2000); toast("已儲存"); } }]);
+}
+
+/** 營業時間：打烊推播報告、打烊後變保全 */
+function shopHoursSheet() {
+  const open = h("input", { type: "time", value: (settings.voiceShopOpen || "09:00").padStart(5, "0") });
+  const close = h("input", { type: "time", value: (settings.voiceShopClose || "21:00").padStart(5, "0") });
+  const now = !settings.voiceShopHours ? "沒設定營業時間" : engine.shopClosed() ? "已打烊" : "營業中";
+  sheet("🕘 營業時間", [
+    toggleRow("設定營業時間", "營業時間以外不說歡迎光臨、不算來客", settings.voiceShopHours, (v) => { settings.voiceShopHours = v; settings.voiceShopHoursState = ""; }),
+    h("p", {}, "開店時間"), open,
+    h("p", {}, "打烊時間（營業到半夜就填 02:00）"), close,
+    toggleRow("打烊時推播今日來客報告", "例如「12/21 來客 58 位（新客 21、回頭客 9），平均停留 12 分鐘；最忙 12～13 點」", settings.voiceShopReport !== false, (v) => { settings.voiceShopReport = v; }),
+    toggleRow("打烊後自動變保全", "打烊時打開陌生人警報（推播通知），開店時關掉陌生人警報、恢復接待", settings.voiceShopGuard !== false, (v) => { settings.voiceShopGuard = v; }),
+    h("p", { class: "note" }, "推播用「推播到家人手機（ntfy）」的頻道，要先打開。這個網頁要一直開著才會切換。現在：" + now),
+  ], [
+    { label: "測試報告", onClick: async () => { try { toast("已送出（" + await push("📊 今日來客報告（測試）", engine.customers.report(Date.now()), "bar_chart") + "）"); } catch (e) { toast("失敗：" + e.message); } } },
+    { label: "關閉" },
+    { label: "儲存", kind: "primary", onClick: () => {
+      if (!open.value || !close.value) { toast("請填開店和打烊時間"); return; }
+      settings.voiceShopOpen = open.value; settings.voiceShopClose = close.value; settings.voiceShopHoursState = ""; toast("已儲存");
+    } },
+  ]);
+}
+
 /** 來客統計：今天每小時、新客／回頭客、平均停留、最近 7 天 */
 async function shopStatsSheet() {
   const c = engine.customers;
@@ -919,6 +952,8 @@ function showSettings() {
       if (!settings.pushEnabled || !settings.pushTopic) { toast("請先在下面「推播到家人手機」打開推播"); return; }
       try { toast("已送出（" + await push("⭐ 熟客到店", "王先生 到店（第 5 次來，上次 12/3，平均待 15 分鐘）（測試）", "star") + "）"); } catch (e) { toast("失敗：" + e.message); }
     } }, "測試熟客推播")),
+    tg("voiceShopCallStaff", "　🙋 客人可以叫店員", "客人說「找店員」「結帳」「有人在嗎」→ 門口叮咚＋推播給店員。要打開字幕；開了 AI 回覆由 AI 判斷，沒開就聽這些詞"),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopInfoSheet }, "🏪 店家資料（客人問答）"), h("button", { class: "btn", onclick: shopHoursSheet }, "🕘 營業時間")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: regularsSheet }, "🛎️ 熟客名單"), h("button", { class: "btn", onclick: shopStatsSheet }, "📊 來客統計")),
     tg("voicePets", "登記的寵物出現時唸名字"),
     tg("voiceAlerts", "警報、找到東西時唸出來"),

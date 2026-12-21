@@ -11,6 +11,25 @@ export const ARRIVE_MS = 1000, LEAVE_MS = 3000, REPEAT_MS = 5000, CARE_MS = 6000
 /** 5～10 點早安，11～17 點午安，其他晚安 */
 export const timeWord = (hour = new Date().getHours()) => (hour >= 5 && hour <= 10 ? "早安" : hour >= 11 && hour <= 17 ? "午安" : "晚安");
 
+/** 「9:00」「21:30」「9」→ 一天的第幾分鐘（看不懂回傳 null） */
+export function parseHm(s) {
+  const m = /^\s*(\d{1,2})\s*(?:[:：.]\s*(\d{2}))?\s*$/.exec(s || "");
+  if (!m) return null;
+  const h = +m[1], mi = +(m[2] || 0);
+  return h <= 24 && mi <= 59 ? (h * 60 + mi) % 1440 : null;
+}
+
+/** 營業中嗎（打烊比開店早＝營業到隔天，例如 18:00～02:00）；時間看不懂回傳 null */
+export function isOpen(open, close, minute) {
+  const o = parseHm(open), c = parseHm(close);
+  if (o === null || c === null) return null;
+  if (o === c) return true;
+  return o < c ? minute >= o && minute < c : minute >= o || minute < c;
+}
+
+/** 客人要找店員的說法（沒開 AI 回覆時用） */
+export const STAFF_WORDS = /店員|服務生|服務人員|有人在嗎|結帳|買單|老闆在/;
+
 export class ShopGreeter {
   constructor() { this.lastWelcome = -REPEAT_MS; this.lastThanks = -REPEAT_MS; this.onArrive = null; this.reset(); }
   // pending：要歡迎、但先等一下看清楚臉（認熟客）{ at, targetId }

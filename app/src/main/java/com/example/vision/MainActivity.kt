@@ -581,6 +581,45 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /** 店家資料：客人問助理（AI 回覆）就照這個回答 */
+    private fun showShopInfo() {
+        val ui = SheetUi(this)
+        ui.title("🏪 店家資料")
+        ui.note("寫下客人常問的事，客人問助理時就照這個回答；沒寫到的會說不確定、請問店員。要打開字幕和 AI 回覆。" +
+            "⚠️ 這些文字會和聽到的話一起送到雲端 AI（Groq／Gemini），不要寫密碼以外不能公開的事（Wi-Fi 密碼本來就給客人的可以寫）。")
+        val box = ui.input("例如：\n營業時間 9:00～21:00，週一公休\n拿鐵 80 元、美式 60 元，今天第二杯半價\n廁所在店內最後面左手邊\nWi-Fi：shop-guest，密碼 12345678",
+            voice.shopInfo)
+        box.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        box.minLines = 6
+        box.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        ui.show(
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { voice.shopInfo = box.text.toString(); toast("已儲存") },
+        )
+    }
+
+    /** 營業時間：打烊推播報告、打烊後變保全 */
+    private fun showShopHours() {
+        val e = requireEngine() ?: return
+        var open = voice.shopOpen; var close = voice.shopClose
+        val ui = SheetUi(this)
+        ui.title("🕘 營業時間")
+        ui.toggle("設定營業時間", "營業時間以外不說歡迎光臨、不算來客", { voice.shopHours }) { voice.shopHours = it; voice.shopHoursState = "" }
+        ui.field("開店時間（例如 9:00）", open, "09:00", afterChangeText { open = it })
+        ui.field("打烊時間（例如 21:00；營業到半夜填 2:00）", close, "21:00", afterChangeText { close = it })
+        ui.toggle("打烊時推播今日來客報告", "例如「12/21 來客 58 位（新客 21、回頭客 9），平均停留 12 分鐘；最忙 12～13 點」", { voice.shopReport }) { voice.shopReport = it }
+        ui.toggle("打烊後自動變保全", "打烊時打開陌生人警報（推播通知），開店時關掉陌生人警報、恢復接待", { voice.shopGuard }) { voice.shopGuard = it }
+        ui.note("推播用「推播到家人手機（ntfy）」的頻道，要先打開。現在：" + if (!voice.shopHours) "沒設定營業時間" else if (e.shopClosed()) "已打烊" else "營業中")
+        ui.show(
+            SheetUi.Btn("測試報告") { e.notifier.push("📊 今日來客報告（測試）", e.customers.report(System.currentTimeMillis()), "bar_chart") { ok, info -> runOnUiThread { toast(if (ok) "已送出（$info）" else "失敗：$info") } } },
+            SheetUi.Btn("關閉"),
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) {
+                if (ShopGreeter.parseHm(open) == null || ShopGreeter.parseHm(close) == null) toast("時間看不懂，請寫成 9:00、21:30 這樣")
+                else { voice.shopOpen = open.trim(); voice.shopClose = close.trim(); voice.shopHoursState = ""; toast("已儲存") }
+            },
+        )
+    }
+
     /** 來客統計：今天每小時、新客／回頭客、平均停留、最近 7 天 */
     private fun showShopStats() {
         val e = requireEngine() ?: return
@@ -968,6 +1007,10 @@ class MainActivity : AppCompatActivity() {
             }
         })
         ui.buttons(ui.button("🛎️ 熟客名單") { ui.dismiss(); showRegulars() }, ui.button("📊 來客統計") { ui.dismiss(); showShopStats() })
+        ui.toggle("　🙋 客人可以叫店員",
+            "客人說「找店員」「結帳」「有人在嗎」→ 門口叮咚＋推播給店員。要打開字幕；開了 AI 回覆由 AI 判斷，沒開就聽這些詞",
+            { voice.shopCallStaff }) { voice.shopCallStaff = it }
+        ui.buttons(ui.button("🏪 店家資料（客人問答）") { ui.dismiss(); showShopInfo() }, ui.button("🕘 營業時間") { ui.dismiss(); showShopHours() })
         ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
         ui.toggle("警報、找到東西時唸出來", null, { voice.alerts }) { voice.alerts = it }
         ui.note("語音引擎：" + e.speaker.status)

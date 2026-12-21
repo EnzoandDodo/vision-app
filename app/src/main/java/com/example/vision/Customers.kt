@@ -153,6 +153,23 @@ class Customers(context: Context) {
         return "今天來客 ${d.total} 位（認得臉的：新客 ${d.newCount}、回頭客 ${d.returning}）$avg"
     }
 
+    /** 打烊報告：「12/21 來客 58 位（新客 21、回頭客 9），平均停留 12 分鐘；最忙 12～13 點（15 位）；比昨天多 5 位」 */
+    @Synchronized fun report(dayMs: Long): String {
+        val d = days[day(dayMs)] ?: Day()
+        val y = days[day(dayMs - DAY_MS)]
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = dayMs }
+        val sb = StringBuilder("${cal.get(java.util.Calendar.MONTH) + 1}/${cal.get(java.util.Calendar.DAY_OF_MONTH)} 來客 ${d.total} 位")
+        if (d.newCount + d.returning > 0) sb.append("（新客 ${d.newCount}、回頭客 ${d.returning}）")
+        if (d.dwellN > 0) sb.append("，平均停留 ${(d.dwellMs / d.dwellN / 60_000L).coerceAtLeast(1)} 分鐘")
+        val peak = d.hours.indices.maxByOrNull { d.hours[it] }
+        if (peak != null && d.hours[peak] > 0) sb.append("；最忙 $peak～${peak + 1} 點（${d.hours[peak]} 位）")
+        if (y != null) {
+            val diff = d.total - y.total
+            sb.append(if (diff > 0) "；比昨天多 $diff 位" else if (diff < 0) "；比昨天少 ${-diff} 位" else "；和昨天一樣")
+        }
+        return sb.toString()
+    }
+
     // ---------------- 存檔 ----------------
 
     private fun dirty(now: Long) { dirtyAt = now; if (now - savedAt > 30_000L) save(now) }

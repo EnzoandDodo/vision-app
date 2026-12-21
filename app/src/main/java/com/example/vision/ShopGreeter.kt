@@ -18,6 +18,27 @@ class ShopGreeter {
         const val REPEAT_MS = 5_000L
         const val CARE_MS = 60_000L
 
+        /** 「9:00」「21:30」「9」→ 一天的第幾分鐘（看不懂回傳 null） */
+        fun parseHm(s: String): Int? {
+            val m = Regex("""^\s*(\d{1,2})\s*(?:[:：.]\s*(\d{2}))?\s*$""").find(s) ?: return null
+            val h = m.groupValues[1].toInt(); val mi = m.groupValues[2].ifEmpty { "0" }.toInt()
+            return if (h in 0..24 && mi in 0..59) (h * 60 + mi) % (24 * 60) else null
+        }
+
+        /** 營業中嗎（打烊時間比開店早＝營業到隔天，例如 18:00～02:00）；時間看不懂回傳 null */
+        fun isOpen(open: String, close: String, minuteOfDay: Int): Boolean? {
+            val o = parseHm(open) ?: return null
+            val c = parseHm(close) ?: return null
+            return when {
+                o == c -> true
+                o < c -> minuteOfDay in o until c
+                else -> minuteOfDay >= o || minuteOfDay < c
+            }
+        }
+
+        /** 客人要找店員的說法（沒開 AI 回覆時用） */
+        val STAFF_WORDS = Regex("店員|服務生|服務人員|有人在嗎|結帳|買單|老闆在")
+
         /** 現在該說早安、午安還是晚安（5～10 點早安，11～17 點午安，其他晚安） */
         fun timeWord(hour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) = when (hour) {
             in 5..10 -> "早安"

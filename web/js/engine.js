@@ -50,7 +50,7 @@ import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
-import { ShopGreeter, timeWord } from "./shop.js";
+import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS } from "./shop.js";
 import { Customers, browserStore, labelOf, REGULAR_VISITS } from "./customers.js";
 import { playChime } from "./chime.js";
 import { voicePrints } from "./voiceprint.js";
@@ -114,7 +114,7 @@ export class Engine {
     this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t), (a) => { this.voiceAction = a; },
       Object.fromEntries(Object.entries(VOICE_TOGGLES).map(([k, v]) => [k, v[1]])),
       personMemory, () => this.familyOnCamera(),
-      () => (settings.voiceShop ? this.customers.summary() : ""));
+      () => this.shopContext());
     /** 商店模式：客人來說歡迎光臨、離開說謝謝光臨（語音播報關著也念） */
     this.shop = new ShopGreeter();
     /** 熟客和來客統計（加密存在這個瀏覽器） */
@@ -128,6 +128,11 @@ export class Engine {
     this.caption.onVoice = (voice, emb) => this.voiceOf(voice, emb);
     this.caption.onFinal = (t, voice, emb) => {
       const who = this.voiceOf(voice, emb);
+      const ai = settings.parrot && settings.parrotAi;
+      // 沒開 AI 回覆時，商店模式自己聽「店員」「結帳」這些詞（開了交給 AI 判斷）
+      if (!ai && settings.voiceShop && settings.voiceShopCallStaff !== false && !who && STAFF_WORDS.test(t)) {
+        const r = this.callStaff(); speaker.say(r, false, true); this.ui.onGesture?.("🗣️ " + r); return;
+      }
       if (!settings.parrot) return;
       if (settings.parrotAi) this.responder.heard(t, who); else speaker.parrot(t);
     };
@@ -670,6 +675,8 @@ export class Engine {
   /** 商店模式每一幀：記熟客、等看清楚臉再歡迎、來客統計（和 Android 版 VisionEngine.shopFrame 相同） */
   shopFrame(objects, faces, frame) {
     const now = performance.now(), sh = this.shop;
+    this.shopHoursTick();
+    if (this.shopClosed()) { sh.reset(); return; }     // 打烊了：不歡迎、不算來客
     const regulars = settings.voiceShopRegulars !== false;
     const faceIn = (o) => faces.find((f) => { const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2; return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom; });
     if (regulars) {
@@ -700,6 +707,67 @@ export class Engine {
       if (f?.embedding) this.welcome(ev.target, faces, frame, this.custOf.get(f.trackId));
       else if (f?.state !== "KNOWN") sh.pending = { at: now, targetId: ev.target.id };
     } else this.shopSay(ev.event, ev.target, faces, frame);
+  }
+
+  // ---- 營業時間：打烊報告、打烊後變保全（和 Android 版相同） ----
+  shopClosed() { return !!settings.voiceShopHours && settings.voiceShopHoursState === "closed"; }
+
+  /** 每 20 秒看一次：營業狀態變了就切換（開店 → 接待；打烊 → 報告、保全） */
+  shopHoursTick() {
+    if (!settings.voiceShopHours) return;
+    const now = Date.now();
+    if (now - (this.hoursCheckAt || 0) < 20000) return;
+    this.hoursCheckAt = now;
+    const d = new Date(now), minute = d.getHours() * 60 + d.getMinutes();
+    const open = isOpen(settings.voiceShopOpen, settings.voiceShopClose, minute);
+    if (open === null) return;
+    const state = open ? "open" : "closed", last = settings.voiceShopHoursState || "";
+    if (state === last) return;
+    settings.voiceShopHoursState = state;
+    const first = !last;   // 剛打開營業時間：只套用狀態，不報告
+    const canPush = settings.pushEnabled && settings.pushTopic;
+    if (open) {
+      if (settings.voiceShopGuard !== false) settings.strangerAlert = false;   // 客人都是「陌生人」，營業時間不警報
+      if (!first) this.ui.onGesture?.("🏪 開店了：切換成接待模式");
+    } else {
+      this.customers.sweep();
+      if (!first && settings.voiceShopReport !== false && canPush) {
+        const o = parseHm(settings.voiceShopOpen) ?? 0;   // 營業到隔天：報告的是開店那天
+        push("📊 今日來客報告", this.customers.report(minute < o ? now - 86400000 : now), "bar_chart").catch(() => {});
+      }
+      if (settings.voiceShopGuard !== false) {
+        settings.strangerAlert = true;
+        if (!first) {
+          this.ui.onGesture?.("🔒 已打烊：切換成保全模式（陌生人出現會警報）");
+          if (canPush) push("🔒 已打烊", "已切換成保全模式：陌生人出現會通知", "lock").catch(() => {});
+        }
+      }
+    }
+  }
+
+  /** 叫店員：門口叮咚＋推播；30 秒內只叫一次。回傳要對客人說的話 */
+  callStaff() {
+    const now = Date.now();
+    if (now - (this.lastStaffCall || 0) < 30000) return "已經通知店員了，請稍等一下";
+    this.lastStaffCall = now;
+    playChime();
+    if (settings.pushEnabled && settings.pushTopic) {
+      const t = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
+      push("🙋 客人找店員", `門口客人需要幫忙（${t}）`, "raising_hand").catch(() => {});
+    }
+    return "好的，已經幫您通知店員，請稍等一下";
+  }
+
+  /** 商店模式給助理的說明、店家資料、今天來客（沒開商店模式就空字串） */
+  shopContext() {
+    if (!settings.voiceShop) return "";
+    let s = "【商店模式】這台裝置現在放在店門口當接待，" + (this.shopClosed() ? "現在已經打烊。" : "現在營業中。") +
+      "客人可能直接問問題、不會叫你的名字：客人問店家的事（營業時間、價格、商品、怎麼走、廁所、Wi-Fi…）也要回，用「您」、有禮貌；" +
+      "照下面的店家資料回答，資料裡沒有的就說不確定、請客人問店員，不要編。客人要找店員、要結帳、需要幫忙 → action 給 CALL_STAFF。\n" +
+      this.customers.summary() + "\n";
+    const info = (settings.voiceShopInfo || "").trim();
+    if (info) s += "店家資料：\n" + info;
+    return s.trim();
   }
 
   /** 熟客這次來店第一次看到：門口「叮咚」、推播給店員（每次來店一次） */
@@ -838,6 +906,7 @@ export class Engine {
         const b = await navigator.getBattery();
         return say(`電量百分之 ${Math.round(b.level * 100)}${b.charging ? "，充電中" : ""}`);
       }
+      case "CALL_STAFF": return say(this.callStaff());
       case "CALL_FAMILY": {
         const msg = `🤙 ${person || "有人"}比了打電話的手勢，可能需要幫忙`;
         this.ui.onAlert?.(msg);

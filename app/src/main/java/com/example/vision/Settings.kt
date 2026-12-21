@@ -141,6 +141,39 @@ class VoiceSettings(context: Context) {
         get() = prefs.getBoolean("voice_shop_chime", true)
         set(v) = prefs.edit().putBoolean("voice_shop_chime", v).apply()
 
+    /** 店家資料（營業時間、價格、特價、Wi-Fi…）：客人問助理就照這個回答 */
+    var shopInfo: String
+        get() = prefs.getString("voice_shop_info", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_info", v.take(2000)).apply()
+
+    /** 客人說「店員」「結帳」「有人在嗎」→ 叮咚＋推播叫店員 */
+    var shopCallStaff: Boolean
+        get() = prefs.getBoolean("voice_shop_call_staff", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_call_staff", v).apply()
+
+    /** 設定營業時間（打烊報告、打烊後變保全要用） */
+    var shopHours: Boolean
+        get() = prefs.getBoolean("voice_shop_hours", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_hours", v).apply()
+    var shopOpen: String
+        get() = prefs.getString("voice_shop_open", "09:00") ?: "09:00"
+        set(v) = prefs.edit().putString("voice_shop_open", v).apply()
+    var shopClose: String
+        get() = prefs.getString("voice_shop_close", "21:00") ?: "21:00"
+        set(v) = prefs.edit().putString("voice_shop_close", v).apply()
+    /** 打烊時推播今天的來客報告 */
+    var shopReport: Boolean
+        get() = prefs.getBoolean("voice_shop_report", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_report", v).apply()
+    /** 打烊後自動變保全（不說歡迎光臨、打開陌生人警報），開店時切回來 */
+    var shopGuard: Boolean
+        get() = prefs.getBoolean("voice_shop_guard", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_guard", v).apply()
+    /** 上次套用的營業狀態（open／closed；空＝還沒套用過） */
+    var shopHoursState: String
+        get() = prefs.getString("voice_shop_hours_state", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_hours_state", v).apply()
+
     /** 商店模式：客人待了 1 分鐘主動問「需要幫忙嗎」 */
     var shopCare: Boolean
         get() = prefs.getBoolean("voice_shop_care", true)
