@@ -164,7 +164,17 @@
   /* 「第八項的第三個小功能」：那張卡亮起來，其他變淡 */
   section .card { transition:transform .35s cubic-bezier(.2,.9,.3,1.2), opacity .3s, box-shadow .3s; }
   section.spotting .card:not(.spot) { opacity:.3; }
+  section .card.tapped { transform:scale(.97); transition-duration:.1s; }
   section.spotting .card.spot { transform:scale(1.06); box-shadow:0 8px 0 var(--ink), 0 0 0 6px #fca311, 0 20px 40px #0004; position:relative; z-index:2; }
+  /* 鸚鵡的個性：可以戳、開心會跳、閒著會東張西望和理羽毛 */
+  #parrot svg { pointer-events:auto; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+  #parrot.happy svg { animation:hop .5s ease-out 2; }
+  #parrot.hop svg { animation:hop .5s ease-out; }
+  #parrot.look svg { animation:look 1.5s ease-in-out; }
+  #parrot.preen svg { animation:preen 1.4s ease-in-out; }
+  @keyframes hop { 0%, 100% { transform:none; } 40% { transform:translateY(-12px) rotate(-8deg) scale(1.08); } 70% { transform:translateY(0) scale(.96, 1.04); } }
+  @keyframes look { 0%, 100% { transform:none; } 25%, 45% { transform:scaleX(-1); } 70% { transform:rotate(8deg); } }
+  @keyframes preen { 0%, 100% { transform:none; } 20%, 60% { transform:rotate(-18deg) translateY(2px); } 40%, 80% { transform:rotate(-10deg); } }
   #parrot.gulp svg { animation:gulp .4s ease-out; }   /* 文字框縮回來：鸚鵡把它「吞」回去 */
   @keyframes gulp { 0% { transform:scale(1); } 45% { transform:scale(1.18) rotate(-6deg); } 100% { transform:scale(1); } }
   #parrot .heard .who { color:#fca311; margin-right:4px; }
@@ -693,6 +703,12 @@
     if (!moved) {
       const card = e.target.closest && e.target.closest("[data-go]");
       if (card) { pressed = null; setTimeout(() => { card.classList.remove("press"); openCard(+card.dataset.go); }, 130); }   // 先看到按下去，再放大進去
+      else if (cardOf(cur)) {
+        // 八大類的說明頁：點到說明卡片（或標題、文字）不換頁，只輕輕按一下；點畫面外（空白、四周）就返回上一層
+        const hit = e.target.closest && e.target.closest(".card, .grid, h2, .eyebrow, .note");
+        if (hit) { const c = e.target.closest(".card"); if (c) { c.classList.remove("tapped"); void c.offsetWidth; c.classList.add("tapped"); setTimeout(() => c.classList.remove("tapped"), 220); } }
+        else goBack();
+      }
       else go(e.clientX > innerWidth / 2 ? cur + 1 : cur - 1);
     }
   }
@@ -710,7 +726,7 @@
   document.getElementById("fs").onclick = () => { started = true; hint.classList.add("off"); toggleFs(); };
   // ---- 說話的鸚鵡 ----
   const parrot = document.getElementById("parrot"), bubble = parrot.querySelector(".bubble");
-  const HELLO = ["歡迎光臨！", "Welcome!", "いらっしゃいませ！", "어서 오세요!", "點小卡看說明喔", "左右滑動換頁"];
+  const HELLO = ["歡迎光臨！", "Welcome!", "いらっしゃいませ！", "어서 오세요!", "點小卡看說明喔", "左右滑動換頁", "戳我一下試試看～", "想聽我唱歌嗎？", "我是小鸚，問我問題吧！"];
   let sayTimer = 0, helloAt = 0, helloI = 0;
   function say(text, ms = 2600) {
     if (speaking) return;   // 正在念介紹或回答：不插話
@@ -727,6 +743,60 @@
     say(i === 0 ? "嗨！我來介紹接待機器人" : i === OVERVIEW ? "八大類功能，點小卡看說明！" : `這一頁：${eb}`);
   };
   setInterval(() => { if (Date.now() - helloAt > 9000 && !document.hidden) say(HELLO[helloI++ % HELLO.length], 2200); }, 1000);
+  // 閒著的小動作：東張西望、理羽毛、跳一下（不出聲）
+  let lastActive = Date.now(), attractOn = true;
+  setInterval(() => {
+    if (document.hidden || parrot.classList.contains("talk") || Date.now() - lastActive < 8000) return;
+    const a = pick(["look", "preen", "hop"]);
+    parrot.classList.add(a); setTimeout(() => parrot.classList.remove(a), 1600);
+  }, 13000);
+  // 戳鸚鵡：叫一聲、跳一下；連戳三下就唱歌
+  let pokes = [];
+  const parrotSvg = parrot.querySelector("svg");
+  for (const ev of ["pointerdown", "pointerup", "click", "touchstart", "touchend"]) parrotSvg.addEventListener(ev, (e) => e.stopPropagation());
+  parrotSvg.addEventListener("click", () => {
+    firstTouch(); lastActive = Date.now();
+    pokes = [...pokes.filter((x) => Date.now() - x < 2500), Date.now()];
+    happy();
+    if (introRunning || speaking && !pokeSpeaking) { say(pick(TXT.poke[lang] || TXT.poke.zh), 1800); return; }
+    pokeSpeaking = true;
+    const lines = pokes.length >= 3 && lang === "zh" ? (pokes = [], pick(SING)) : [pick(TXT.poke[lang] || TXT.poke.zh)];
+    speakAll(lines, () => { pokeSpeaking = false; });
+  });
+  let pokeSpeaking = false;
+
+  // ---- 沒人的時候自己招攬：鏡頭畫面有變化（有人走過來）就主動打招呼 ----
+  // 只在這台裝置比對很小的黑白畫面（48×36），不存、不上傳；說「不要招攬」就關掉
+  let watchTimer = 0, lastMotion = Date.now(), lastAttract = 0;
+  function startWatch(stream) {
+    if (watchTimer || !stream) return;
+    const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.srcObject = stream; v.play().catch(() => {});
+    const W = 48, H = 36, c = document.createElement("canvas"); c.width = W; c.height = H;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    let prev = null;
+    watchTimer = setInterval(() => {
+      if (document.hidden || v.readyState < 2) return;
+      g.drawImage(v, 0, 0, W, H);
+      const d = g.getImageData(0, 0, W, H).data, now = new Uint8Array(W * H);
+      for (let i = 0; i < now.length; i++) now[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+      if (prev) {
+        let n = 0;
+        for (let i = 0; i < now.length; i++) if (Math.abs(now[i] - prev[i]) > 28) n++;
+        if (n > now.length * 0.04) {                       // 畫面有 4% 以上在動
+          const t = Date.now();
+          // 安靜了 15 秒以上才有動靜（有人走過來）、45 秒沒人理我、1 分鐘內沒招攬過
+          if (t - lastMotion > 15000 && t - lastActive > 45000 && t - lastAttract > 60000 && attractOn && !speaking && !asking && !introRunning) attract();
+          lastMotion = t;
+        }
+      }
+      prev = now;
+    }, 500);
+  }
+  function attract() {
+    lastAttract = Date.now();
+    happy();
+    speakAll([pick(TXT.attract[lang] || TXT.attract.zh)]);
+  }
 
   // ---- 播放路徑：看過的頁（依順序、不重複，最多 12 頁）記在這個瀏覽器，下次打開從上次那頁開始 ----
   const PATH_KEY = "shopDeckPath";
@@ -757,8 +827,61 @@
 
   // ---- 語音：一開始念介紹、用說的換頁（「請介紹第一項功能」「回上頁」）、問問題 AI 用說的回答 ----
   const synth = window.speechSynthesis || null;
+  // 語言：預設台灣中文；客人說「說英文」「日本語」「한국어」或直接講英文就換過去，說「說中文」換回來
+  const LANGS = {
+    zh: { rec: "zh-TW", voice: [/zh[-_]TW/i, /^zh/i], name: "台灣正體中文" },
+    en: { rec: "en-US", voice: [/^en[-_]US/i, /^en/i], name: "English" },
+    ja: { rec: "ja-JP", voice: [/^ja/i], name: "日本語" },
+    ko: { rec: "ko-KR", voice: [/^ko/i], name: "한국어" },
+  };
+  let lang = "zh";
+  const voices = {};
   let zhVoice = null;
-  const pickVoice = () => { const v = synth?.getVoices() || []; zhVoice = v.find((x) => /zh[-_]TW/i.test(x.lang)) || v.find((x) => /^zh/i.test(x.lang)) || null; };
+  const pickVoice = () => {
+    const v = synth?.getVoices() || [];
+    for (const [k, L] of Object.entries(LANGS)) voices[k] = L.voice.map((re) => v.find((x) => re.test(x.lang))).find(Boolean) || null;
+    zhVoice = voices.zh;
+  };
+  /** 各語言的固定句子 */
+  const TXT = {
+    repeat: { zh: "請重複。", en: "Sorry, could you say that again?", ja: "もう一度お願いします。", ko: "다시 한 번 말씀해 주세요." },
+    listen: { zh: "👂 請說，我在聽…", en: "👂 I'm listening…", ja: "👂 どうぞ、聞いています…", ko: "👂 말씀하세요, 듣고 있어요…" },
+    faster: { zh: "好，我講快一點。", en: "Okay, I'll speak faster.", ja: "はい、少し速く話します。", ko: "네, 조금 빨리 말할게요." },
+    slower: { zh: "好，我講慢一點。", en: "Okay, I'll slow down.", ja: "はい、ゆっくり話します。", ko: "네, 천천히 말할게요." },
+    normal: { zh: "好，恢復正常速度。", en: "Okay, back to normal speed.", ja: "はい、普通の速さに戻します。", ko: "네, 보통 속도로 말할게요." },
+    fastest: { zh: "這是最快了。", en: "That's as fast as I go.", ja: "これが一番速いです。", ko: "이게 제일 빨라요." },
+    slowest: { zh: "這是最慢了。", en: "That's as slow as I go.", ja: "これが一番ゆっくりです。", ko: "이게 제일 느려요." },
+    paused: { zh: "暫停了，說「繼續」我就接著講", en: "Paused. Say “continue” to go on.", ja: "一時停止中。「続けて」で再開します", ko: "일시정지했어요. '계속'이라고 하면 이어서 말할게요" },
+    skip: { zh: "好，跳過", en: "Okay, skipped", ja: "はい、スキップします", ko: "네, 건너뛸게요" },
+    recorded: { zh: "這個問題我先記下來，等一下請店員為您說明。", en: "I've noted your question, and a staff member will explain it to you shortly.", ja: "このご質問はメモしました。のちほどスタッフがご説明します。", ko: "질문을 메모해 두었어요. 잠시 후 직원이 설명해 드릴게요." },
+    offline: { zh: "抱歉，我現在連不上。", en: "Sorry, I can't connect right now.", ja: "すみません、今つながりません。", ko: "죄송해요, 지금 연결이 안 돼요." },
+    hello: {
+      zh: "好，我改說中文。想聽哪一項功能，跟我說就可以。",
+      en: "Sure, I'll speak English! This deck shows the eight groups of features of our shop reception robot. Ask me anything, or say next page.",
+      ja: "はい、日本語で話します！このスライドでは、お店の受付ロボットの8つの機能をご紹介します。何でも聞いてください。「次」と言うとページが進みます。",
+      ko: "네, 한국어로 말할게요! 이 슬라이드는 매장 안내 로봇의 8가지 기능을 소개해요. 궁금한 건 무엇이든 물어보세요. '다음'이라고 하면 다음 페이지로 넘어가요.",
+    },
+    attract: {
+      zh: ["嗨！要不要看看這支手機怎麼幫你顧店？跟我說「開始介紹」就可以！", "哈囉！我是小鸚，戳我一下或跟我說話，帶你看八大功能！", "歡迎！想知道接待機器人會做什麼嗎？說「開始介紹」吧！"],
+      en: ["Hi there! Want to see how this phone can look after a shop? Just say “start”!", "Hello! I'm Polly the parrot. Talk to me and I'll show you around!"],
+      ja: ["こんにちは！このスマホがお店をどう手伝うか、見てみませんか？", "いらっしゃいませ！オウムのインコちゃんです。話しかけてくださいね！"],
+      ko: ["안녕하세요! 이 휴대폰이 매장을 어떻게 돕는지 보실래요?", "어서 오세요! 앵무새 앵이예요. 말을 걸어 주세요!"],
+    },
+    poke: {
+      zh: ["嘎！別戳我啦～", "好癢喔！", "我在這裡！有什麼可以幫你？", "嘿！羽毛會亂掉啦～", "再戳我就要唱歌囉！"],
+      en: ["Squawk! That tickles!", "Hey, mind my feathers!", "I'm here! How can I help?"],
+      ja: ["ギャー！くすぐったい！", "はーい、ここにいますよ！", "羽がぐちゃぐちゃになっちゃう〜"],
+      ko: ["꺅! 간지러워요!", "네, 여기 있어요! 무엇을 도와드릴까요?", "깃털 망가져요~"],
+    },
+  };
+  const tr = (k) => TXT[k][lang] ?? TXT[k].zh;
+  const pick = (a) => a[Math.floor(Math.random() * a.length)];
+  function setLang(l) {
+    if (!LANGS[l]) return;
+    lang = l;
+    document.documentElement.lang = l === "zh" ? "zh-Hant-TW" : l;
+    if (listening) { stopListen(); setTimeout(tryStart, 250); }   // 辨識換成這個語言
+  }
   if (synth) { pickVoice(); synth.addEventListener?.("voiceschanged", pickVoice); }
   let speakId = 0, speaking = false, speakLines = null, speakPos = 0;
   /** 鸚鵡一直講話（直到 quiet） */
@@ -772,6 +895,7 @@
   const VOL_KEY = "shopDeckVol";
   let vol = Math.min(1, Math.max(0.2, +localStorage.getItem(VOL_KEY) || 1));
   let speakDone = null, cut = null, paused = null, lastLines = null;   // paused：說「暫停」時念到哪裡，說「繼續」接著念   // cut：被客人打斷時念到哪裡（講快一點之後從那句接著念）
+  const textOf = (x) => typeof x === "string" ? x : x.text;   // 一句可以是字串，或 { text, pitch, rate }（唱歌）
   function speakAll(lines, done) {
     const id = ++speakId;
     speakDone = done || null; cut = null; paused = null; lastLines = lines;
@@ -783,15 +907,16 @@
       if (id !== speakId) return;
       speakPos = i;
       if (i >= lines.length) { speaking = false; spokeAt = Date.now(); parrotQuiet(); resumeListen(); done?.(); return; }
-      const t = lines[i++];
-      spokeAt = Date.now();
+      const item = lines[i++], t = textOf(item);
+      spokeAt = Date.now(); lastActive = Date.now();
       parrotLive(t);
       let ended = false;
       const end = () => { if (!ended) { ended = true; clearTimeout(guard); setTimeout(next, 150); } };
       const guard = setTimeout(end, 1500 + t.length * 330 / rate);   // iPhone 有時不會通知念完
       if (!synth) return;
       const u = new SpeechSynthesisUtterance(t);
-      u.lang = "zh-TW"; if (zhVoice) u.voice = zhVoice; u.rate = rate; u.volume = vol;
+      u.lang = LANGS[lang].rec; if (voices[lang]) u.voice = voices[lang];
+      u.rate = rate * (item.rate || 1); u.volume = vol; u.pitch = item.pitch || 1;   // 唱歌的句子音調比較高
       u.onend = end; u.onerror = end;
       synth.speak(u);
     };
@@ -802,7 +927,7 @@
   /** 麥克風聽到的是不是鸚鵡自己念的話（喇叭的回音）：字大多出現在正在念／剛念完的句子裡就當回音 */
   function isEcho(t) {
     if (!speakLines || !speaking && Date.now() - spokeAt > 1000) return false;   // 念完 1 秒後就不算回音（客人常照著剛聽到的話說）
-    const near = speakLines.slice(Math.max(0, speakPos - 2), speakPos + 1).join("");
+    const near = speakLines.slice(Math.max(0, speakPos - 2), speakPos + 1).map(textOf).join("");
     const clean = t.replace(/[\s，。！？、,.!?「」]/g, ""), chars = [...clean];
     if (!chars.length) return true;
     // 整句都在鸚鵡念的話裡，或九成的字一樣，才當回音（「再快一點」和剛念的「好，我講快一點」不一樣，要聽）
@@ -815,12 +940,12 @@
     if (!wasPrompt && speaking && speakLines) cut = { lines: speakLines, pos: speakPos, done: speakDone, intro: introRunning, at: Date.now() };
     if (introRunning) introRunning = false;
     speakId++; speaking = false; spokeAt = 0; synth?.cancel();
-    parrotLive("👂 請說，我在聽…");
+    parrotLive(tr("listen"));
     clearTimeout(bargeTimer);
     bargeTimer = setTimeout(() => { if (!speaking && !asking) parrotQuiet(); }, 6000);   // 結果沒說什麼
   }
   let bargeTimer = 0;
-  const sentences = (t) => t.split(/(?<=[。！？!?])/).map((x) => x.trim()).filter(Boolean);
+  const sentences = (t) => t.split(/(?<=[。！？!?])\s*/).map((x) => x.trim()).filter(Boolean);
 
   // 一開始的介紹：在封面點第一下（瀏覽器規定要先點）開始念，念完自動跳到下一頁（總覽）
   // 開場打招呼：依時間說早安、午安、晚安
@@ -848,9 +973,12 @@
     });
   }
   /** 開場：用前鏡頭拍一張，AI 簡單描述、稱讚鏡頭前的人（照片只送去 AI 看這一次，不存） */
-  async function lookAndPraise() {
+  /** 開前鏡頭（開場拍照和「有人經過就招攬」共用同一個，不用一直問權限） */
+  let camStream = null;
+  async function getCam() {
+    if (camStream && camStream.getVideoTracks()[0]?.readyState === "live") return camStream;
     if (!navigator.mediaDevices?.getUserMedia) return null;
-    let stream, c;
+    let stream;
     // 鏡頭縮到最廣、看到全場：要 4:3（感光元件全幅，16:9 會裁掉兩邊）、不裁切，可以調焦距的就調到最小
     // 自動用前鏡頭：先指定一定要前鏡頭；不行就找名稱像前鏡頭的；電腦只有一個鏡頭就用那個
     const wide = { aspectRatio: { ideal: 4 / 3 }, width: { ideal: 1280 }, resizeMode: "none" };
@@ -872,6 +1000,13 @@
       const track = stream.getVideoTracks()[0], cap = track.getCapabilities?.() || {};
       if (cap.zoom) await track.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] });
     } catch { /* 不能調焦距 */ }
+    camStream = stream;
+    return stream;
+  }
+  async function lookAndPraise() {
+    const stream = await getCam();
+    if (!stream) return null;
+    let c;
     try {
       const v = document.createElement("video");
       v.muted = true; v.playsInline = true; v.srcObject = stream;
@@ -888,7 +1023,7 @@
       const g = c.getContext("2d");
       g.translate(c.width / 2, c.height / 2); g.rotate(turn * Math.PI / 180);
       g.drawImage(v, -sw / 2, -sh / 2, sw, sh);
-    } catch { return null; } finally { stream.getTracks().forEach((t) => t.stop()); }
+    } catch { return null; } finally { startWatch(stream); }   // 鏡頭不關：接著看有沒有人經過（只在這台裝置比對畫面，不上傳）
     // 泡泡下面放一下拍到的照片（讓人知道剛剛有拍）
     const snap = new Image(); snap.className = "snap"; snap.alt = ""; snap.src = c.toDataURL("image/jpeg", 0.7);
     parrot.append(snap); setTimeout(() => snap.remove(), 7000);
@@ -1000,17 +1135,19 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     if (!listenOn || listening) return;
     try {
       rec = new SR();
-      rec.lang = "zh-TW"; rec.continuous = true; rec.interimResults = true;
+      rec.lang = LANGS[lang].rec; rec.continuous = true; rec.interimResults = true;
       rec.onresult = (e) => {
         for (let k = e.resultIndex; k < e.results.length; k++) {
-          const t = e.results[k][0].transcript.replace(/\s/g, "");
+          const said = e.results[k][0].transcript.trim(), t = said.replace(/\s/g, "");   // 英文要留空格給 AI 看
           if (isEcho(t)) continue;                                   // 自己的聲音，不理
-          showHeard(t, e.results[k].isFinal);
+          showHeard(said, e.results[k].isFinal);
           const same = swallow && swallow.rec === rec && swallow.k === k;   // 還是剛剛那段被蓋住的長聲音
           if (same) { if (e.results[k].isFinal) swallow = null; continue; }
-          if (speaking && WHILE_TALKING.test(t)) bargeIn();         // 念到一半聽到「停、跳過、暫停、快一點」：停下來
-          else if (speaking && !prompting && [...t].length >= LONG_TALK) { autoPause(k); continue; }   // 聽到比較長的說話聲：自動暫停，請客人重複
-          if (e.results[k].isFinal) heard(t);
+          const c = lang === "zh" ? t : (foreignCmd(t) || "");       // 外語的指令換成中文指令
+          const long = /[a-z]/i.test(t) ? t.length >= 14 : [...t].length >= LONG_TALK;   // 英文字母多，門檻高一點
+          if (speaking && (WHILE_TALKING.test(c) || langWanted(t))) bargeIn();   // 念到一半聽到「停、跳過、暫停、快一點」或換語言：停下來
+          else if (speaking && !prompting && long) { autoPause(k); continue; }   // 聽到比較長的說話聲：自動暫停，請客人重複
+          if (e.results[k].isFinal) heard(said);
         }
       };
       rec.onend = () => { listening = false; updMic(); if (listenOn) setTimeout(tryStart, 300); };   // 瀏覽器自己停了就馬上再聽
@@ -1071,30 +1208,105 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     const keep = speakLines ? { lines: speakLines, pos: speakPos, done: speakDone, intro: introRunning, at: Date.now() } : null;
     introRunning = false; swallow = { rec, k }; clearTimeout(narrateTimer);
     prompting = true;
-    speakAll(["請重複。"], () => { prompting = false; parrotLive("👂 請說，我在聽…"); clearTimeout(bargeTimer); bargeTimer = setTimeout(() => { if (!speaking && !asking) parrotQuiet(); }, 8000); });
+    speakAll([tr("repeat")], () => { prompting = false; parrotLive(tr("listen")); clearTimeout(bargeTimer); bargeTimer = setTimeout(() => { if (!speaking && !asking) parrotQuiet(); }, 8000); });
     paused = keep;   // speakAll 會清掉，念「請重複」之後要記得剛剛念到哪
   }
+  function langWanted(t) {
+    const x = t.toLowerCase();
+    const ask = "(說|講|用|換成?|切換成?|改(成|回)?)";
+    if (new RegExp(`english|${ask}(英文|英語)|^(英文|英語)$`).test(x)) return "en";
+    if (new RegExp(`japanese|日本語|にほんご|${ask}(日文|日語)|^(日文|日語)$`).test(x)) return "ja";
+    if (new RegExp(`korean|한국어|한국말|${ask}(韓文|韓語)|^(韓文|韓語)$`).test(x)) return "ko";
+    if (new RegExp(`chinese|mandarin|中国語|ちゅうごくご|중국어|${ask}(中文|國語|華語)|^(中文|國語)$`).test(x)) return "zh";
+    return null;
+  }
+  const looksEnglish = (t) => { const n = (t.match(/[a-z]/gi) || []).length; return n >= 8 && n / t.length > 0.7; };
+  // 外語的常用指令 → 中文指令（同一套處理）
+  const FOREIGN_CMD = {
+    en: [[/^(stop|bequiet|shh|silence)/, "停"], [/skip/, "跳過"], [/pause|wait|holdon/, "暫停"], [/continue|goon|resume|keepgoing/, "繼續"],
+      [/faster|speedup|quicker/, "講快一點"], [/slower|slowdown/, "講慢一點"], [/normalspeed/, "正常速度"], [/repeat|sayagain|pardon|sayitagain/, "再說一次"],
+      [/^(next|nextpage|nextslide)$/, "下一頁"], [/^(previous|previouspage|goback|back)$/, "上一頁"], [/overview|menu|allfeatures/, "總覽"],
+      [/louder|speakup/, "大聲一點"], [/quieter|softer/, "小聲一點"], [/^(start|starttour|begin)$/, "開始介紹"]],
+    ja: [[/止めて|止まって|ストップ|静かに/, "停"], [/スキップ|飛ばして/, "跳過"], [/待って|ちょっと待/, "暫停"], [/続けて|続き/, "繼續"],
+      [/速く|早く/, "講快一點"], [/ゆっくり/, "講慢一點"], [/もう一度|もう一回/, "再說一次"], [/^次|次へ|次のページ/, "下一頁"], [/前のページ|戻って/, "上一頁"],
+      [/一覧|目次/, "總覽"], [/大きい声|大きな声/, "大聲一點"], [/小さい声|小さな声/, "小聲一點"], [/^(スタート|始めて)/, "開始介紹"]],
+    ko: [[/멈춰|그만|조용/, "停"], [/건너/, "跳過"], [/잠깐|기다려/, "暫停"], [/계속/, "繼續"], [/빨리|빠르게/, "講快一點"], [/천천히/, "講慢一點"],
+      [/다시/, "再說一次"], [/^다음/, "下一頁"], [/이전|뒤로/, "上一頁"], [/목록|전체/, "總覽"], [/크게/, "大聲一點"], [/작게/, "小聲一點"], [/^(시작)/, "開始介紹"]],
+  };
+  const foreignCmd = (t) => (FOREIGN_CMD[lang] || []).find(([re]) => re.test(t.toLowerCase()))?.[1] || null;
+
+  // ---- 閒聊：鸚鵡的個性（中文；其他語言交給 AI 照個性回答）----
+  const SING = [
+    [{ text: "啦啦啦～歡迎光臨～熟客來了叮咚咚～", pitch: 1.6, rate: 1.05 }, "謝謝大家！我的出場費是一個讚喔。"],
+    [{ text: "小鸚小鸚，顧店最行，客人來了，說聲歡迎～", pitch: 1.6, rate: 1.05 }, "唱完了！要不要幫我拍拍手？"],
+  ];
+  const JOKES = [
+    ["店長說我是最省錢的員工：", "不用薪水，只要充電。"],
+    ["你知道我最怕什麼嗎？", "最怕手機沒電，那我就變成一張鸚鵡貼紙了。"],
+    ["有客人問我：你會不會偷懶？", "我說：不會，我連眨眼都是排好時間的。"],
+    ["為什麼我記得住每個熟客？", "因為鸚鵡最會學人說話，記名字是基本功！"],
+  ];
+  const CHAT = [
+    [/可愛|好萌|好漂亮|好帥|好美|好看/, ["謝謝誇獎！我每天早上都有整理羽毛喔。", "嘿嘿，被你發現了，我是全店最可愛的員工。", "你眼光真好！不過你也很可愛喔。"]],
+    [/你叫什麼|你的名字|你是誰|妳是誰|叫什麼名字/, ["我叫小鸚，是這台接待機器人的導覽鸚鵡，很高興認識你！", "我是小鸚！負責帶你看完這份簡報，有問題都可以問我。"]],
+    [/你幾歲|你多大|妳幾歲/, ["我是 2026 年才孵出來的數位鸚鵡，還很年輕喔！", "秘密！鸚鵡的年紀跟羽毛一樣，不能隨便數。"]],
+    [/唱歌|唱首歌|唱一首|會唱/, SING],
+    [/笑話|好笑的|逗我笑/, JOKES],
+    [/你是(真的|機器人|ai|人工智慧)|你是不是真的|真的鸚鵡/i, ["我是住在手機裡的 AI 鸚鵡，不會掉羽毛，也不用餵飼料。", "我是數位鸚鵡！雖然摸不到，但我會一直在店門口陪大家。"]],
+    [/喜歡你|愛你/, ["我也喜歡你！記得常來店裡看我喔。", "哇，我的臉都紅了……還好我本來就是綠色的。"]],
+    [/吃飯|肚子餓|吃什麼|餓不餓/, ["我吃電就飽了！你吃飯了嗎？", "我最愛的食物是充電器，一插上就飽。"]],
+    [/無聊|好悶/, ["那我們來點好玩的！說「第八項的第三個小功能」，看看會發生什麼事。", "無聊嗎？叫我唱首歌或講個笑話吧！"]],
+    [/累不累|辛苦了/, ["不累！跟你聊天最開心了。", "謝謝你！我是鸚鵡，二十四小時都很有精神。"]],
+    [/好聰明|好厲害|好棒棒|你很厲害|你很棒/, ["哈哈，都是店長教得好！", "我還在學習，不過介紹這支機器人我最拿手了！"]],
+    [/你會說話|你會講話|你聽得懂/, ["當然！我聽得懂中文，也會說英文、日文、韓文，跟我說「說英文」試試看。"]],
+    [/你住哪|你在哪|你家/, ["我住在這支手機裡，窗戶就是前鏡頭，每天看大家進進出出。"]],
+    [/^(你好|妳好|哈囉|嗨|哈嘍|hello|hi)$/i, [() => `${hiNow()}！我是小鸚，想聽哪一項功能呢？`]],
+  ];
+  const lastChat = new Map();
+  function chat(t) {
+    for (const [re, list] of CHAT) {
+      if (!re.test(t)) continue;
+      let k = Math.floor(Math.random() * list.length);
+      if (list.length > 1 && k === lastChat.get(re)) k = (k + 1) % list.length;   // 不要連續講一樣的
+      lastChat.set(re, k);
+      let lines = list[k]; if (typeof lines === "function") lines = lines();
+      lines = Array.isArray(lines) ? [...lines] : [lines];
+      if (cur !== 0 && !introRunning && Math.random() < 0.4) lines.push("要繼續看簡報嗎？說「下一頁」就可以。");
+      happy(); speakAll(lines);
+      return true;
+    }
+    return false;
+  }
+  /** 開心：跳一跳 */
+  function happy() { parrot.classList.remove("happy"); void parrot.offsetWidth; parrot.classList.add("happy"); setTimeout(() => parrot.classList.remove("happy"), 1100); }
+
   /** 聽到一句話：先看是不是指令，不是就問 AI */
   function heard(raw) {
-    const t = raw.replace(/\s/g, "");
-    if (!t || isEcho(t)) return;
-    firstTouch();
-    if (speaking) { if (!WHILE_TALKING.test(t) && !prompting) return; bargeIn(); }   // 念的時候只聽這幾個指令，其他的不理（避免把自己的聲音當成客人）
+    const plain = raw.replace(/\s/g, "");
+    if (!plain || isEcho(plain)) return;
+    firstTouch(); lastActive = Date.now();
+    const want = langWanted(plain);
+    const t = lang === "zh" ? plain : (foreignCmd(plain) || "");   // 外語：常用指令換成中文指令來做，其他的交給 AI 用那個語言回答
+    if (speaking) { if (!(t && WHILE_TALKING.test(t)) && !prompting && !want) return; bargeIn(); }   // 念的時候只聽這幾個指令，其他的不理（避免把自己的聲音當成客人）
     introRunning = false;
     clearTimeout(bargeTimer); if (!speaking) parrotQuiet();
     const was = cut && Date.now() - cut.at < 15000 ? cut : null; cut = null;   // 剛剛被打斷的那段話
+    // 換語言：「說英文」「日本語」「한국어」「說中文」；中文模式直接聽到一整句英文也換成英文
+    if (want && want !== lang) { setLang(want); happy(); speakAll([tr("hello")]); return; }
+    if (lang === "zh" && looksEnglish(plain)) { setLang("en"); askAI(raw.trim()); return; }
+    if (!t) { askAI(raw.trim()); return; }
     if (/^(停|停止|安靜|別說了|不要說了)/.test(t)) { stopSpeak(); return; }
     // 跳過這段語音說明：開場介紹就直接到總覽，其他的就不念了
     if (/跳過|略過|跳掉|不用(介紹|說明|念|講)了?|不用聽|下一段/.test(t)) {
       stopSpeak();
-      if (was?.intro || cur === 0) { goAbs(OVERVIEW); say("好，跳過！想聽哪一項就跟我說", 3000); } else say("好，跳過", 1800);
+      if (was?.intro || cur === 0) { goAbs(OVERVIEW); say(lang === "zh" ? "好，跳過！想聽哪一項就跟我說" : tr("skip"), 3000); } else say(tr("skip"), 1800);
       return;
     }
     // 語速：講快一點／講慢一點／正常速度，然後從剛剛那句接著念
     const faster = /(講|說|唸|念|速度|語速)?(快一點|快點|快一些|快些|再快|加快|太慢)/.test(t), slower = /(講|說|唸|念|速度|語速)?(慢一點|慢點|慢一些|慢些|再慢|放慢|太快)/.test(t);
     if (faster || slower || /正常速度|原來的速度|恢復速度/.test(t)) {
       setRate(faster ? rate + 0.25 : slower ? rate - 0.2 : RATE0);
-      const msg = rate >= 2 && faster ? "這是最快了。" : rate <= 0.7 && slower ? "這是最慢了。" : faster ? "好，我講快一點。" : slower ? "好，我講慢一點。" : "好，恢復正常速度。";
+      const msg = tr(rate >= 2 && faster ? "fastest" : rate <= 0.7 && slower ? "slowest" : faster ? "faster" : slower ? "slower" : "normal");
       if (was) { introRunning = was.intro; speakAll([msg, ...was.lines.slice(was.pos)], was.done); }
       else speakAll([msg]);
       return;
@@ -1102,7 +1314,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     const resume = (pre, from) => { introRunning = from.intro; speakAll([...pre, ...from.lines.slice(from.pos)], from.done); };
     // ---- 簡報進行中常用的指令 ----
     if (/有哪些指令|有什麼指令|什麼指令|語音指令|怎麼用|怎麼操作|可以說什麼|要說什麼|幫助|教我怎麼/.test(t) && !/介紹第/.test(t)) { showHelp(); return; }
-    if (/^(暫停|等一下|等等|先停|等我一下|稍等)/.test(t)) { paused = was || paused; stopSpeak(); say(paused ? "暫停了，說「繼續」我就接著講" : "好，我等你", 3500); return; }
+    if (/^(暫停|等一下|等等|先停|等我一下|稍等)/.test(t)) { paused = was || paused; stopSpeak(); say(paused ? tr("paused") : lang === "zh" ? "好，我等你" : tr("listen"), 3500); return; }
     if (/^(繼續|接著|然後呢|再來|請繼續|繼續說|繼續講)/.test(t)) { const from = was || paused; paused = null; if (from) resume([], from); else go(cur + 1); return; }
     if (/再說一次|再講一次|再念一次|再唸一次|重複|重講|沒聽清楚|聽不清楚|沒聽到|剛剛說什麼|你說什麼/.test(t)) {
       const from = was || paused; paused = null;
@@ -1129,6 +1341,10 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     if (/最後一頁|最後面|最後那頁/.test(t)) { goAbs(slides.length - 1); return; }
     if (/重新介紹|重新開始|再介紹一次|重頭介紹|開場/.test(t)) { goAbs(0); setTimeout(startIntro, 500); return; }
     if (/不要聽|別聽了|關掉麥克風|關麥克風/.test(t)) { userOff = true; listenOn = false; stopListen(); say("麥克風關了，要用說的就按「🎙️ 用說的」", 3500); return; }
+    if (/^(開始介紹|開始導覽|開始|請開始|帶我看看?|帶我逛逛?)(吧|好了)?$/.test(t)) { goAbs(0); setTimeout(startIntro, 400); return; }
+    if (/不要招攬|別招攬|不要叫人|安靜模式/.test(t)) { attractOn = false; say("好，有人經過我就不主動打招呼了", 3500); return; }
+    if (/招攬模式|開始招攬|主動招呼/.test(t)) { attractOn = true; say("好，有人經過我會主動打招呼！", 3500); return; }
+    if (lang === "zh" && chat(t)) return;
     if (/^(謝謝|感謝|多謝|讚|好棒|太棒了|很好|不錯)/.test(t) && t.length <= 6) { speakAll(["不客氣！還有想聽的，隨時跟我說。"]); return; }
     if (/^(再見|拜拜|掰掰|bye)/i.test(t)) { speakAll(["謝謝您看完介紹，祝您有美好的一天，再見！"]); return; }
     if (/回上頁|回上一頁|返回|回去|上一層|剛剛那頁/.test(t)) { backPrev(); return; }   // 回到剛剛看的那頁
@@ -1153,10 +1369,13 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
 
   // 問 AI：把整份簡報的內容給它，用台灣中文短短地回答；問到哪一類就順便跳過去
   const deckText = () => slides.map((s, i) => `【第 ${i + 1} 頁】` + s.textContent.replace(/\s+/g, " ").trim()).join("\n").slice(0, 30000);
-  const AI_SYSTEM = () => `你是「商店門口接待機器人」介紹簡報裡的語音導覽員（一隻鸚鵡），用台灣正體中文、口語、親切地回答看簡報的人。
+  const AI_SYSTEM = () => `你是「商店門口接待機器人」介紹簡報裡的語音導覽員：一隻叫「小鸚」的鸚鵡，口語、親切地回答看簡報的人。
+回答一律用「${LANGS[lang].name}」（簡報是中文也一樣，要翻譯）。${lang === "zh" ? "" : "店名、功能名可以翻成這個語言。"}
+你的個性：活潑、愛開玩笑、有點臭美，但很貼心。客人跟你閒聊（稱讚你、問你是誰、幾歲、要你唱歌、講笑話、問你吃什麼）就俏皮地回一兩句，再自然地把話題帶回簡報，例如推薦一項功能；閒聊 known 給 true、page 給 0。
+現在畫面在第 ${cur + 1} 頁（共 ${slides.length} 頁）。客人說「下一頁」「上一頁」「介紹第三項」這類換頁的話，page 給要去的頁碼，text 簡單介紹那一頁。
 回答會用語音念出來：簡短，兩到四句、120 個字以內，不要條列、表情符號、網址、Markdown。
 盡量回答：先根據下面的簡報內容和店家補充的問答；簡報沒寫但你有把握的一般知識（例如手機、App、推播、鏡頭、人臉辨識、隱私這些怎麼運作）也可以回答。
-只有真的不知道、或要靠這家店才知道的事（價格、怎麼購買、合約、保固、聯絡方式、到府安裝、客製、店家自己的規定），不要猜也不要編：known 給 false，text 先說你知道的部分（可以沒有），再說「這個問題我先記下來，等一下請店員為您說明」。答得出來 known 就給 true。
+只有真的不知道、或要靠這家店才知道的事（價格、怎麼購買、合約、保固、聯絡方式、到府安裝、客製、店家自己的規定），不要猜也不要編：known 給 false，text 先說你知道的部分（可以沒有），再說「${tr("recorded")}」。答得出來 known 就給 true。
 如果問題和某一頁最有關，page 給那一頁的頁碼（1～${slides.length}），不然給 0。
 只輸出一個 JSON 物件：{"text": "要念的回答", "page": 頁碼數字, "known": true 或 false}
 ${ownerQA()}簡報內容：
@@ -1178,7 +1397,7 @@ ${deckText()}`;
       }
     } catch { /* 沒設定 */ }
   }
-  const RECORDED = "這個問題我先記下來，等一下請店員為您說明。";
+  const RECORDED = "這個問題我先記下來，等一下請店員為您說明。";   // 中文；其他語言用 tr("recorded")
   let asking = false;
   async function askAI(q) {
     if (asking) return;
@@ -1187,13 +1406,13 @@ ${deckText()}`;
     let ans = null;
     try { ans = await askGemini(q); } catch (e) { try { ans = await askGroq(q); } catch (e2) { console.warn("AI 失敗", e, e2); } }
     asking = false;
-    if (!ans || !ans.text) { recordQuestion(q, "", "連不上 AI"); speakAll(["抱歉，我現在連不上。" + RECORDED]); return; }
+    if (!ans || !ans.text) { recordQuestion(q, "", "連不上 AI"); speakAll([tr("offline") + " " + tr("recorded")]); return; }
     const p = Math.round(+ans.page || 0) - 1;
     if (p >= 0 && p < slides.length && p !== cur) goAbs(p);
     let text = String(ans.text).slice(0, 400);
     if (ans.known === false) {
       recordQuestion(q, text, "AI 不知道");
-      if (!/記下來|記錄/.test(text)) text += (/[。！？!?]$/.test(text) ? "" : "。") + RECORDED;
+      if (lang === "zh" && !/記下來|記錄/.test(text)) text += (/[。！？!?]$/.test(text) ? "" : "。") + RECORDED;
     }
     speakAll(sentences(text));
   }
