@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14213D">
+<title>商店門口接待機器人功能總覽</title>
+<link rel="icon" href="icons/icon-192.png">
+<style>
+  /* 簡報：每張 1920×1080，縮放到視窗大小。← → 或點左右半邊換頁，F 全螢幕，列印＝每張一頁 */
+  :root { --ink:#14213D; --paper:#F7F4EE; --card:#FFFDF9; --line:#E3DBCE; --soft:#4A5568; --accent:#E8833A; --accent-ink:#A8501A; --navy-soft:#C9D3E3; }
+  html, body { margin:0; height:100%; background:#0b0f1a; overflow:hidden; }
+  body { font-family:"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Heiti TC", system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
+  #stage { position:absolute; left:50%; top:50%; width:1920px; height:1080px; transform-origin:0 0; }
+  section { position:absolute; inset:0; padding:128px; box-sizing:border-box; display:none; flex-direction:column; color:var(--ink); background:var(--paper); overflow:hidden; }
+  section.on { display:flex; }
+  section.dark { background:var(--ink); color:var(--paper); }
+  section.hot { background:var(--accent); color:var(--ink); }
+  .eyebrow { font-size:24px; font-weight:700; letter-spacing:.1em; color:var(--accent-ink); margin:0 0 12px; }
+  .dark .eyebrow { color:#F2A65A; }
+  .hot .eyebrow { color:var(--ink); }
+  h1 { font-size:104px; font-weight:900; line-height:1.15; margin:0 0 36px; }
+  h2 { font-size:56px; font-weight:900; line-height:1.2; margin:0 0 40px; }
+  .lead { font-size:32px; line-height:1.55; color:var(--soft); margin:0; }
+  .dark .lead { color:var(--navy-soft); }
+  .small { font-size:24px; color:var(--navy-soft); margin:48px 0 0; }
+  .grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:24px; }
+  .grid.g3 { grid-template-columns:repeat(3, 1fr); }
+  .grid.g2 { grid-template-columns:repeat(2, 1fr); }
+  .card { background:var(--card); border:2px solid var(--line); border-radius:20px; padding:28px; box-sizing:border-box; }
+  .card .ic { font-size:44px; line-height:1; margin:0 0 12px; }
+  .card h3 { font-size:30px; font-weight:700; line-height:1.3; margin:0 0 8px; }
+  .card .d { font-size:24px; line-height:1.5; color:var(--soft); margin:0; }
+  .g3 .card h3, .g2 .card h3 { font-size:32px; }
+  .g3 .card .d, .g2 .card .d { font-size:26px; }
+  .tag { display:inline-block; font-size:20px; font-weight:700; color:var(--ink); background:#F6C08F; border-radius:8px; padding:0 8px; margin-left:8px; vertical-align:middle; }
+  .note { font-size:26px; line-height:1.5; color:var(--soft); margin:28px 0 0; }
+  @keyframes rise { from { opacity:0; transform:translateY(24px); } to { opacity:1; transform:none; } }
+  section.on .grid > * { animation:rise .5s ease-out both; }
+  section.on .grid > :nth-child(2) { animation-delay:.06s; } section.on .grid > :nth-child(3) { animation-delay:.12s; } section.on .grid > :nth-child(4) { animation-delay:.18s; }
+  section.on .grid > :nth-child(5) { animation-delay:.24s; } section.on .grid > :nth-child(6) { animation-delay:.3s; } section.on .grid > :nth-child(7) { animation-delay:.36s; } section.on .grid > :nth-child(8) { animation-delay:.42s; }
+  @media (prefers-reduced-motion: reduce) { section.on .grid > * { animation:none; } }
+
+  /* 總覽 */
+  .cats { display:grid; grid-template-columns:1fr 1fr; gap:20px 64px; }
+  .cat { display:flex; gap:24px; align-items:baseline; border-top:3px solid var(--ink); padding-top:16px; }
+  .cat .n { font-size:40px; font-weight:900; min-width:64px; }
+  .cat h3 { font-size:36px; font-weight:900; margin:0 0 4px; }
+  .cat .d { font-size:26px; margin:0; line-height:1.45; }
+
+  /* 迎賓看板示意 */
+  .sign-row { display:flex; gap:72px; align-items:flex-start; }
+  .sign-list { flex:1; margin:0; padding:0 0 0 36px; font-size:30px; line-height:1.6; }
+  .sign-list li { margin-bottom:14px; }
+  .mock { width:720px; height:600px; background:#101826; border-radius:28px; border:10px solid #2A3550; box-sizing:border-box; color:#fff; display:flex; flex-direction:column; align-items:center; padding:40px 32px 28px; flex:none; }
+  .mock .shop { color:#FFD60A; font-size:32px; font-weight:700; margin:0; }
+  .mock .wel { font-size:84px; font-weight:900; margin:18px 0 0; letter-spacing:.06em; }
+  .mock .en { font-size:30px; color:#AAB4C3; margin:4px 0 0; }
+  .mock .promo { font-size:26px; color:#F6C08F; margin:18px 0 0; }
+  .mock .qrs { display:flex; gap:40px; margin-top:auto; align-items:flex-end; }
+  .mock .qr { display:flex; flex-direction:column; align-items:center; gap:8px; font-size:24px; color:#D7DEEA; }
+  .mock .qr i { display:block; width:120px; height:120px; border-radius:8px; background:
+      conic-gradient(#fff 25%, #101826 0 50%, #fff 0 75%, #101826 0) 0 0/24px 24px; border:8px solid #fff; box-sizing:border-box; }
+  .mock .num { font-size:34px; font-weight:900; color:#7FD1FF; }
+
+  /* 一天的流程 */
+  .flow { display:grid; grid-template-columns:repeat(7, 1fr); gap:16px; position:relative; margin-top:20px; }
+  .flow::before { content:""; position:absolute; left:40px; right:40px; top:36px; height:6px; background:var(--accent); border-radius:3px; }
+  .step { position:relative; }
+  .step .dot { width:72px; height:72px; border-radius:50%; background:var(--ink); color:var(--paper); font-size:32px; font-weight:900; display:flex; align-items:center; justify-content:center; margin-bottom:24px; }
+  .step h3 { font-size:32px; font-weight:900; margin:0 0 10px; }
+  .step .d { font-size:24px; line-height:1.5; color:var(--soft); margin:0; }
+
+  /* 版本比較表 */
+  table { border-collapse:collapse; width:100%; font-size:28px; }
+  th, td { text-align:left; padding:18px 24px; border-bottom:2px solid var(--line); vertical-align:top; line-height:1.45; }
+  th { font-size:30px; background:var(--ink); color:var(--paper); }
+  td:first-child { font-weight:700; width:220px; }
+
+  /* 開始使用 */
+  .steps { margin:0; padding:0 0 0 48px; font-size:32px; line-height:1.6; color:var(--paper); }
+  .steps li { margin-bottom:14px; }
+  .links { display:flex; gap:32px; margin-top:44px; }
+  .links a { display:block; background:#22325A; color:#fff; border-radius:16px; padding:22px 30px; text-decoration:none; font-size:28px; line-height:1.4; }
+  .links a b { display:block; color:#F2A65A; font-size:24px; }
+
+  /* 操作列 */
+  #bar { position:fixed; right:12px; bottom:12px; display:flex; gap:8px; align-items:center; z-index:5; font:14px system-ui, sans-serif; color:#cfd6e4; }
+  #bar button { background:#22325Acc; color:#fff; border:0; border-radius:8px; padding:8px 12px; font-size:15px; cursor:pointer; }
+  #pageNo { background:#22325Acc; border-radius:8px; padding:8px 10px; min-width:52px; text-align:center; }
+  body.fs #bar { opacity:0; transition:opacity .3s; } body.fs #bar:hover { opacity:1; }
+
+  @media print {
+    @page { size:1920px 1080px; margin:0; }
+    html, body { overflow:visible; height:auto; background:none; }
+    #stage { position:static; transform:none !important; width:auto; height:auto; }
+    section { display:flex !important; position:relative; width:1920px; height:1080px; break-after:page; }
+    section .grid > * { animation:none !important; }
+    #bar { display:none; }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+
+<section class="dark" style="justify-content:center" aria-label="封面">
+  <p class="eyebrow">VISIONAPP 商店模式</p>
+  <h1>商店門口接待機器人</h1>
+  <p class="lead" style="width:1300px">一支手機或平板，就是店門口的接待員：迎賓送客、認得熟客、回答問題、通知店員、每天每週的報表，一次包辦。</p>
+  <p class="small">Android App ＋ 網頁版　・　2026 年 12 月功能總覽</p>
+</section>
+
+<section class="hot" aria-label="功能總覽">
+  <p class="eyebrow">功能總覽</p>
+  <h2>七大類功能</h2>
+  <div class="cats">
+    <div class="cat"><span class="n">01</span><div><h3>迎賓與送客</h3><p class="d">招呼、外語、自然的聲音、客滿、寵物</p></div></div>
+    <div class="cat"><span class="n">02</span><div><h3>熟客經營</h3><p class="d">認得回頭客、叫名字、備註、生日、集點</p></div></div>
+    <div class="cat"><span class="n">03</span><div><h3>現場服務</h3><p class="d">店家問答、叫店員、排隊叫號、滿意度</p></div></div>
+    <div class="cat"><span class="n">04</span><div><h3>店員與安全</h3><p class="d">櫃台沒人、打卡、徘徊、打烊變保全</p></div></div>
+    <div class="cat"><span class="n">05</span><div><h3>遠端觀看與對講</h3><p class="d">另一支手機看畫面、按住說話</p></div></div>
+    <div class="cat"><span class="n">06</span><div><h3>數據報表</h3><p class="d">來客統計、打烊報告、週報、熱區圖</p></div></div>
+    <div class="cat"><span class="n">07</span><div><h3>迎賓看板</h3><p class="d">平板變成門口的看板，有 QR Code 和叫號</p></div></div>
+  </div>
+</section>
+
+<section aria-label="迎賓與送客">
+  <p class="eyebrow">01 迎賓與送客</p>
+  <h2>客人一進門，就有人招呼</h2>
+  <div class="grid">
+    <div class="card"><p class="ic">🛎️</p><h3>歡迎光臨、謝謝光臨</h3><p class="d">客人進門說歡迎、離開說謝謝；好幾位一起來說「各位好」</p></div>
+    <div class="card"><p class="ic">🌅</p><h3>時段問候、先生／小姐</h3><p class="d">「早安，先生您好」；不確定時只說「您好」</p></div>
+    <div class="card"><p class="ic">🙋</p><h3>主動關心</h3><p class="d">客人待了 1 分鐘，問「請問需要幫忙嗎」</p></div>
+    <div class="card"><p class="ic">🌏</p><h3>外語接待</h3><p class="d">聽到英語、日語、韓語，就用同一種語言回應</p></div>
+    <div class="card"><p class="ic">☁️</p><h3>自然的雲端聲音</h3><p class="d">Gemini 聲音像真人，4 種可選；連不上自動換手機的聲音</p></div>
+    <div class="card"><p class="ic">🇹🇼</p><h3>台灣腔女聲</h3><p class="d">在手機上合成的台灣口音，不用網路</p></div>
+    <div class="card"><p class="ic">🈵</p><h3>客滿提醒<span class="tag">新</span></h3><p class="d">超過設定人數就說「目前客滿」，開了叫號會請客人取號</p></div>
+    <div class="card"><p class="ic">🐾</p><h3>寵物入店提醒<span class="tag">新</span></h3><p class="d">看到狗或貓，提醒推車規定，或歡迎毛小孩</p></div>
+  </div>
+</section>
+
+<section aria-label="熟客經營">
+  <p class="eyebrow">02 熟客經營</p>
+  <h2>記得每一位回頭客</h2>
+  <div class="grid">
+    <div class="card"><p class="ic">🧑</p><h3>認得熟客</h3><p class="d">自動記住客人的臉部特徵（不存照片），再來說「歡迎再次光臨」</p></div>
+    <div class="card"><p class="ic">🏷️</p><h3>叫名字</h3><p class="d">取了名字就說「王先生，歡迎再次光臨」；很久沒來加「好久不見」</p></div>
+    <div class="card"><p class="ic">⭐</p><h3>熟客到店通知</h3><p class="d">門口「叮咚」，推播「王先生 到店（第 5 次來）」給店員</p></div>
+    <div class="card"><p class="ic">📝</p><h3>熟客備註</h3><p class="d">「喜歡無糖」「對花生過敏」：到店推播附上，AI 助理也會參考</p></div>
+    <div class="card"><p class="ic">🎂</p><h3>生日問候<span class="tag">新</span></h3><p class="d">生日當天或之後 7 天內來店，祝他生日快樂並通知店員</p></div>
+    <div class="card"><p class="ic">🎁</p><h3>來店集點<span class="tag">新</span></h3><p class="d">每來一次自動集 1 點，不用帶卡；集滿就說可以兌換</p></div>
+    <div class="card"><p class="ic">🌐</p><h3>記得客人的語言</h3><p class="d">說過外語的熟客，下次直接用他的語言歡迎</p></div>
+    <div class="card"><p class="ic">📋</p><h3>熟客名單</h3><p class="d">每位來幾次、上次什麼時候、平均待多久；可以刪除</p></div>
+  </div>
+</section>
+
+<section aria-label="現場服務">
+  <p class="eyebrow">03 現場服務</p>
+  <h2>客人的問題，它先接住</h2>
+  <div class="grid">
+    <div class="card"><p class="ic">💬</p><h3>店家問答</h3><p class="d">寫好營業時間、價格、廁所、Wi-Fi，客人直接問就照資料回答</p></div>
+    <div class="card"><p class="ic">🙋</p><h3>呼叫店員</h3><p class="d">客人說「找店員」「結帳」，門口叮咚加推播</p></div>
+    <div class="card"><p class="ic">🎫</p><h3>排隊叫號</h3><p class="d">客人說「我要候位」拿號碼；店員說「叫下一號」就叫號</p></div>
+    <div class="card"><p class="ic">📢</p><h3>定時廣播</h3><p class="d">有客人時每隔一段時間念今日特價、會員活動</p></div>
+    <div class="card"><p class="ic">⏰</p><h3>打烊前提醒</h3><p class="d">打烊前 10 分鐘，提醒店裡的客人</p></div>
+    <div class="card"><p class="ic">🧳</p><h3>忘了東西提醒</h3><p class="d">客人離開時桌上多了手機、包包、雨傘，就提醒他</p></div>
+    <div class="card"><p class="ic">😊</p><h3>滿意度調查<span class="tag">新</span></h3><p class="d">離開時問滿意嗎；說的、比讚、點螢幕都可以回答</p></div>
+    <div class="card"><p class="ic">🗣️</p><h3>用說的就能操作</h3><p class="d">店員說「打開商店模式」「叫下一號」，不用碰螢幕</p></div>
+  </div>
+</section>
+
+<section aria-label="店員與安全">
+  <p class="eyebrow">04 店員與安全</p>
+  <h2>店員不在，它幫忙看著</h2>
+  <div class="grid g3">
+    <div class="card"><p class="ic">🕐</p><h3>櫃台沒人提醒</h3><p class="d">有客人卻一段時間沒看到店員，請客人稍候，並通知店員</p></div>
+    <div class="card"><p class="ic">🕘</p><h3>店員打卡<span class="tag">新</span></h3><p class="d">認出店員就記上下班時間，打烊報告附上，月底附整月總計</p></div>
+    <div class="card"><p class="ic">👀</p><h3>徘徊提醒</h3><p class="d">有人在門口同一個地方待很久，推播給店員</p></div>
+    <div class="card"><p class="ic">📲</p><h3>推播到店員手機</h3><p class="d">用免費的 ntfy App 接收所有通知</p></div>
+    <div class="card"><p class="ic">🏪</p><h3>營業時間自動切換</h3><p class="d">開店自動變接待模式，打烊自動切換</p></div>
+    <div class="card"><p class="ic">🔒</p><h3>打烊後變保全</h3><p class="d">打烊後陌生人出現就警報、推播</p></div>
+  </div>
+</section>
+
+<section aria-label="遠端觀看與對講">
+  <p class="eyebrow">05 遠端觀看與對講</p>
+  <h2>人不在店裡，也看得到、說得到</h2>
+  <div class="grid g2">
+    <div class="card"><p class="ic">📺</p><h3>遠端觀看</h3><p class="d">另一支手機用瀏覽器打開連結或輸入配對碼就能看，不用裝 App</p></div>
+    <div class="card"><p class="ic">📷</p><h3>前後兩個鏡頭</h3><p class="d">Android 雙鏡頭開著時，兩個畫面都看得到</p></div>
+    <div class="card"><p class="ic">🎙️</p><h3>按住說話<span class="tag">新</span></h3><p class="d">聲音從店裡的喇叭播出，店裡畫面顯示「遠端說話中」</p></div>
+    <div class="card"><p class="ic">🔊</p><h3>聽店裡的聲音<span class="tag">新</span></h3><p class="d">店裡那支手機打開後，可以和客人直接對話（預設關閉）</p></div>
+  </div>
+  <p class="note">點對點加密、不錄影；配對碼等於密碼，只給信任的人。兩邊都用行動網路時可能連不上，其中一邊連 Wi-Fi 比較穩。</p>
+</section>
+
+<section aria-label="數據報表">
+  <p class="eyebrow">06 數據報表</p>
+  <h2>每天、每週的生意，一目了然</h2>
+  <div class="grid g3">
+    <div class="card"><p class="ic">📊</p><h3>來客統計</h3><p class="d">每小時人數、新客／回頭客、平均停留、最近 7 天</p></div>
+    <div class="card"><p class="ic">🌙</p><h3>打烊報告</h3><p class="d">打烊時推播今日來客、最忙時段、滿意度、店員出勤</p></div>
+    <div class="card"><p class="ic">📈</p><h3>每週營業報告<span class="tag">新</span></h3><p class="d">每週一推播上週來客、和前一週比、最忙的星期幾</p></div>
+    <div class="card"><p class="ic">🔥</p><h3>人潮熱區圖</h3><p class="d">客人在店裡哪裡停留最久，用顏色畫在畫面上</p></div>
+    <div class="card"><p class="ic">😊</p><h3>滿意度統計<span class="tag">新</span></h3><p class="d">每天滿意、普通、不滿意的人數和比例</p></div>
+    <div class="card"><p class="ic">🕘</p><h3>出勤紀錄<span class="tag">新</span></h3><p class="d">每位店員每天、每月上班的天數和時數</p></div>
+  </div>
+</section>
+
+<section aria-label="迎賓看板">
+  <p class="eyebrow">07 迎賓看板</p>
+  <h2>一台平板，就是店門口的看板</h2>
+  <div class="sign-row">
+    <ul class="sign-list">
+      <li>大字「歡迎光臨」，中英日韓輪流；聽到客人說外語就換成他的語言</li>
+      <li>店名、今日特價輪流顯示</li>
+      <li>Wi-Fi 和菜單的 QR Code，客人掃了直接連線、看菜單</li>
+      <li>現在時間、排隊叫號</li>
+      <li>沒人時變暗，有人靠近馬上亮</li>
+      <li>辨識在後面照常跑：歡迎、熟客、警報都不受影響</li>
+    </ul>
+    <div class="mock" role="img" aria-label="迎賓看板示意圖：店名、歡迎光臨、今日特價、兩個 QR Code 和叫號">
+      <p class="shop">小鸚咖啡</p>
+      <p class="wel">歡迎光臨</p>
+      <p class="en">Welcome</p>
+      <p class="promo">今日特價：拿鐵第二杯半價</p>
+      <div class="qrs">
+        <div class="qr"><i></i>Wi-Fi</div>
+        <div class="qr"><i></i>看菜單</div>
+        <div class="qr"><span class="num">請 15 號</span>等候 3 位</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section aria-label="一天的流程">
+  <p class="eyebrow">一天的流程</p>
+  <h2>從開店到打烊，它都在</h2>
+  <div class="flow grid" style="display:grid">
+    <div class="step"><div class="dot">1</div><h3>開店</h3><p class="d">自動切換成接待模式</p></div>
+    <div class="step"><div class="dot">2</div><h3>店員到店</h3><p class="d">認出店員，記下上班時間</p></div>
+    <div class="step"><div class="dot">3</div><h3>客人進門</h3><p class="d">歡迎光臨、認出熟客、集點、生日祝福</p></div>
+    <div class="step"><div class="dot">4</div><h3>店裡服務</h3><p class="d">回答問題、排隊叫號、叫店員</p></div>
+    <div class="step"><div class="dot">5</div><h3>客人離開</h3><p class="d">謝謝光臨、問滿意度、提醒忘了東西</p></div>
+    <div class="step"><div class="dot">6</div><h3>打烊</h3><p class="d">推播今日報告，切換成保全</p></div>
+    <div class="step"><div class="dot">7</div><h3>每週一</h3><p class="d">推播上週營業報告</p></div>
+  </div>
+  <p class="note" style="margin-top:auto">店員不在櫃台、有人在門口徘徊、客人找店員時，隨時推播到店員手機。</p>
+</section>
+
+<section aria-label="隱私與安全">
+  <p class="eyebrow">隱私與安全</p>
+  <h2>客人的資料，留在店裡</h2>
+  <div class="grid g3">
+    <div class="card"><p class="ic">🖼️</p><h3>不存客人照片</h3><p class="d">只存臉部特徵（一串數字），看不出長相</p></div>
+    <div class="card"><p class="ic">📱</p><h3>只在這台裝置</h3><p class="d">熟客、來客統計、打卡紀錄都不上傳</p></div>
+    <div class="card"><p class="ic">🗓️</p><h3>90 天自動刪除</h3><p class="d">90 天沒來的客人自動刪掉；有名字、備註、生日的會留著</p></div>
+    <div class="card"><p class="ic">🔇</p><h3>店裡聲音預設不送出</h3><p class="d">遠端聽店裡聲音，要店家自己打開</p></div>
+    <div class="card"><p class="ic">☁️</p><h3>上雲端的只有文字</h3><p class="d">AI 回答和雲端聲音會送出文字（雲端聲音送到 Google）</p></div>
+    <div class="card"><p class="ic">🪧</p><h3>建議貼告示</h3><p class="d">在店裡告知有使用影像辨識和接待功能</p></div>
+  </div>
+</section>
+
+<section aria-label="Android App 與網頁版">
+  <p class="eyebrow">版本差異</p>
+  <h2>Android App 與網頁版</h2>
+  <table>
+    <tr><th></th><th>Android App</th><th>網頁版</th></tr>
+    <tr><td>安裝</td><td>下載安裝檔</td><td>瀏覽器打開網址，可以加到主畫面</td></tr>
+    <tr><td>雙鏡頭</td><td>支援的手機可以前後一起用</td><td>不支援</td></tr>
+    <tr><td>遠端分享</td><td>前後兩個鏡頭</td><td>一個鏡頭</td></tr>
+    <tr><td>說話字幕</td><td>第一次下載約 239 MB</td><td>電腦、Android 瀏覽器可以（約 240 MB）；iPhone 不行</td></tr>
+    <tr><td>資料存在</td><td>這支手機</td><td>這個瀏覽器</td></tr>
+  </table>
+  <p class="note">兩個版本的接待功能相同。只算鏡頭看得到的人；看錯難免（長得像、戴口罩）。店員要先登記成「家人」才認得出來。</p>
+</section>
+
+<section class="dark" aria-label="開始使用">
+  <p class="eyebrow">開始使用</p>
+  <h2>五步驟，讓店門口有人接待</h2>
+  <ol class="steps">
+    <li>下載 Android App，或用瀏覽器打開網頁版</li>
+    <li>設定 → 語音播報 → 打開「商店模式」</li>
+    <li>把店員登記成「家人」（名單 → 人臉）</li>
+    <li>店員手機裝 ntfy App，訂閱同一個頻道接收通知</li>
+    <li>填好店家資料、營業時間，打開需要的功能</li>
+  </ol>
+  <div class="links">
+    <a href="https://github.com/EnzoandDodo/vision-app-releases/releases/latest"><b>下載 Android App</b>github.com/EnzoandDodo/vision-app-releases</a>
+    <a href="https://vision-app-pwa.pages.dev"><b>網頁版</b>vision-app-pwa.pages.dev</a>
+  </div>
+</section>
+
+</div>
+<div id="bar">
+  <button id="prev" aria-label="上一張">◀</button>
+  <span id="pageNo"></span>
+  <button id="next" aria-label="下一張">▶</button>
+  <button id="fs" aria-label="全螢幕">全螢幕</button>
+</div>
+<script>
+  const slides = [...document.querySelectorAll("#stage > section")];
+  const stage = document.getElementById("stage");
+  let cur = 0;
+  function fit() {
+    const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+    stage.style.transform = `scale(${s}) translate(-50%, -50%)`;
+  }
+  function go(i) {
+    cur = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach((s, k) => s.classList.toggle("on", k === cur));
+    document.getElementById("pageNo").textContent = `${cur + 1} / ${slides.length}`;
+    history.replaceState(null, "", "#" + (cur + 1));
+  }
+  addEventListener("resize", fit);
+  addEventListener("keydown", (e) => {
+    if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) { e.preventDefault(); go(cur + 1); }
+    else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); go(cur - 1); }
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(slides.length - 1);
+    else if (e.key === "f" || e.key === "F") toggleFs();
+  });
+  // 點畫面右邊下一張、左邊上一張（點連結不算）
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("a, #bar")) return;
+    go(e.clientX > innerWidth / 2 ? cur + 1 : cur - 1);
+  });
+  let tx = null;
+  addEventListener("touchstart", (e) => { tx = e.touches[0].clientX; }, { passive: true });
+  addEventListener("touchend", (e) => {
+    if (tx === null) return;
+    const dx = e.changedTouches[0].clientX - tx; tx = null;
+    if (Math.abs(dx) > 50) { go(dx < 0 ? cur + 1 : cur - 1); }
+  });
+  function toggleFs() {
+    if (document.fullscreenElement) document.exitFullscreen?.();
+    else document.documentElement.requestFullscreen?.().catch(() => {});
+  }
+  document.addEventListener("fullscreenchange", () => document.body.classList.toggle("fs", !!document.fullscreenElement));
+  document.getElementById("prev").onclick = () => go(cur - 1);
+  document.getElementById("next").onclick = () => go(cur + 1);
+  document.getElementById("fs").onclick = toggleFs;
+  const fromHash = () => (parseInt(location.hash.slice(1), 10) || 1) - 1;
+  addEventListener("hashchange", () => { if (fromHash() !== cur) go(fromHash()); });
+  fit();
+  go(fromHash());
+</script>
+</body>
+</html>

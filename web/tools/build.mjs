@@ -19,7 +19,7 @@ const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e
 fs.rmSync(DIST, { recursive: true, force: true });
 
 // 網頁本身
-for (const f of ["index.html", "view.html", "style.css", "manifest.webmanifest", "sw.js", "_headers"]) copy(path.join(WEB, f), path.join(DIST, f));
+for (const f of ["index.html", "view.html", "shop-deck.html", "style.css", "manifest.webmanifest", "sw.js", "_headers"]) copy(path.join(WEB, f), path.join(DIST, f));
 for (const d of ["js", "icons"]) for (const f of walk(path.join(WEB, d))) copy(f, path.join(DIST, path.relative(WEB, f)));
 
 // 模型（scripts/export_web_models.py 產生）
