@@ -167,6 +167,16 @@ jobs:
           # API 權杖要多一個權限「Workers KV Storage: Edit」；沒有的話問題先只存在播放簡報的裝置
           CF="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          # 印出這個權杖是哪一個（ID、名稱、狀態，不印權杖本身），方便到 Cloudflare 後台對照
+          for scope in user "accounts/$CLOUDFLARE_ACCOUNT_ID"; do
+            v=$(curl -s -H "$AUTH" "https://api.cloudflare.com/client/v4/$scope/tokens/verify")
+            if [ "$(echo "$v" | jq -r '.success')" = "true" ]; then
+              tid=$(echo "$v" | jq -r '.result.id')
+              info=$(curl -s -H "$AUTH" "https://api.cloudflare.com/client/v4/$scope/tokens/$tid")
+              echo "權杖種類：$([ "$scope" = user ] && echo '個人（My Profile → API Tokens）' || echo '帳號（Manage Account → API Tokens）')　ID：$tid　狀態：$(echo "$v" | jq -r '.result.status')　名稱：$(echo "$info" | jq -r '.result.name // "（這個權杖沒有讀取權杖清單的權限，看不到名稱）"')"
+              echo "權限：$(echo "$info" | jq -c '[.result.policies[]?.permission_groups[]?.name] // []')"
+            fi
+          done
           NS=vision-app-deck-questions
           ns_list=$(curl -s -H "$AUTH" "$CF/storage/kv/namespaces?per_page=100")
           ns_id=$(echo "$ns_list" | jq -r --arg t "$NS" '.result[]? | select(.title==$t) | .id' | head -1)
