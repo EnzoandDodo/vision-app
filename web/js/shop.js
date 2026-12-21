@@ -38,7 +38,56 @@ export function hiOf(lang, hour = new Date().getHours()) {
   if (lang === "ko") return "안녕하세요";
   return timeWord(hour);
 }
+// ---- 客人忘了東西（和 Android 版 LeftBehind.kt 相同規則） ----
+// 沒有客人時看到的隨身物品記成「本來就在」（店裡的商品、店員的東西）；客人都離開的那一刻，
+// 最近 2 秒看到、不在「本來就在」的位置、沒拿在人身上的隨身物品 → 忘了的東西
+export const BELONGINGS = new Set(["背包", "雨傘", "手提包", "行李箱", "筆電", "手機", "書",
+  "鑰匙", "眼鏡", "太陽眼鏡", "錢包", "手錶", "耳機", "無線耳機", "行動電源", "帽子", "外套", "平板", "相機", "保溫瓶"]);
+const LB_RECENT = 2000, LB_BASE_KEEP = 30 * 60000, LB_NEAR = 0.08;
+export class LeftBehind {
+  constructor() { this.reset(); }
+  reset() { this.base = []; this.recent = []; }
+  static add(list, name, x, y, now) {
+    const s = list.find((it) => it.name === name && Math.hypot(it.x - x, it.y - y) < LB_NEAR);
+    if (s) Object.assign(s, { x, y, at: now }); else list.push({ name, x, y, at: now });
+  }
+  /** 每一幀：customers = 穩定的客人數；items = [{ name, x, y }]（已排除拿在人身上的） */
+  frame(now, customers, items) {
+    for (const { name, x, y } of items) {
+      LeftBehind.add(this.recent, name, x, y, now);
+      if (customers === 0) LeftBehind.add(this.base, name, x, y, now);
+    }
+    this.recent = this.recent.filter((it) => now - it.at <= LB_RECENT);
+    this.base = this.base.filter((it) => now - it.at <= LB_BASE_KEEP).slice(-200);
+  }
+  /** 客人都離開了：忘了的東西（名稱，不重複）；之後就當作「本來就在」 */
+  left(now) {
+    const out = this.recent.filter((r) => now - r.at <= LB_RECENT && !this.base.some((b) => b.name === r.name && Math.hypot(b.x - r.x, b.y - r.y) < LB_NEAR));
+    for (const r of out) LeftBehind.add(this.base, r.name, r.x, r.y, now);
+    return [...new Set(out.map((r) => r.name))];
+  }
+}
+
+const ITEMS = {
+  背包: ["backpack", "リュック", "배낭"], 雨傘: ["umbrella", "傘", "우산"], 手提包: ["bag", "バッグ", "가방"], 行李箱: ["suitcase", "スーツケース", "여행가방"],
+  筆電: ["laptop", "ノートパソコン", "노트북"], 手機: ["phone", "スマホ", "휴대폰"], 書: ["book", "本", "책"], 鑰匙: ["keys", "鍵", "열쇠"],
+  眼鏡: ["glasses", "メガネ", "안경"], 太陽眼鏡: ["sunglasses", "サングラス", "선글라스"], 錢包: ["wallet", "財布", "지갑"], 手錶: ["watch", "時計", "시계"],
+  耳機: ["headphones", "ヘッドホン", "헤드폰"], 無線耳機: ["earbuds", "イヤホン", "이어폰"], 行動電源: ["power bank", "モバイルバッテリー", "보조배터리"],
+  帽子: ["hat", "帽子", "모자"], 外套: ["jacket", "上着", "외투"], 平板: ["tablet", "タブレット", "태블릿"], 相機: ["camera", "カメラ", "카메라"], 保溫瓶: ["bottle", "水筒", "보온병"],
+};
+const itemName = (lang, n) => ({ en: 0, ja: 1, ko: 2 }[lang] !== undefined && ITEMS[n] ? ITEMS[n][{ en: 0, ja: 1, ko: 2 }[lang]] : n);
+
 export const PHRASES = {
+  /** 客人離開時：「謝謝光臨，您的手機好像忘了拿喔」 */
+  leftBehind(lang, items) {
+    const l = items.slice(0, 3).map((n) => itemName(lang, n));
+    return { en: `Excuse me, you may have left your ${l.join(" and ")} behind!`, ja: `お客様、${l.join("と")}のお忘れ物はございませんか？`, ko: `손님, ${l.join(", ")} 두고 가신 것 같아요!` }[lang]
+      || `謝謝光臨，您的${l.join("、")}好像忘了拿喔`;
+  },
+  /** 客人等了一段時間、櫃台沒有店員 */
+  staffComing: (lang) => ({ en: "Welcome! A staff member will be with you shortly.", ja: "ただいまスタッフが参りますので、少々お待ちください。", ko: "직원이 곧 올 거예요. 잠시만 기다려 주세요." })[lang] || "請稍等一下，店員馬上就來",
+  /** 打烊前提醒 */
+  lastCall: (lang, m) => ({ en: `We will be closing in ${m} minutes. Thank you for visiting!`, ja: "まもなく閉店のお時間です。本日はご来店ありがとうございました。", ko: "곧 영업을 마칠 예정입니다. 방문해 주셔서 감사합니다." })[lang] || `各位貴賓您好，本店將在 ${m} 分鐘後打烊，謝謝您的光臨`,
   /** back：來過（熟客），long：很久沒來，name：取的名字 */
   welcome(lang, gender, back, long, name) {
     const hi = hiOf(lang);
@@ -59,7 +108,8 @@ export const PHRASES = {
 };
 
 export class ShopGreeter {
-  constructor() { this.lastWelcome = -REPEAT_MS; this.lastThanks = -REPEAT_MS; this.onArrive = null; this.reset(); }
+  constructor() { this.lastWelcome = -REPEAT_MS; this.lastThanks = -REPEAT_MS; this.onArrive = null; this.left = new LeftBehind(); this.reset(); }
+  get count() { return this.stable; }
   // pending：要歡迎、但先等一下看清楚臉（認熟客）{ at, targetId }
   reset() { this.stable = 0; this.changeSince = 0; this.visitStart = 0; this.cared = false; this.pending = null; }
 

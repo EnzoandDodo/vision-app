@@ -7,7 +7,7 @@ const DEFAULTS = {
   // 推播（預設關閉，只傳文字）
   pushEnabled: false, pushServer: "https://ntfy.sh", pushTopic: "", location: "", shareOn: false, shareCode: "",
   // 語音
-  voice: true, voiceFamily: true, voiceShop: false, voiceShopGender: true, voiceShopCare: true, voiceShopRegulars: true, voiceShopNotify: true, voiceShopNotifyVisits: 3, voiceShopNotifyName: true, voiceShopChime: true, voiceShopForeign: true, voiceShopWelcomeEn: false, voiceCloud: false, voiceCloudName: "Kore", voiceShopInfo: "", voiceShopCallStaff: true, voiceShopHours: false, voiceShopOpen: "09:00", voiceShopClose: "21:00", voiceShopReport: true, voiceShopGuard: true, voiceShopHoursState: "", voicePets: true, voiceAlerts: true,
+  voice: true, voiceFamily: true, voiceShop: false, voiceShopGender: true, voiceShopCare: true, voiceShopRegulars: true, voiceShopNotify: true, voiceShopNotifyVisits: 3, voiceShopNotifyName: true, voiceShopChime: true, voiceShopForeign: true, voiceShopWelcomeEn: false, voiceShopLeftBehind: true, voiceShopNoStaff: true, voiceShopNoStaffSec: 60, voiceShopAnnounce: false, voiceShopAnnounceText: "", voiceShopAnnounceMin: 30, voiceShopLastCall: true, voiceCloud: false, voiceCloudName: "Kore", voiceShopInfo: "", voiceShopCallStaff: true, voiceShopHours: false, voiceShopOpen: "09:00", voiceShopClose: "21:00", voiceShopReport: true, voiceShopGuard: true, voiceShopHoursState: "", voicePets: true, voiceAlerts: true,
   // 功能開關（跑不動可以關掉）
   objects: true, faces: true, pets: true, customItems: true, gestures: false, memory: true,
   // 手勢
@@ -63,7 +63,7 @@ function load() {
 function save() { localStorage.setItem("settings", JSON.stringify(cache)); }
 
 /** 回到預設值時保留的：推播頻道（等於密碼，家人已訂閱）、位置、自訂聲音描述、上次成功的 AI、自動測速的結果、一次性的升級記號 */
-const KEEP_ON_RESET = ["shareCode", "voiceShopInfo", "pushServer", "pushTopic", "location", "clapCustom", "aiLast", "maxWidth", "autoTuned"];
+const KEEP_ON_RESET = ["shareCode", "voiceShopInfo", "voiceShopAnnounceText", "pushServer", "pushTopic", "location", "clapCustom", "aiLast", "maxWidth", "autoTuned"];
 
 /** 所有設定回到預設值（保留 KEEP_ON_RESET 和 …V1 記號） */
 export function resetSettings() {

@@ -53,6 +53,8 @@ class Customers(context: Context) {
         var gender: String? = null,
         /** 說的語言（en、ja、ko；中文或不知道是 null）：下次用這個語言歡迎 */
         var lang: String? = null,
+        /** 店員寫的備註（「喜歡無糖」「常買 A 商品」）：來店時推播、AI 也知道 */
+        var note: String = "",
     ) {
         /** 這次來店之前，上一次看到的時間（「好久不見」用；第一次來是 0） */
         var prevSeen: Long = 0L
@@ -121,11 +123,12 @@ class Customers(context: Context) {
     }
 
     @Synchronized fun regulars(): List<Customer> =
-        customers.filter { it.visits >= REGULAR_VISITS || it.name.isNotEmpty() }.sortedWith(compareByDescending<Customer> { it.visits }.thenByDescending { it.lastSeen })
+        customers.filter { it.visits >= REGULAR_VISITS || it.name.isNotEmpty() || it.note.isNotEmpty() }.sortedWith(compareByDescending<Customer> { it.visits }.thenByDescending { it.lastSeen })
 
     @Synchronized fun count() = customers.size
 
     @Synchronized fun rename(id: Int, name: String) { customers.find { it.id == id }?.name = name.trim().take(12); save() }
+    @Synchronized fun setNote(id: Int, note: String) { customers.find { it.id == id }?.note = note.trim().take(100); save() }
     @Synchronized fun remove(id: Int) { customers.removeAll { it.id == id }; save() }
     @Synchronized fun clearCustomers() { customers.clear(); save() }
 
@@ -182,7 +185,7 @@ class Customers(context: Context) {
             val cs = JSONArray()
             for (c in customers) cs.put(JSONObject().put("id", c.id).put("name", c.name).put("visits", c.visits)
                 .put("first", c.firstSeen).put("last", c.lastSeen).put("start", c.visitStart).put("open", c.open)
-                .put("total", c.totalMs).put("gender", c.gender ?: "").put("lang", c.lang ?: "")
+                .put("total", c.totalMs).put("gender", c.gender ?: "").put("lang", c.lang ?: "").put("note", c.note)
                 .put("embs", JSONArray().apply { c.embs.forEach { put(b64(it)) } }))
             val ds = JSONObject()
             for ((k, d) in days) ds.put(k, JSONObject().put("h", JSONArray().apply { d.hours.forEach { put(it) } })
@@ -196,7 +199,7 @@ class Customers(context: Context) {
 
     private fun prune(now: Long) {
         val cut = now - KEEP_DAYS * DAY_MS
-        customers.removeAll { it.lastSeen < cut && it.name.isEmpty() }
+        customers.removeAll { it.lastSeen < cut && it.name.isEmpty() && it.note.isEmpty() }
         if (customers.size > MAX_CUSTOMERS) {
             // 太多了：先丟只來過一次、最久沒來的
             val drop = customers.sortedWith(compareBy<Customer> { it.name.isNotEmpty() }.thenBy { it.visits }.thenBy { it.lastSeen })
@@ -219,7 +222,7 @@ class Customers(context: Context) {
                 customers += Customer(o.getInt("id"), o.optString("name"),
                     MutableList(embs.length()) { unb64(embs.getString(it)) }, o.optInt("visits"),
                     o.optLong("first"), o.optLong("last"), o.optLong("start"), o.optBoolean("open"), o.optLong("total"),
-                    o.optString("gender").ifEmpty { null }, o.optString("lang").ifEmpty { null })
+                    o.optString("gender").ifEmpty { null }, o.optString("lang").ifEmpty { null }, o.optString("note"))
             }
             val ds = j.optJSONObject("days") ?: JSONObject()
             for (k in ds.keys()) {

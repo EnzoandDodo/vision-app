@@ -50,7 +50,7 @@ import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
-import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS } from "./shop.js";
+import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS, BELONGINGS } from "./shop.js";
 import { Customers, browserStore, labelOf, REGULAR_VISITS } from "./customers.js";
 import { playChime } from "./chime.js";
 import { voicePrints } from "./voiceprint.js";
@@ -697,6 +697,8 @@ export class Engine {
         if (c) { c.lang = this.guestLangNow; this.heardLangAt = 0; }
       } else this.heardLangAt = 0;
       if (this.custSeenAt.size > 300) { this.custSeenAt.clear(); this.custOf.clear(); }
+      // 鏡頭前（10 秒內）的熟客：給 AI 看（名字、備註）
+      this.regularsHere = [...new Set([...this.custOf].filter(([id, c]) => now - (this.custSeenAt.get(id) || 0) < 10000 && c.visits >= REGULAR_VISITS).map(([, c]) => c))];
       if (now - this.custSweepAt > 60000) { this.custSweepAt = now; this.customers.sweep(); }
     }
     // 等著看清楚臉再歡迎：認出是店員就不說；看到臉就看是不是熟客；最多等 1.5 秒
@@ -709,14 +711,96 @@ export class Engine {
     }
     const before = sh.stable;
     const ev = sh.frame(now, objects, faces);
+    // 客人都走了：看有沒有忘了東西（有就說「您的手機好像忘了拿喔」代替謝謝光臨）
+    const leftOn = settings.voiceShopLeftBehind !== false;
+    const left = leftOn && before > 0 && sh.stable === 0 ? sh.left.left(now) : [];
     if (ev) {
       if (ev.event === "WELCOME" && regulars && ev.target) {
         const f = faceIn(ev.target);
         if (f?.embedding) this.welcome(ev.target, faces, frame, this.custOf.get(f.trackId));
         else if (f?.state !== "KNOWN") sh.pending = { at: now, targetId: ev.target.id };
-      } else this.shopSay(ev.event, ev.target, faces, frame);
+      } else if (!(ev.event === "THANKS" && left.length)) this.shopSay(ev.event, ev.target, faces, frame);
+    }
+    if (left.length) this.leftBehindAlert(left);
+    if (leftOn) {
+      // 拿在人身上的不算（剩下的人是店員）
+      const persons = objects.filter((o) => o.cls === PERSON);
+      const items = [];
+      for (const o of objects) {
+        const name = o.cls === PERSON ? null : labelName(o.cls);
+        if (!name || !BELONGINGS.has(name)) continue;
+        const x = (o.left + o.right) / 2, y = (o.top + o.bottom) / 2;
+        if (!persons.some((p) => x >= p.left && x <= p.right && y >= p.top && y <= p.bottom)) items.push({ name, x, y });
+      }
+      sh.left.frame(now, sh.stable, items);
     }
     if (before > 0 && sh.stable === 0) this.guestLangAt = 0;   // 客人都走了（謝謝光臨說完）：換回中文
+    this.noStaffTick(now, sh.stable);
+    this.announceTick(now, sh.stable);
+  }
+
+  /** 客人忘了東西：跟客人說、門口叮咚、推播給店員 */
+  leftBehindAlert(items) {
+    const lang = this.guestLang(), text = PHRASES.leftBehind(lang, items);
+    speaker.say(text, false, true, lang);
+    playChime();
+    this.ui.onGesture?.("🧳 " + text);
+    if (settings.pushEnabled && settings.pushTopic) {
+      const t = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
+      push("🧳 客人可能忘了東西", `${items.join("、")}（${t}，客人剛離開）`, "luggage").catch(() => {});
+    }
+  }
+
+  /** 櫃台沒人：有客人、但一段時間沒看到店員（登記的家人）→ 叮咚、跟客人說、推播 */
+  noStaffTick(now, n) {
+    if (settings.voiceShopNoStaff === false || !this.faceDb.count()) return;
+    if (!n) { this.waitSince = 0; this.noStaffDone = false; return; }
+    if (!this.waitSince) this.waitSince = now;
+    const staffAt = Math.max(0, ...this.familySeen.values());
+    if (now - staffAt < 3000) { this.noStaffDone = false; return; }   // 店員在：重新算
+    const from = Math.max(this.waitSince, staffAt);
+    if (this.noStaffDone || now - from < (settings.voiceShopNoStaffSec || 60) * 1000 || now - (this.noStaffAt ?? -1e9) < 180000) return;
+    this.noStaffDone = true; this.noStaffAt = now;
+    this.lastStaffCall = Date.now();   // 客人接著說「找店員」不用再叫一次
+    const lang = this.guestLang(), sec = Math.round((now - from) / 1000);
+    playChime();
+    speaker.say(PHRASES.staffComing(lang), false, true, lang);
+    this.ui.onGesture?.(`🙋 櫃台沒人：客人等了 ${sec} 秒`);
+    if (settings.pushEnabled && settings.pushTopic) {
+      const t = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
+      push("🙋 櫃台沒人", `有 ${n} 位客人等了 ${sec} 秒，沒看到店員（${t}${lang !== "zh" ? "，說" + LANGS[lang] : ""}）`, "raising_hand").catch(() => {});
+    }
+  }
+
+  /** 定時廣播、打烊前提醒（有客人才念） */
+  announceTick(now, n) {
+    if (!n) { this.presentSince = 0; return; }
+    if (!this.presentSince) this.presentSince = now;
+    if (this.shopClosed() || speaker.busy()) return;
+    if (settings.voiceShopLastCall !== false && settings.voiceShopHours) {
+      const d = new Date(), minute = d.getHours() * 60 + d.getMinutes(), close = parseHm(settings.voiceShopClose || "21:00");
+      const today = d.toDateString();
+      if (close !== null && parseHm(settings.voiceShopOpen || "09:00") !== close && this.lastCallDay !== today) {
+        const diff = (close - minute + 1440) % 1440;
+        if (diff >= 1 && diff <= 10) {
+          this.lastCallDay = today;
+          const lang = this.guestLang(), text = PHRASES.lastCall("zh", diff);
+          speaker.say(text, false, true, "zh");
+          if (lang !== "zh") speaker.say(PHRASES.lastCall(lang, diff), false, true, lang);
+          this.ui.onGesture?.("📢 " + text);
+          return;
+        }
+      }
+    }
+    if (!settings.voiceShopAnnounce || now - this.presentSince < 20000) return;
+    if (this.announceAt && now - this.announceAt < (settings.voiceShopAnnounceMin || 30) * 60000) return;
+    const lines = (settings.voiceShopAnnounceText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+    if (!lines.length) return;
+    this.announceIdx = this.announceIdx || 0;
+    const text = lines[this.announceIdx++ % lines.length];
+    this.announceAt = now;
+    speaker.say(text, false, true);
+    this.ui.onGesture?.("📢 " + text);
   }
 
   // ---- 外語接待：聽到客人說英日韓就換那個語言（10 分鐘沒再聽到、或客人都走了就換回中文） ----
@@ -789,6 +873,9 @@ export class Engine {
       "照下面的店家資料回答，資料裡沒有的就說不確定、請客人問店員，不要編。客人要找店員、要結帳、需要幫忙 → action 給 CALL_STAFF。" +
       "外國客人用英語、日語、韓語問，就用同樣的語言回答（店家資料是中文也要翻成客人的語言）。\n" +
       this.customers.summary() + "\n";
+    const here = settings.voiceShopRegulars !== false ? (this.regularsHere || []).slice(0, 5) : [];
+    if (here.length) s += "鏡頭前的熟客（可以親切地稱呼、參考備註，但不要把備註直接念出來）：" +
+      here.map((c) => `${labelOf(c)}（第 ${c.visits} 次來${c.note ? "，備註：" + c.note : ""}）`).join("；") + "\n";
     const info = (settings.voiceShopInfo || "").trim();
     if (info) s += "店家資料：\n" + info;
     return s.trim();
@@ -796,10 +883,11 @@ export class Engine {
 
   /** 熟客這次來店第一次看到：門口「叮咚」、推播給店員（每次來店一次） */
   regularArrived(c) {
-    if (c.visits < (settings.voiceShopNotifyVisits || 3) && !c.name) return;
+    if (c.visits < (settings.voiceShopNotifyVisits || 3) && !c.name && !c.note) return;
     if (c.visits < REGULAR_VISITS) return;
     if (settings.voiceShopChime !== false) playChime();
-    const text = regularText(c, settings.voiceShopNotifyName !== false ? labelOf(c) : `客人 #${c.id}`);
+    const named = settings.voiceShopNotifyName !== false;
+    const text = regularText(c, named ? labelOf(c) : `客人 #${c.id}`) + (named && c.note ? "。備註：" + c.note : "");
     this.ui.onGesture?.("⭐ " + text);
     if (settings.voiceShopNotify !== false && settings.pushEnabled && settings.pushTopic)
       push("⭐ 熟客到店", text, "star").catch((e) => console.warn("推播失敗", e));

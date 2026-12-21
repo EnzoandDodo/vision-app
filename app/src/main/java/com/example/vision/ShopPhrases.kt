@@ -69,4 +69,46 @@ object ShopPhrases {
         "ko" -> if (already) "직원이 곧 갈 거예요. 잠시만 기다려 주세요." else "네, 직원을 불렀습니다. 잠시만 기다려 주세요."
         else -> if (already) "已經通知店員了，請稍等一下" else "好的，已經幫您通知店員，請稍等一下"
     }
+
+    /** 隨身物品的外語名稱（忘了東西提醒用） */
+    private val ITEMS = mapOf(
+        "背包" to Triple("backpack", "リュック", "배낭"), "雨傘" to Triple("umbrella", "傘", "우산"),
+        "手提包" to Triple("bag", "バッグ", "가방"), "行李箱" to Triple("suitcase", "スーツケース", "여행가방"),
+        "筆電" to Triple("laptop", "ノートパソコン", "노트북"), "手機" to Triple("phone", "スマホ", "휴대폰"),
+        "書" to Triple("book", "本", "책"), "鑰匙" to Triple("keys", "鍵", "열쇠"), "眼鏡" to Triple("glasses", "メガネ", "안경"),
+        "太陽眼鏡" to Triple("sunglasses", "サングラス", "선글라스"), "錢包" to Triple("wallet", "財布", "지갑"),
+        "手錶" to Triple("watch", "時計", "시계"), "耳機" to Triple("headphones", "ヘッドホン", "헤드폰"),
+        "無線耳機" to Triple("earbuds", "イヤホン", "이어폰"), "行動電源" to Triple("power bank", "モバイルバッテリー", "보조배터리"),
+        "帽子" to Triple("hat", "帽子", "모자"), "外套" to Triple("jacket", "上着", "외투"), "平板" to Triple("tablet", "タブレット", "태블릿"),
+        "相機" to Triple("camera", "カメラ", "카메라"), "保溫瓶" to Triple("bottle", "水筒", "보온병"),
+    )
+
+    private fun item(lang: String, n: String) = ITEMS[n]?.let { when (lang) { "en" -> it.first; "ja" -> it.second; "ko" -> it.third; else -> n } } ?: n
+
+    /** 客人離開時：「謝謝光臨，您的手機好像忘了拿喔」 */
+    fun leftBehind(lang: String, items: List<String>): String {
+        val l = items.take(3).map { item(lang, it) }
+        return when (lang) {
+            "en" -> "Excuse me, you may have left your ${l.joinToString(" and ")} behind!"
+            "ja" -> "お客様、${l.joinToString("と")}のお忘れ物はございませんか？"
+            "ko" -> "손님, ${l.joinToString(", ")} 두고 가신 것 같아요!"
+            else -> "謝謝光臨，您的${l.joinToString("、")}好像忘了拿喔"
+        }
+    }
+
+    /** 客人等了一段時間、櫃台沒有店員 */
+    fun staffComing(lang: String) = when (lang) {
+        "en" -> "Welcome! A staff member will be with you shortly."
+        "ja" -> "ただいまスタッフが参りますので、少々お待ちください。"
+        "ko" -> "직원이 곧 올 거예요. 잠시만 기다려 주세요."
+        else -> "請稍等一下，店員馬上就來"
+    }
+
+    /** 打烊前提醒（minutes 分鐘後打烊） */
+    fun lastCall(lang: String, minutes: Int) = when (lang) {
+        "en" -> "We will be closing in $minutes minutes. Thank you for visiting!"
+        "ja" -> "まもなく閉店のお時間です。本日はご来店ありがとうございました。"
+        "ko" -> "곧 영업을 마칠 예정입니다. 방문해 주셔서 감사합니다."
+        else -> "各位貴賓您好，本店將在 $minutes 分鐘後打烊，謝謝您的光臨"
+    }
 }

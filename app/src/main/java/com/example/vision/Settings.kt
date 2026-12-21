@@ -192,6 +192,32 @@ class VoiceSettings(context: Context) {
         get() = prefs.getBoolean("voice_shop_welcome_en", false)
         set(v) = prefs.edit().putBoolean("voice_shop_welcome_en", v).apply()
 
+    /** 客人都離開時，畫面上多了他們的手機、包包、雨傘… → 提醒客人、推播店員 */
+    var shopLeftBehind: Boolean
+        get() = prefs.getBoolean("voice_shop_left_behind", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_left_behind", v).apply()
+    /** 櫃台沒人：有客人、但一段時間沒看到店員（登記的家人）→ 叮咚＋推播 */
+    var shopNoStaff: Boolean
+        get() = prefs.getBoolean("voice_shop_no_staff", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_no_staff", v).apply()
+    var shopNoStaffSec: Int
+        get() = prefs.getInt("voice_shop_no_staff_sec", 60)
+        set(v) = prefs.edit().putInt("voice_shop_no_staff_sec", v).apply()
+    /** 定時廣播：有客人時每隔幾分鐘念一句（每行一句，輪流念） */
+    var shopAnnounce: Boolean
+        get() = prefs.getBoolean("voice_shop_announce", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_announce", v).apply()
+    var shopAnnounceText: String
+        get() = prefs.getString("voice_shop_announce_text", "") ?: ""
+        set(v) = prefs.edit().putString("voice_shop_announce_text", v.take(1000)).apply()
+    var shopAnnounceMin: Int
+        get() = prefs.getInt("voice_shop_announce_min", 30)
+        set(v) = prefs.edit().putInt("voice_shop_announce_min", v).apply()
+    /** 打烊前 10 分鐘提醒客人（要設定營業時間） */
+    var shopLastCall: Boolean
+        get() = prefs.getBoolean("voice_shop_last_call", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_last_call", v).apply()
+
     /** 商店模式：客人待了 1 分鐘主動問「需要幫忙嗎」 */
     var shopCare: Boolean
         get() = prefs.getBoolean("voice_shop_care", true)

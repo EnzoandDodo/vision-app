@@ -63,6 +63,9 @@ class ShopGreeter {
     class Pending(val at: Long, val targetId: Int)
     var pending: Pending? = null
 
+    /** 客人忘了東西（這個鏡頭的） */
+    val left = LeftBehind()
+
     /** 現在畫面上有幾個客人（穩定後的） */
     val count: Int get() = stable
 

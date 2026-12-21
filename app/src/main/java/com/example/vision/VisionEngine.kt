@@ -228,6 +228,9 @@ class VisionEngine(private val context: Context) : Closeable {
                 if (seen.size == 1) custOf[seen[0].trackId]?.let { it.lang = guestLang; heardLangAt = 0L }
             } else heardLangAt = 0L
             if (custSeenAt.size > 300) { custSeenAt.clear(); custOf.clear() }
+            // 鏡頭前（10 秒內）的熟客：給 AI 看（名字、備註）
+            regularsHere = custOf.entries.filter { now - (custSeenAt[it.key] ?: 0L) < 10_000L && it.value.visits >= Customers.REGULAR_VISITS }
+                .map { it.value }.distinct()
             if (now - custSweepAt > 60_000L) { custSweepAt = now; customers.sweep() }
         }
         // 等著看清楚臉再歡迎：認出是店員就不說；看到臉就看是不是熟客；最多等 1.5 秒
@@ -241,15 +244,118 @@ class VisionEngine(private val context: Context) : Closeable {
             }
         }
         val before = sh.count
-        sh.update(now, objects, faces)?.let { (ev, who) ->
-            if (ev == ShopGreeter.Event.WELCOME && regulars && who != null) {
+        val ev = sh.update(now, objects, faces)
+        // 客人都走了：看有沒有忘了東西（有就說「您的手機好像忘了拿喔」代替謝謝光臨）
+        val left = if (voice.shopLeftBehind && before > 0 && sh.count == 0) sh.left.left(now) else emptyList()
+        ev?.let { (e, who) ->
+            if (e == ShopGreeter.Event.WELCOME && regulars && who != null) {
                 val f = faceIn(who, faces)
                 if (f?.embedding != null) welcome(who, faces, bitmap, rotation, custOf[f.trackId])
                 else if (f?.state != FaceLabel.State.KNOWN) sh.pending = ShopGreeter.Pending(now, who.id)
-            } else shopSay(ev, who, faces, bitmap, rotation)
+            } else if (!(e == ShopGreeter.Event.THANKS && left.isNotEmpty())) shopSay(e, who, faces, bitmap, rotation)
+        }
+        if (left.isNotEmpty()) leftBehindAlert(left)
+        if (voice.shopLeftBehind) {
+            // 拿在人身上的不算（剩下的人是店員）
+            val persons = objects.filter { it.cls == Labels.PERSON }
+            val items = objects.mapNotNull { o ->
+                if (o.cls == Labels.PERSON) return@mapNotNull null
+                val n = Labels.name(o.cls)
+                if (n !in LeftBehind.BELONGINGS) return@mapNotNull null
+                val cx = (o.left + o.right) / 2; val cy = (o.top + o.bottom) / 2
+                if (persons.any { p -> cx >= p.left && cx <= p.right && cy >= p.top && cy <= p.bottom }) null else Triple(n, cx, cy)
+            }
+            sh.left.frame(now, sh.count, items)
         }
         if (before > 0 && sh.count == 0) guestLangAt = 0L      // 客人都走了（謝謝光臨說完）：換回中文
+        if (sh === shop) {
+            val n = shop.count + (second?.takeIf { secondOn }?.shop?.count ?: 0)
+            noStaffTick(now, n)
+            announceTick(now, n)
+        }
     }
+
+    /** 客人忘了東西：跟客人說、門口叮咚、推播給店員 */
+    private fun leftBehindAlert(items: List<String>) {
+        val lang = guestLang()
+        val text = ShopPhrases.leftBehind(lang, items)
+        speaker.say(text, force = true, lang = lang)
+        Chime.play()
+        listener?.onGesture("🧳 $text")
+        if (more.pushEnabled && more.pushTopic.isNotBlank()) {
+            val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
+            notifier.push("🧳 客人可能忘了東西", "${items.joinToString("、")}（$t，客人剛離開）", "luggage")
+        }
+    }
+
+    // ---- 櫃台沒人：有客人、但一段時間沒看到店員（登記的家人） ----
+    private var waitSince = 0L
+    private var noStaffAt = 0L
+    private var noStaffDone = false
+
+    private fun noStaffTick(now: Long, n: Int) {
+        if (!voice.shopNoStaff || faceDb.count() == 0) return
+        if (n == 0) { waitSince = 0L; noStaffDone = false; return }
+        if (waitSince == 0L) waitSince = now
+        val staffAt = familySeen.values.maxOrNull() ?: 0L
+        if (now - staffAt < 3_000L) { noStaffDone = false; return }     // 店員在：重新算
+        val from = maxOf(waitSince, staffAt)
+        if (noStaffDone || now - from < voice.shopNoStaffSec * 1000L || now - noStaffAt < 3 * 60_000L) return
+        noStaffDone = true; noStaffAt = now
+        lastStaffCall = now                      // 客人接著說「找店員」不用再叫一次
+        val lang = guestLang()
+        val text = ShopPhrases.staffComing(lang)
+        Chime.play()
+        speaker.say(text, force = true, lang = lang)
+        val sec = (now - from) / 1000
+        listener?.onGesture("🙋 櫃台沒人：客人等了 $sec 秒")
+        if (more.pushEnabled && more.pushTopic.isNotBlank()) {
+            val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
+            val l = if (lang != "zh") "，說${ShopPhrases.LANGS[lang]}" else ""
+            notifier.push("🙋 櫃台沒人", "有 $n 位客人等了 $sec 秒，沒看到店員（$t$l）", "raising_hand")
+        }
+    }
+
+    // ---- 定時廣播、打烊前提醒（有客人才念） ----
+    private var presentSince = 0L
+    private var announceAt = 0L
+    private var announceIdx = 0
+    private var lastCallDay = ""
+
+    private fun announceTick(now: Long, n: Int) {
+        if (n == 0) { presentSince = 0L; return }
+        if (presentSince == 0L) presentSince = now
+        if (shopClosed() || speaker.busy()) return
+        if (voice.shopLastCall && voice.shopHours) {
+            val cal = java.util.Calendar.getInstance()
+            val minute = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+            val close = ShopGreeter.parseHm(voice.shopClose)
+            val today = Customers.day(System.currentTimeMillis())
+            if (close != null && voice.shopOpen.trim() != voice.shopClose.trim() && lastCallDay != today) {
+                val diff = (close - minute + 24 * 60) % (24 * 60)
+                if (diff in 1..10) {
+                    lastCallDay = today
+                    val lang = guestLang()
+                    val text = ShopPhrases.lastCall("zh", diff)
+                    speaker.say(text, force = true, lang = "zh")
+                    if (lang != "zh") speaker.say(ShopPhrases.lastCall(lang, diff), force = true, lang = lang)
+                    listener?.onGesture("📢 $text")
+                    return
+                }
+            }
+        }
+        if (!voice.shopAnnounce || now - presentSince < 20_000L) return
+        if (announceAt != 0L && now - announceAt < voice.shopAnnounceMin * 60_000L) return
+        val lines = voice.shopAnnounceText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return
+        val text = lines[announceIdx % lines.size]
+        announceIdx++; announceAt = now
+        speaker.say(text, force = true)
+        listener?.onGesture("📢 $text")
+    }
+
+    /** 現在鏡頭前的熟客（給 AI；分析執行緒更新） */
+    @Volatile private var regularsHere: List<Customers.Customer> = emptyList()
 
     // ---- 營業時間：打烊報告、打烊後變保全 ----
     private var hoursCheckAt = 0L
@@ -318,13 +424,18 @@ class VisionEngine(private val context: Context) : Closeable {
             "照下面的店家資料回答，資料裡沒有的就說不確定、請客人問店員，不要編。客人要找店員、要結帳、需要幫忙 → action 給 CALL_STAFF。" +
             "外國客人用英語、日語、韓語問，就用同樣的語言回答（店家資料是中文也要翻成客人的語言）。\n")
         sb.append(customers.summary()).append('\n')
+        if (voice.shopRegulars) regularsHere.takeIf { it.isNotEmpty() }?.let { rs ->
+            sb.append("鏡頭前的熟客（可以親切地稱呼、參考備註，但不要把備註直接念出來）：")
+            sb.append(rs.take(5).joinToString("；") { c -> "${c.label}（第 ${c.visits} 次來${if (c.note.isNotEmpty()) "，備註：${c.note}" else ""}）" })
+            sb.append('\n')
+        }
         voice.shopInfo.trim().takeIf { it.isNotEmpty() }?.let { sb.append("店家資料：\n").append(it) }
         return sb.toString().trimEnd()
     }
 
     /** 熟客這次來店第一次看到：門口「叮咚」、推播給店員（每次來店一次） */
     private fun regularArrived(c: Customers.Customer) {
-        if (c.visits < voice.shopNotifyVisits && c.name.isEmpty()) return
+        if (c.visits < voice.shopNotifyVisits && c.name.isEmpty() && c.note.isEmpty()) return
         if (c.visits < Customers.REGULAR_VISITS) return
         if (voice.shopChime) Chime.play()
         val who = if (voice.shopNotifyName) c.label else "客人 #${c.id}"
@@ -339,7 +450,8 @@ class VisionEngine(private val context: Context) : Closeable {
         if (c.prevSeen > 0) parts += "上次 " + java.text.SimpleDateFormat("M/d", java.util.Locale.TAIWAN).format(java.util.Date(c.prevSeen))
         val done = c.visits - 1                       // 這次還沒結束，平均用之前幾次
         if (done > 0 && c.totalMs > 0) parts += "平均待 ${(c.totalMs / done / 60_000L).coerceAtLeast(1)} 分鐘"
-        return "$who 到店（${parts.joinToString("，")}）"
+        val note = if (c.note.isNotEmpty() && voice.shopNotifyName) "。備註：${c.note}" else ""
+        return "$who 到店（${parts.joinToString("，")}）$note"
     }
 
     /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */

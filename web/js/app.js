@@ -678,21 +678,23 @@ async function regularsSheet() {
   const fmt = (t) => new Date(t).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
   listSheet(`🛎️ 熟客名單（${list.length} 位）`, list.length ? list.map((x) => ({
     label: labelOf(x) + (x.gender ? `（${x.gender}）` : ""),
-    sub: `來了 ${x.visits} 次，上次 ${fmt(x.lastSeen)}` + (x.totalMs > 0 ? `，平均待 ${Math.max(1, Math.floor(x.totalMs / x.visits / 60000))} 分鐘` : ""),
+    sub: `來了 ${x.visits} 次，上次 ${fmt(x.lastSeen)}` + (x.totalMs > 0 ? `，平均待 ${Math.max(1, Math.floor(x.totalMs / x.visits / 60000))} 分鐘` : "") + (x.note ? `　📝 ${x.note}` : ""),
     onClick: () => regularSheet(x),
   })) : [{ label: `（還沒有熟客，共記得 ${c.count()} 位客人）` }], [
     ...(c.count() ? [{ label: "全部刪除", kind: "danger", onClick: () => confirmSheet(`刪除所有客人的臉部特徵（${c.count()} 位）？`, "來客統計會留著。刪除後無法復原。", "刪除", () => { c.clearCustomers(); toast("已刪除"); }) }] : []),
     { label: "關閉" },
-  ], h("p", { class: "note" }, `商店模式打開「認得熟客」時，客人的臉部特徵會自動記下來（不存照片），同一位客人隔 30 分鐘以上再來算來第二次，之後會說「歡迎再次光臨」；取了名字會叫名字（例如「王先生」）。全部加密存在這個瀏覽器，${KEEP_DAYS} 天沒來自動刪掉。看錯難免（長得像、戴口罩）。建議在店裡貼告示，告知有使用影像辨識。點一位可以取名字或刪除。`));
+  ], h("p", { class: "note" }, `商店模式打開「認得熟客」時，客人的臉部特徵會自動記下來（不存照片），同一位客人隔 30 分鐘以上再來算來第二次，之後會說「歡迎再次光臨」；取了名字會叫名字（例如「王先生」）。全部加密存在這個瀏覽器，${KEEP_DAYS} 天沒來自動刪掉。看錯難免（長得像、戴口罩）。建議在店裡貼告示，告知有使用影像辨識。點一位可以取名字、寫備註或刪除。`));
 }
 
 function regularSheet(x) {
   const c = engine.customers;
   const name = h("input", { type: "text", placeholder: "例如：王先生、陳小姐（空白＝不叫名字）", maxlength: 12, value: x.name || "" });
-  sheet(labelOf(x), [h("p", {}, "名字"), name], [
+  const note = h("input", { type: "text", placeholder: "例如：喜歡無糖、常買拿鐵、對花生過敏", maxlength: 100, value: x.note || "" });
+  sheet(labelOf(x), [h("p", {}, "名字"), name, h("p", {}, "📝 備註"), note,
+    h("p", { class: "note" }, "備註會寫在熟客到店的推播裡（「推播寫客人名字」關掉時不寫）；這位客人在鏡頭前時，備註也會和問題一起送給雲端 AI，讓助理參考（不會直接念出來）。加密存在這個瀏覽器。")], [
     { label: "刪除", kind: "danger", onClick: () => confirmSheet(`刪除${labelOf(x)}的臉部特徵？`, "刪除後無法復原。", "刪除", () => { c.remove(x.id); toast("已刪除"); regularsSheet(); }) },
     { label: "取消", onClick: regularsSheet },
-    { label: "儲存", kind: "primary", onClick: () => { c.rename(x.id, name.value); toast("已儲存"); regularsSheet(); } },
+    { label: "儲存", kind: "primary", onClick: () => { c.rename(x.id, name.value); c.setNote(x.id, note.value); toast("已儲存"); regularsSheet(); } },
   ]);
 }
 
@@ -707,6 +709,24 @@ function shopInfoSheet() {
   ], [{ label: "取消" }, { label: "儲存", kind: "primary", onClick: () => { settings.voiceShopInfo = box.value.slice(0, 2000); toast("已儲存"); } }]);
 }
 
+/** 定時廣播：有客人時每隔幾分鐘念一句（每行一句，輪流） */
+function shopAnnounceSheet() {
+  const box = h("textarea", { rows: 6, maxlength: 1000, style: "width:100%;box-sizing:border-box",
+    placeholder: "例如：\n今日特價：拿鐵第二杯半價\n加入會員，消費滿 500 送 50 元折價券\nWe have free Wi-Fi. Please ask our staff for the password." });
+  box.value = settings.voiceShopAnnounceText || "";
+  sheet("📢 定時廣播", [
+    toggleRow("定時廣播", "有客人待了 20 秒以上才念，沒客人不念；打烊後不念", !!settings.voiceShopAnnounce, (v) => { settings.voiceShopAnnounce = v; }),
+    h("div", { class: "row" }, h("div", { class: "label" }, "每隔多久念一句"),
+      pick([[10, "10 分鐘"], [15, "15 分鐘"], [30, "30 分鐘"], [60, "1 小時"]], settings.voiceShopAnnounceMin || 30, (v) => { settings.voiceShopAnnounceMin = Number(v); })),
+    h("p", {}, "要念的話，每行一句，輪流念（英日韓的句子會用那個語言的聲音念）"), box,
+    h("p", { class: "note" }, "打烊前 10 分鐘提醒在「營業時間」裡設定。"),
+  ], [
+    { label: "試聽第一句", keepOpen: true, onClick: () => { const t = box.value.split("\n").map((s) => s.trim()).find(Boolean); if (t) { speaker.unlock?.(); speaker.say(t, false, true); } else toast("還沒有要念的話"); } },
+    { label: "取消" },
+    { label: "儲存", kind: "primary", onClick: () => { settings.voiceShopAnnounceText = box.value.slice(0, 1000); toast("已儲存"); } },
+  ]);
+}
+
 /** 營業時間：打烊推播報告、打烊後變保全 */
 function shopHoursSheet() {
   const open = h("input", { type: "time", value: (settings.voiceShopOpen || "09:00").padStart(5, "0") });
@@ -717,6 +737,7 @@ function shopHoursSheet() {
     h("p", {}, "開店時間"), open,
     h("p", {}, "打烊時間（營業到半夜就填 02:00）"), close,
     toggleRow("打烊時推播今日來客報告", "例如「12/21 來客 58 位（新客 21、回頭客 9），平均停留 12 分鐘；最忙 12～13 點」", settings.voiceShopReport !== false, (v) => { settings.voiceShopReport = v; }),
+    toggleRow("📢 打烊前 10 分鐘提醒客人", "有客人時說「各位貴賓您好，本店將在 10 分鐘後打烊」（外國客人再用他的語言說一次）", settings.voiceShopLastCall !== false, (v) => { settings.voiceShopLastCall = v; }),
     toggleRow("打烊後自動變保全", "打烊時打開陌生人警報（推播通知），開店時關掉陌生人警報、恢復接待", settings.voiceShopGuard !== false, (v) => { settings.voiceShopGuard = v; }),
     h("p", { class: "note" }, "推播用「推播到家人手機（ntfy）」的頻道，要先打開。這個網頁要一直開著才會切換。現在：" + now),
   ], [
@@ -986,7 +1007,12 @@ function showSettings() {
     tg("voiceShopForeign", "　🌏 外語接待（英語、日語、韓語）", "聽到客人說英語、日語、韓語，就用同樣的語言說謝謝光臨、主動關心、叫店員；AI 助理也用那個語言回答；熟客下次來直接用他的語言歡迎。要打開字幕。外語用 Gemini 雲端聲音最自然；沒開就用瀏覽器那個語言的聲音"),
     tg("voiceShopWelcomeEn", "　歡迎時加說英文「Welcome!」", "中文歡迎之後再說一句英文（外國客人多的店）"),
     tg("voiceShopCallStaff", "　🙋 客人可以叫店員", "客人說「找店員」「結帳」「有人在嗎」→ 門口叮咚＋推播給店員。要打開字幕；開了 AI 回覆由 AI 判斷，沒開就聽這些詞"),
+    tg("voiceShopLeftBehind", "　🧳 客人忘了東西提醒", "客人都離開時，畫面上多了客人來之前沒有的手機、包包、雨傘、筆電…（錢包、鑰匙、眼鏡要在「自訂物品」選了才認得）→ 說「您的手機好像忘了拿喔」、叮咚、推播給店員。店裡本來就放著的東西不算；鏡頭要看得到桌面、櫃台"),
+    tg("voiceShopNoStaff", "　🙋 櫃台沒人提醒", "有客人、但一段時間沒看到店員（要把店員登記成「家人」，臉要被認出來）→ 跟客人說「請稍等，店員馬上就來」、叮咚、推播給店員。沒登記任何家人時不提醒"),
+    h("div", { class: "row" }, h("div", { class: "label" }, "　客人等多久沒看到店員就提醒"),
+      pick([[30, "30 秒"], [60, "1 分鐘"], [120, "2 分鐘"], [300, "5 分鐘"]], settings.voiceShopNoStaffSec || 60, (v) => { settings.voiceShopNoStaffSec = Number(v); })),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopInfoSheet }, "🏪 店家資料（客人問答）"), h("button", { class: "btn", onclick: shopHoursSheet }, "🕘 營業時間")),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopAnnounceSheet }, "📢 定時廣播")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: regularsSheet }, "🛎️ 熟客名單"), h("button", { class: "btn", onclick: shopStatsSheet }, "📊 來客統計")),
     tg("voicePets", "登記的寵物出現時唸名字"),
     tg("voiceAlerts", "警報、找到東西時唸出來"),

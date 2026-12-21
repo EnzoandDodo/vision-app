@@ -557,12 +557,12 @@ class MainActivity : AppCompatActivity() {
         ui.title("🛎️ 熟客名單（${list.size} 位）")
         ui.note("商店模式打開「認得熟客」時，客人的臉部特徵會自動記下來（不存照片），同一位客人隔 30 分鐘以上再來算來第二次，" +
             "之後會說「歡迎再次光臨」；取了名字會叫名字（例如「王先生」）。全部只存在這支手機，${Customers.KEEP_DAYS} 天沒來自動刪掉。" +
-            "看錯難免（長得像、戴口罩）。建議在店裡貼告示，告知有使用影像辨識。點一位可以取名字或刪除。")
+            "看錯難免（長得像、戴口罩）。建議在店裡貼告示，告知有使用影像辨識。點一位可以取名字、寫備註或刪除。")
         if (list.isEmpty()) ui.note("還沒有熟客（共記得 ${c.count()} 位客人）。")
         val fmt = java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.TAIWAN)
         for (x in list) {
             val avg = if (x.visits > 0 && x.totalMs > 0) "，平均待 ${(x.totalMs / x.visits / 60_000L).coerceAtLeast(1)} 分鐘" else ""
-            ui.item(x.label + (x.gender?.let { "（$it）" } ?: ""), "來了 ${x.visits} 次，上次 ${fmt.format(java.util.Date(x.lastSeen))}$avg") {
+            ui.item(x.label + (x.gender?.let { "（$it）" } ?: ""), "來了 ${x.visits} 次，上次 ${fmt.format(java.util.Date(x.lastSeen))}$avg" + (if (x.note.isNotEmpty()) "\n📝 ${x.note}" else "")) {
                 ui.dismiss(); showRegular(x)
             }
         }
@@ -577,13 +577,16 @@ class MainActivity : AppCompatActivity() {
     private fun showRegular(x: Customers.Customer) {
         val e = requireEngine() ?: return
         var name = x.name
+        var note = x.note
         val ui = SheetUi(this)
         ui.title(x.label)
         ui.field("名字（例如：王先生、陳小姐；空白＝不叫名字）", x.name, "王先生", afterChangeText { name = it })
+        ui.field("📝 備註（例如：喜歡無糖、常買拿鐵、對花生過敏）", x.note, "喜歡無糖", afterChangeText { note = it })
+        ui.note("備註會寫在熟客到店的推播裡（「推播寫客人名字」關掉時不寫）；這位客人在鏡頭前時，備註也會和問題一起送給雲端 AI，讓助理參考（不會直接念出來）。只存在這支手機。")
         ui.show(
             SheetUi.Btn("刪除", SheetUi.Kind.DANGER) { confirmDelete("${x.label}的臉部特徵") { e.customers.remove(x.id); showRegulars() } },
             SheetUi.Btn("取消") { showRegulars() },
-            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { e.customers.rename(x.id, name); showRegulars() },
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { e.customers.rename(x.id, name); e.customers.setNote(x.id, note); showRegulars() },
         )
     }
 
@@ -604,6 +607,32 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /** 定時廣播：有客人時每隔幾分鐘念一句（每行一句，輪流） */
+    private fun showShopAnnounce() {
+        val e = requireEngine() ?: return
+        val ui = SheetUi(this)
+        ui.title("📢 定時廣播")
+        ui.toggle("定時廣播", "有客人待了 20 秒以上才念，沒客人不念；打烊後不念", { voice.shopAnnounce }) { voice.shopAnnounce = it }
+        ui.note("每隔多久念一句：")
+        val opts = intArrayOf(10, 15, 30, 60)
+        ui.choice("10 分鐘", "15 分鐘", "30 分鐘", "1 小時", selected = opts.indexOf(voice.shopAnnounceMin).coerceAtLeast(2))
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopAnnounceMin = opts[i] } }
+        ui.note("要念的話，每行一句，輪流念（英日韓的句子會用那個語言的聲音念）：")
+        val box = ui.input("例如：\n今日特價：拿鐵第二杯半價\n加入會員，消費滿 500 送 50 元折價券\nWe have free Wi-Fi. Please ask our staff for the password.",
+            voice.shopAnnounceText)
+        box.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        box.minLines = 5
+        box.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        ui.note("打烊前 10 分鐘提醒在「營業時間」裡設定。")
+        ui.show(
+            SheetUi.Btn("試聽第一句") {
+                box.text.toString().lines().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.let { e.speaker.say(it, force = true) } ?: toast("還沒有要念的話")
+            },
+            SheetUi.Btn("取消"),
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { voice.shopAnnounceText = box.text.toString(); toast("已儲存") },
+        )
+    }
+
     /** 營業時間：打烊推播報告、打烊後變保全 */
     private fun showShopHours() {
         val e = requireEngine() ?: return
@@ -614,6 +643,7 @@ class MainActivity : AppCompatActivity() {
         ui.field("開店時間（例如 9:00）", open, "09:00", afterChangeText { open = it })
         ui.field("打烊時間（例如 21:00；營業到半夜填 2:00）", close, "21:00", afterChangeText { close = it })
         ui.toggle("打烊時推播今日來客報告", "例如「12/21 來客 58 位（新客 21、回頭客 9），平均停留 12 分鐘；最忙 12～13 點」", { voice.shopReport }) { voice.shopReport = it }
+        ui.toggle("📢 打烊前 10 分鐘提醒客人", "有客人時說「各位貴賓您好，本店將在 10 分鐘後打烊」（外國客人再用他的語言說一次）", { voice.shopLastCall }) { voice.shopLastCall = it }
         ui.toggle("打烊後自動變保全", "打烊時打開陌生人警報（推播通知），開店時關掉陌生人警報、恢復接待", { voice.shopGuard }) { voice.shopGuard = it }
         ui.note("推播用「推播到家人手機（ntfy）」的頻道，要先打開。現在：" + if (!voice.shopHours) "沒設定營業時間" else if (e.shopClosed()) "已打烊" else "營業中")
         ui.show(
@@ -1039,7 +1069,19 @@ class MainActivity : AppCompatActivity() {
                 "外語用 Gemini 雲端聲音最自然；沒開就用手機內建的那個語言的聲音（手機要有安裝）",
             { voice.shopForeign }) { voice.shopForeign = it }
         ui.toggle("　歡迎時加說英文「Welcome!」", "中文歡迎之後再說一句英文（外國客人多的店）", { voice.shopWelcomeEn }) { voice.shopWelcomeEn = it }
+        ui.toggle("　🧳 客人忘了東西提醒",
+            "客人都離開時，畫面上多了客人來之前沒有的手機、包包、雨傘、筆電…（錢包、鑰匙、眼鏡要在「自訂物品」選了才認得）→ 說「您的手機好像忘了拿喔」、叮咚、推播給店員。" +
+                "店裡本來就放著的東西不算；鏡頭要看得到桌面、櫃台",
+            { voice.shopLeftBehind }) { voice.shopLeftBehind = it }
+        ui.toggle("　🙋 櫃台沒人提醒",
+            "有客人、但一段時間沒看到店員（要把店員登記成「家人」，臉要被認出來）→ 跟客人說「請稍等，店員馬上就來」、叮咚、推播給店員。沒登記任何家人時不提醒",
+            { voice.shopNoStaff }) { voice.shopNoStaff = it }
+        ui.note("　客人等多久沒看到店員就提醒：")
+        val waitOpts = intArrayOf(30, 60, 120, 300)
+        ui.choice("30 秒", "1 分鐘", "2 分鐘", "5 分鐘", selected = waitOpts.indexOf(voice.shopNoStaffSec).coerceAtLeast(1))
+            .forEachIndexed { i, rb -> rb.setOnCheckedChangeListener { _, on -> if (on) voice.shopNoStaffSec = waitOpts[i] } }
         ui.buttons(ui.button("🏪 店家資料（客人問答）") { ui.dismiss(); showShopInfo() }, ui.button("🕘 營業時間") { ui.dismiss(); showShopHours() })
+        ui.buttons(ui.button("📢 定時廣播") { ui.dismiss(); showShopAnnounce() })
         ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
         ui.toggle("警報、找到東西時唸出來", null, { voice.alerts }) { voice.alerts = it }
         ui.toggle("☁️ Gemini 雲端聲音（比較自然）",
@@ -1229,7 +1271,7 @@ class MainActivity : AppCompatActivity() {
             SheetUi.Btn("取消") { showSettings() },
             SheetUi.Btn("回到預設值", SheetUi.Kind.DANGER) {
                 if (SoundSettings(this).enabled) setSound(false)   // 先關麥克風（字幕、鸚鵡跟著停）
-                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last")
+                val keep = setOf("push_server", "push_topic", "location", "sound_ai_last", "voice_shop_info", "voice_shop_announce_text", "share_code")
                 val prefs = getSharedPreferences("settings", MODE_PRIVATE)
                 prefs.edit().apply {
                     for (k in prefs.all.keys) if (k !in keep && !k.endsWith("_v1")) remove(k)

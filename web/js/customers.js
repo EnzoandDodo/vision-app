@@ -67,10 +67,12 @@ export class Customers {
   }
 
   regulars() {
-    return this.customers.filter((c) => c.visits >= REGULAR_VISITS || c.name)
+    return this.customers.filter((c) => c.visits >= REGULAR_VISITS || c.name || c.note)
       .sort((a, b) => (b.visits - a.visits) || (b.lastSeen - a.lastSeen));
   }
   count() { return this.customers.length; }
+  /** 店員寫的備註（「喜歡無糖」）：來店時推播、AI 也知道 */
+  setNote(id, note) { const c = this.customers.find((x) => x.id === id); if (c) c.note = note.trim().slice(0, 100); this.save(); }
   rename(id, name) { const c = this.customers.find((x) => x.id === id); if (c) c.name = name.trim().slice(0, 12); this.save(); }
   remove(id) { this.customers = this.customers.filter((x) => x.id !== id); this.save(); }
   clearCustomers() { this.customers = []; this.save(); }
@@ -120,7 +122,7 @@ export class Customers {
 
   prune(now) {
     const cut = now - KEEP_DAYS * DAY_MS;
-    this.customers = this.customers.filter((c) => c.lastSeen >= cut || c.name);
+    this.customers = this.customers.filter((c) => c.lastSeen >= cut || c.name || c.note);
     if (this.customers.length > MAX_CUSTOMERS) {
       // 太多了：先丟沒名字、只來過一次、最久沒來的
       const drop = new Set([...this.customers].sort((a, b) => (!!a.name - !!b.name) || (a.visits - b.visits) || (a.lastSeen - b.lastSeen))
