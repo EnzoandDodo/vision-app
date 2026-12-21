@@ -51,6 +51,7 @@ import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
 import { ShopGreeter, timeWord } from "./shop.js";
+import { Customers, browserStore, labelOf } from "./customers.js";
 import { voicePrints } from "./voiceprint.js";
 import { SceneMonitor, DepthEstimator, FallDetector, places, releaseRobotModels, robotModels, SceneVocab, toNCHW, canvas2d } from "./robot.js";
 
@@ -111,9 +112,15 @@ export class Engine {
     this.voiceAction = null;
     this.responder = new Responder(() => this.location(), (t) => speaker.parrot(t), (a) => { this.voiceAction = a; },
       Object.fromEntries(Object.entries(VOICE_TOGGLES).map(([k, v]) => [k, v[1]])),
-      personMemory, () => this.familyOnCamera());
+      personMemory, () => this.familyOnCamera(),
+      () => (settings.voiceShop ? this.customers.summary() : ""));
     /** 商店模式：客人來說歡迎光臨、離開說謝謝光臨（語音播報關著也念） */
     this.shop = new ShopGreeter();
+    /** 熟客和來客統計（加密存在這個瀏覽器） */
+    this.customers = new Customers({ load: async () => (await browserStore()).load(), save: async (o) => (await browserStore()).save(o) });
+    this.shop.onArrive = (n) => this.customers.arrived(n);
+    this.custSeenAt = new Map(); this.custOf = new Map(); this.custSweepAt = 0;
+    addEventListener("pagehide", () => this.customers.save());
     /** 最近看到的登記家人（名字 → 時間），助理只送鏡頭前那個人的記憶 */
     this.familySeen = new Map();
     this.caption.onStarted = () => this.syncVoiceprint();
@@ -287,10 +294,7 @@ export class Engine {
     this.alerts.check(objects, faces.faces);
     for (const f of faces.faces) if (f.state === "KNOWN" && f.name) this.familySeen.set(f.name, performance.now());
     speaker.greet(faces.faces, [...petNames.values()].map((s) => s.replace(/ \d+%$/, "")));
-    if (settings.voiceShop) {
-      const ev = this.shop.frame(performance.now(), objects, faces.faces);
-      if (ev) this.shopSay(ev.event, ev.target, faces.faces, frame);
-    }
+    if (settings.voiceShop) this.shopFrame(objects, faces.faces, frame);
 
     const now = performance.now();
     if (allObjects.length || faces.faces.length) this.lastActivity = now;
@@ -662,14 +666,63 @@ export class Engine {
   }
 
   /** 說「幫我找○○」：先說上次在哪裡看到，再開始找（看到時提醒） */
+  /** 商店模式每一幀：記熟客、等看清楚臉再歡迎、來客統計（和 Android 版 VisionEngine.shopFrame 相同） */
+  shopFrame(objects, faces, frame) {
+    const now = performance.now(), sh = this.shop;
+    const regulars = settings.voiceShopRegulars !== false;
+    const faceIn = (o) => faces.find((f) => { const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2; return cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom; });
+    if (regulars) {
+      // 記下看到的客人（陌生人的臉；家人＝店員不記），同一張臉 2 秒記一次
+      for (const f of faces) {
+        if (!f.embedding) continue;
+        if (now - (this.custSeenAt.get(f.trackId) || 0) < 2000) continue;
+        this.custSeenAt.set(f.trackId, now);
+        this.custOf.set(f.trackId, this.customers.see(f.embedding).c);
+      }
+      if (this.custSeenAt.size > 300) { this.custSeenAt.clear(); this.custOf.clear(); }
+      if (now - this.custSweepAt > 60000) { this.custSweepAt = now; this.customers.sweep(); }
+    }
+    // 等著看清楚臉再歡迎：認出是店員就不說；看到臉就看是不是熟客；最多等 1.5 秒
+    const p = sh.pending;
+    if (p) {
+      const o = objects.find((x) => x.id === p.targetId), f = o && faceIn(o);
+      if (f?.state === "KNOWN") sh.pending = null;
+      else if (f?.embedding) { sh.pending = null; this.welcome(o, faces, frame, this.custOf.get(f.trackId)); }
+      else if (!o || now - p.at >= 1500) { sh.pending = null; this.welcome(o, faces, frame, null); }
+    }
+    const ev = sh.frame(now, objects, faces);
+    if (!ev) return;
+    if (ev.event === "WELCOME" && regulars && ev.target) {
+      const f = faceIn(ev.target);
+      if (f?.embedding) this.welcome(ev.target, faces, frame, this.custOf.get(f.trackId));
+      else if (f?.state !== "KNOWN") sh.pending = { at: now, targetId: ev.target.id };
+    } else this.shopSay(ev.event, ev.target, faces, frame);
+  }
+
+  /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */
+  async welcome(target, faces, frame, c) {
+    const hi = timeWord(), back = !!c && c.visits >= 2;
+    let text;
+    if (back && c.name) text = `${c.name}，${hi}，歡迎再次光臨`;
+    else {
+      let g = null;
+      if (settings.voiceShopGender !== false && target) {
+        g = c?.gender || await this.genderOf(target, faces, frame);
+        if (c && g) c.gender = g;
+      }
+      const long = back && c.prevSeen > 0 && Date.now() - c.prevSeen > 14 * 24 * 3600000;
+      text = `${hi}，${g || ""}您好，${long ? "好久不見，" : ""}${back ? "歡迎再次光臨" : "歡迎光臨"}`;
+    }
+    speaker.say(text, false, true);
+    this.ui.onGesture?.("🛎️ " + text + (back ? `（${labelOf(c)}，第 ${c.visits} 次來）` : ""));
+  }
+
   /** 商店模式要說的話：時段問候＋先生／小姐（先生／小姐在背景執行緒算，算完才說） */
   async shopSay(event, target, faces, frame) {
     const hi = timeWord();
     let text;
-    if (event === "WELCOME") {
-      const g = settings.voiceShopGender !== false && target ? await this.genderOf(target, faces, frame) : null;
-      text = `${hi}，${g || ""}您好，歡迎光臨`;
-    } else if (event === "WELCOME_MANY") text = `${hi}，各位好，歡迎光臨`;
+    if (event === "WELCOME") return this.welcome(target, faces, frame, null);
+    else if (event === "WELCOME_MANY") text = `${hi}，各位好，歡迎光臨`;
     else if (event === "THANKS") text = "謝謝光臨，歡迎再來";
     else if (event === "CARE") { if (settings.voiceShopCare === false) return; text = "請問需要幫忙嗎？有需要可以跟我說"; }
     if (!text) return;

@@ -35,7 +35,14 @@ class ShopGreeter {
     private var visitStart = 0L
     private var cared = false
 
-    fun reset() { stable = 0; changeSince = 0L; visitStart = 0L; cared = false }
+    /** 客人變多了幾位（來客統計用；重複歡迎被壓掉的也算） */
+    var onArrive: ((Int) -> Unit)? = null
+
+    /** 要歡迎、但先等一下看清楚臉（認熟客）：開始等的時間、對象的追蹤 ID */
+    class Pending(val at: Long, val targetId: Int)
+    var pending: Pending? = null
+
+    fun reset() { stable = 0; changeSince = 0L; visitStart = 0L; cared = false; pending = null }
 
     /** 每一幀呼叫（座標都是 0..1）。回傳這一幀要說的（沒有就 null）和對象（最新出現的客人） */
     fun update(now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>): Pair<Event, TrackedObject?>? {
@@ -59,6 +66,7 @@ class ShopGreeter {
         val held = now - changeSince
         if (count > stable && held >= ARRIVE_MS) {
             val more = count - stable
+            onArrive?.invoke(more)
             if (stable == 0) { visitStart = now; cared = false }
             stable = count; changeSince = 0L
             if (now - lastWelcome < REPEAT_MS) return null
@@ -67,7 +75,7 @@ class ShopGreeter {
         }
         if (count < stable && held >= LEAVE_MS) {
             stable = count; changeSince = 0L
-            if (count == 0) visitStart = 0L
+            if (count == 0) { visitStart = 0L; pending = null }
             if (now - lastThanks < REPEAT_MS) return null
             lastThanks = now
             return Event.THANKS

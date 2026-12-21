@@ -15,6 +15,8 @@ data class FaceLabel(
     val trackId: Int = 0,
     /** 連續 2 次比對都不是名單上的人（警報用，避免一個角度沒拍好就誤報） */
     val confirmedStranger: Boolean = false,
+    /** 陌生人最近一次的臉部特徵（商店模式認熟客用；家人、還沒辨識的是 null） */
+    val embedding: FloatArray? = null,
 ) {
     enum class State { KNOWN, STRANGER, PENDING, ENROLLING }
 }
@@ -57,6 +59,7 @@ class FacePipeline(context: Context, private val db: FaceDatabase, startTrackId:
         var lastEmbed: Long = 0L,
         var misses: Int = 0,
         var strangerStreak: Int = 0,
+        var emb: FloatArray? = null,
     )
     private val tracks = ArrayList<Track>()
     private var nextTrackId = startTrackId
@@ -178,6 +181,7 @@ class FacePipeline(context: Context, private val db: FaceDatabase, startTrackId:
             val m = db.match(emb)
             t.name = m?.name
             t.strangerStreak = if (m == null) t.strangerStreak + 1 else 0
+            t.emb = if (m == null) emb else null
             t.similarity = m?.similarity ?: db.bestSimilarity(emb)
             t.checked = true
             t.lastEmbed = now
@@ -190,7 +194,7 @@ class FacePipeline(context: Context, private val db: FaceDatabase, startTrackId:
                 t.name != null -> FaceLabel.State.KNOWN
                 else -> FaceLabel.State.STRANGER
             }
-            label(t.face, upW, upH, state, t.name, t.similarity, t.id, t.strangerStreak >= 2)
+            label(t.face, upW, upH, state, t.name, t.similarity, t.id, t.strangerStreak >= 2, if (state == FaceLabel.State.STRANGER) t.emb else null)
         }
     }
 
@@ -202,11 +206,11 @@ class FacePipeline(context: Context, private val db: FaceDatabase, startTrackId:
 
     private fun label(
         f: Face, upW: Float, upH: Float, state: FaceLabel.State, name: String?, sim: Float,
-        trackId: Int = 0, confirmedStranger: Boolean = false,
+        trackId: Int = 0, confirmedStranger: Boolean = false, embedding: FloatArray? = null,
     ) = FaceLabel(
         (f.x / upW).coerceIn(0f, 1f), (f.y / upH).coerceIn(0f, 1f),
         ((f.x + f.w) / upW).coerceIn(0f, 1f), ((f.y + f.h) / upH).coerceIn(0f, 1f),
-        state, name, sim, trackId, confirmedStranger,
+        state, name, sim, trackId, confirmedStranger, embedding,
     )
 
     private fun iou(a: Face, b: Face): Float {

@@ -10,6 +10,7 @@ import { petSpecies, petName } from "./pet.js";
 import { progress } from "./runtime.js";
 import { idb } from "./storage.js";
 import { personMemory } from "./memory.js";
+import { labelOf, dayTotal, KEEP_DAYS } from "./customers.js";
 import { voicePrints, SPEAKER_MB, MIN_SAMPLES, MAX_SAMPLES } from "./voiceprint.js";
 import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
 import { mountInstallHint, showInstallGuide, isStandalone } from "./install.js";
@@ -649,6 +650,55 @@ function voicePrintSheet() {
   h("p", { class: "note" }, `登記的家人單獨站在鏡頭前、被認出時說話，就會學他的聲音（每人留最近 ${MAX_SAMPLES} 句）；學滿 ${MIN_SAMPLES} 句後，不在鏡頭前也認得出是誰說的。要先打開「聽聲音」。聲紋只存在這個瀏覽器。認錯人的話，刪掉重學。`));
 }
 
+/** 熟客名單：來過 2 次以上（或取了名字）的客人；點一下取名字或刪除 */
+async function regularsSheet() {
+  const c = engine.customers;
+  await c.ready;
+  const list = c.regulars();
+  const fmt = (t) => new Date(t).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  listSheet(`🛎️ 熟客名單（${list.length} 位）`, list.length ? list.map((x) => ({
+    label: labelOf(x) + (x.gender ? `（${x.gender}）` : ""),
+    sub: `來了 ${x.visits} 次，上次 ${fmt(x.lastSeen)}` + (x.totalMs > 0 ? `，平均待 ${Math.max(1, Math.floor(x.totalMs / x.visits / 60000))} 分鐘` : ""),
+    onClick: () => regularSheet(x),
+  })) : [{ label: `（還沒有熟客，共記得 ${c.count()} 位客人）` }], [
+    ...(c.count() ? [{ label: "全部刪除", kind: "danger", onClick: () => confirmSheet(`刪除所有客人的臉部特徵（${c.count()} 位）？`, "來客統計會留著。刪除後無法復原。", "刪除", () => { c.clearCustomers(); toast("已刪除"); }) }] : []),
+    { label: "關閉" },
+  ], h("p", { class: "note" }, `商店模式打開「認得熟客」時，客人的臉部特徵會自動記下來（不存照片），同一位客人隔 30 分鐘以上再來算來第二次，之後會說「歡迎再次光臨」；取了名字會叫名字（例如「王先生」）。全部加密存在這個瀏覽器，${KEEP_DAYS} 天沒來自動刪掉。看錯難免（長得像、戴口罩）。建議在店裡貼告示，告知有使用影像辨識。點一位可以取名字或刪除。`));
+}
+
+function regularSheet(x) {
+  const c = engine.customers;
+  const name = h("input", { type: "text", placeholder: "例如：王先生、陳小姐（空白＝不叫名字）", maxlength: 12, value: x.name || "" });
+  sheet(labelOf(x), [h("p", {}, "名字"), name], [
+    { label: "刪除", kind: "danger", onClick: () => confirmSheet(`刪除${labelOf(x)}的臉部特徵？`, "刪除後無法復原。", "刪除", () => { c.remove(x.id); toast("已刪除"); regularsSheet(); }) },
+    { label: "取消", onClick: regularsSheet },
+    { label: "儲存", kind: "primary", onClick: () => { c.rename(x.id, name.value); toast("已儲存"); regularsSheet(); } },
+  ]);
+}
+
+/** 來客統計：今天每小時、新客／回頭客、平均停留、最近 7 天 */
+async function shopStatsSheet() {
+  const c = engine.customers;
+  await c.ready;
+  const d = c.today();
+  const bar = (n, max) => "▇".repeat(Math.ceil(n * 12 / Math.max(max, 1)));
+  const max = Math.max(...d.hours);
+  const hours = d.hours.map((n, hr) => [hr, n]).filter(([, n]) => n > 0);
+  const days = c.lastDays(7), max7 = Math.max(...days.map(([, x]) => dayTotal(x)));
+  const pre = (lines) => h("pre", { style: "font-family:inherit;white-space:pre-wrap;margin:4px 0;line-height:1.6" }, lines.join("\n"));
+  sheet("📊 來客統計", [
+    h("p", { class: "note" }, `商店模式打開時自動統計：畫面上的人變多就算來客（看不到臉的也算，店員不算）；新客／回頭客、停留時間要打開「認得熟客」，看得到臉的才算。只存在這個瀏覽器，留 ${KEEP_DAYS} 天。`),
+    h("h3", {}, "今天"),
+    h("p", {}, c.summary()),
+    hours.length ? pre(hours.map(([hr, n]) => `${String(hr).padStart(2, "0")} 點  ${bar(n, max)} ${n}`)) : h("p", { class: "note" }, "今天還沒有客人。"),
+    h("h3", {}, "最近 7 天"),
+    pre(days.map(([k, x]) => `${k.slice(5).replace("-", "/")}  ${bar(dayTotal(x), max7)} ${dayTotal(x)}` + (x.newCount + x.returning ? `（新 ${x.newCount}、回頭 ${x.returning}）` : ""))),
+  ], [
+    { label: "清除統計", kind: "danger", onClick: () => confirmSheet("清除來客統計？", "刪除後無法復原。", "刪除", () => { c.clearStats(); toast("已刪除"); }) },
+    { label: "關閉" },
+  ]);
+}
+
 /** 助理的記憶：每個家人各自一份，只存在這個瀏覽器 */
 function memorySheet() {
   const people = personMemory.people();
@@ -858,6 +908,8 @@ function showSettings() {
       () => engine.shop.reset()),
     tg("voiceShopGender", "　分辨先生／小姐（「先生您好」「小姐您好」）", "用畫面在這台裝置上判斷，不上傳；不確定時只說「您好」。看錯難免，介意可以關掉"),
     tg("voiceShopCare", "　主動關心客人", "客人待了 1 分鐘問「請問需要幫忙嗎」（每位客人一次）"),
+    tg("voiceShopRegulars", "　認得熟客（記住客人的臉）", "再來的客人說「歡迎再次光臨」，取了名字會叫名字。只存臉部特徵、不存照片，加密存在這個瀏覽器，90 天沒來自動刪掉；建議在店裡貼告示"),
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: regularsSheet }, "🛎️ 熟客名單"), h("button", { class: "btn", onclick: shopStatsSheet }, "📊 來客統計")),
     tg("voicePets", "登記的寵物出現時唸名字"),
     tg("voiceAlerts", "警報、找到東西時唸出來"),
     voiceRows(),

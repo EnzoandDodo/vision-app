@@ -103,9 +103,11 @@ function parseAnswer(out) {
 export class Responder {
   /** location：目前位置；speak：念出來；act：說話指令（COMMANDS 的名稱） */
   /** memory：每個家人的記憶（memory.js）；people：現在鏡頭前認出的登記家人 */
-  constructor(location, speak, act, toggles = {}, memory = null, people = () => []) {
+  /** extra：其他要讓助理知道的一行（商店模式：今天來客人數），空字串就不送 */
+  constructor(location, speak, act, toggles = {}, memory = null, people = () => [], extra = () => "") {
     this.memory = memory;
     this.people = people;
+    this.extra = extra;
     this.lastPresent = [];
     this.lastVoice = null;
     this.voiceSeen = new Map();   // 聽聲音認出的家人 → 時間
@@ -243,7 +245,8 @@ export class Responder {
         if (items.length) mem += `${p}的記憶：${items.map((x) => x.text).join("；")}\n`;
       }
     }
-    const user = `時間：${time}\n${loc ? `位置：${loc}\n` : ""}${mem}聽到：\n${heard.map((t) => `「${t}」`).join("\n")}\n`;
+    const extra = this.extra?.() || "";
+    const user = `時間：${time}\n${loc ? `位置：${loc}\n` : ""}${extra ? `${extra}\n` : ""}${mem}聽到：\n${heard.map((t) => `「${t}」`).join("\n")}\n`;
     const convo = [...this.history, { user: true, text: user }];
 
     // 從優先的 AI 開始；失敗就換下一個（成功了也不改優先順序），全部失敗才重複聽到的話

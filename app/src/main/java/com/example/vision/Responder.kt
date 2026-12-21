@@ -34,6 +34,8 @@ class Responder(
     private val memory: PersonMemory? = null,
     /** 現在鏡頭前（最近幾秒）認出的登記家人 */
     private val people: () -> List<String> = { emptyList() },
+    /** 其他要讓助理知道的（商店模式：今天來客人數），空字串就不送 */
+    private val extra: () -> String = { "" },
 ) {
     companion object {
         private const val TAG = "Responder"
@@ -235,6 +237,7 @@ class Responder(
         val user = buildString {
             append("時間：").append(time).append('\n')
             if (loc.isNotEmpty()) append("位置：").append(loc).append('\n')
+            extra().takeIf { it.isNotEmpty() }?.let { append(it).append('\n') }
             // 只附上鏡頭前家人的記憶（別人的不送）
             if (present.isNotEmpty()) {
                 append("鏡頭前或聽聲音認出的家人：").append(present.joinToString("、")).append('\n')

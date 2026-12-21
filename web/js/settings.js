@@ -7,7 +7,7 @@ const DEFAULTS = {
   // 推播（預設關閉，只傳文字）
   pushEnabled: false, pushServer: "https://ntfy.sh", pushTopic: "", location: "",
   // 語音
-  voice: true, voiceFamily: true, voiceShop: false, voiceShopGender: true, voiceShopCare: true, voicePets: true, voiceAlerts: true,
+  voice: true, voiceFamily: true, voiceShop: false, voiceShopGender: true, voiceShopCare: true, voiceShopRegulars: true, voicePets: true, voiceAlerts: true,
   // 功能開關（跑不動可以關掉）
   objects: true, faces: true, pets: true, customItems: true, gestures: false, memory: true,
   // 手勢

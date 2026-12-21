@@ -116,6 +116,11 @@ class VoiceSettings(context: Context) {
         get() = prefs.getBoolean("voice_shop_gender", true)
         set(v) = prefs.edit().putBoolean("voice_shop_gender", v).apply()
 
+    /** 商店模式：認得熟客（記住客人的臉，只存在手機，90 天沒來自動刪掉） */
+    var shopRegulars: Boolean
+        get() = prefs.getBoolean("voice_shop_regulars", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_regulars", v).apply()
+
     /** 商店模式：客人待了 1 分鐘主動問「需要幫忙嗎」 */
     var shopCare: Boolean
         get() = prefs.getBoolean("voice_shop_care", true)

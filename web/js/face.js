@@ -171,12 +171,13 @@ export class FacePipeline {
       const m = this.db.match(e);
       t.name = m?.name ?? null;
       t.strangerStreak = m ? 0 : t.strangerStreak + 1;
+      t.emb = m ? null : e;
       t.similarity = m?.similarity ?? this.db.bestSimilarity(e);
       t.checked = true; t.lastEmbed = now;
     }
     return this.tracks.filter((t) => t.misses === 0).map((t) => {
       const state = !t.checked ? "PENDING" : t.name ? "KNOWN" : "STRANGER";
-      return this.label(t.face, upW, upH, state, t.name, t.similarity, t.id, t.strangerStreak >= 2);
+      return this.label(t.face, upW, upH, state, t.name, t.similarity, t.id, t.strangerStreak >= 2, state === "STRANGER" ? t.emb : null);
     });
   }
 
@@ -185,10 +186,10 @@ export class FacePipeline {
     return now - t.lastEmbed >= (t.name ? KNOWN_RECHECK_MS : STRANGER_RECHECK_MS);
   }
 
-  label(f, upW, upH, state, name, sim, trackId = 0, confirmedStranger = false) {
+  label(f, upW, upH, state, name, sim, trackId = 0, confirmedStranger = false, embedding = null) {
     const c = (v) => Math.min(Math.max(v, 0), 1);
     return { left: c(f.x / upW), top: c(f.y / upH), right: c((f.x + f.w) / upW), bottom: c((f.y + f.h) / upH),
-      state, name, similarity: sim, trackId, confirmedStranger };
+      state, name, similarity: sim, trackId, confirmedStranger, embedding };
   }
 
   release() { this.det?.release?.(); this.emb?.release?.(); }

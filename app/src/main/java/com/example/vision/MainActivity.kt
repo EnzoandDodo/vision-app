@@ -542,6 +542,73 @@ class MainActivity : AppCompatActivity() {
         ui.show(SheetUi.Btn("關閉"))
     }
 
+    /** 熟客名單：來過 2 次以上（或取了名字）的客人；點一下取名字或刪除 */
+    private fun showRegulars() {
+        val e = requireEngine() ?: return
+        val c = e.customers
+        val list = c.regulars()
+        val ui = SheetUi(this)
+        ui.title("🛎️ 熟客名單（${list.size} 位）")
+        ui.note("商店模式打開「認得熟客」時，客人的臉部特徵會自動記下來（不存照片），同一位客人隔 30 分鐘以上再來算來第二次，" +
+            "之後會說「歡迎再次光臨」；取了名字會叫名字（例如「王先生」）。全部只存在這支手機，${Customers.KEEP_DAYS} 天沒來自動刪掉。" +
+            "看錯難免（長得像、戴口罩）。建議在店裡貼告示，告知有使用影像辨識。點一位可以取名字或刪除。")
+        if (list.isEmpty()) ui.note("還沒有熟客（共記得 ${c.count()} 位客人）。")
+        val fmt = java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.TAIWAN)
+        for (x in list) {
+            val avg = if (x.visits > 0 && x.totalMs > 0) "，平均待 ${(x.totalMs / x.visits / 60_000L).coerceAtLeast(1)} 分鐘" else ""
+            ui.item(x.label + (x.gender?.let { "（$it）" } ?: ""), "來了 ${x.visits} 次，上次 ${fmt.format(java.util.Date(x.lastSeen))}$avg") {
+                ui.dismiss(); showRegular(x)
+            }
+        }
+        val btns = mutableListOf<SheetUi.Btn>()
+        if (c.count() > 0) btns += SheetUi.Btn("全部刪除", SheetUi.Kind.DANGER) {
+            confirmDelete("所有客人的臉部特徵（${c.count()} 位，來客統計會留著）") { c.clearCustomers() }
+        }
+        btns += SheetUi.Btn("關閉")
+        ui.show(*btns.toTypedArray())
+    }
+
+    private fun showRegular(x: Customers.Customer) {
+        val e = requireEngine() ?: return
+        var name = x.name
+        val ui = SheetUi(this)
+        ui.title(x.label)
+        ui.field("名字（例如：王先生、陳小姐；空白＝不叫名字）", x.name, "王先生", afterChangeText { name = it })
+        ui.show(
+            SheetUi.Btn("刪除", SheetUi.Kind.DANGER) { confirmDelete("${x.label}的臉部特徵") { e.customers.remove(x.id); showRegulars() } },
+            SheetUi.Btn("取消") { showRegulars() },
+            SheetUi.Btn("儲存", SheetUi.Kind.PRIMARY) { e.customers.rename(x.id, name); showRegulars() },
+        )
+    }
+
+    /** 來客統計：今天每小時、新客／回頭客、平均停留、最近 7 天 */
+    private fun showShopStats() {
+        val e = requireEngine() ?: return
+        val c = e.customers
+        val d = c.today()
+        val ui = SheetUi(this)
+        ui.title("📊 來客統計")
+        ui.note("商店模式打開時自動統計：畫面上的人變多就算來客（看不到臉的也算，店員不算）；新客／回頭客、停留時間要打開「認得熟客」，" +
+            "看得到臉的才算。雙鏡頭兩個鏡頭都會算。只存在這支手機，留 ${Customers.KEEP_DAYS} 天。")
+        ui.section("今天")
+        ui.note(c.summary())
+        val max = d.hours.maxOrNull()?.coerceAtLeast(1) ?: 1
+        val rows = d.hours.withIndex().filter { it.value > 0 }
+        if (rows.isEmpty()) ui.note("今天還沒有客人。")
+        else ui.note(rows.joinToString("\n") { (h, n) -> "%02d 點  %s %d".format(h, "▇".repeat((n * 12 + max - 1) / max), n) })
+        ui.section("最近 7 天")
+        val days = c.lastDays(7)
+        val max7 = days.maxOf { it.second.total }.coerceAtLeast(1)
+        ui.note(days.joinToString("\n") { (k, x) ->
+            "${k.substring(5).replace('-', '/')}  ${"▇".repeat((x.total * 12 + max7 - 1) / max7)} ${x.total}" +
+                if (x.newCount + x.returning > 0) "（新 ${x.newCount}、回頭 ${x.returning}）" else ""
+        })
+        ui.show(
+            SheetUi.Btn("清除統計", SheetUi.Kind.DANGER) { confirmDelete("來客統計") { c.clearStats() } },
+            SheetUi.Btn("關閉"),
+        )
+    }
+
     /** 雙鏡頭開著才顯示小視窗 */
     private fun updateDualUi() {
         val s = service
@@ -882,6 +949,10 @@ class MainActivity : AppCompatActivity() {
         ui.toggle("　分辨先生／小姐（「先生您好」「小姐您好」）",
             "用畫面在手機上判斷，不上傳；不確定時只說「您好」。看錯難免，介意可以關掉", { voice.shopGender }) { voice.shopGender = it }
         ui.toggle("　主動關心客人", "客人待了 1 分鐘問「請問需要幫忙嗎」（每位客人一次）", { voice.shopCare }) { voice.shopCare = it }
+        ui.toggle("　認得熟客（記住客人的臉）",
+            "再來的客人說「歡迎再次光臨」，取了名字會叫名字。只存臉部特徵、不存照片，只在這支手機，${Customers.KEEP_DAYS} 天沒來自動刪掉；建議在店裡貼告示",
+            { voice.shopRegulars }) { voice.shopRegulars = it }
+        ui.buttons(ui.button("🛎️ 熟客名單") { ui.dismiss(); showRegulars() }, ui.button("📊 來客統計") { ui.dismiss(); showShopStats() })
         ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
         ui.toggle("警報、找到東西時唸出來", null, { voice.alerts }) { voice.alerts = it }
         ui.note("語音引擎：" + e.speaker.status)

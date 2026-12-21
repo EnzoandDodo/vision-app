@@ -12,8 +12,9 @@ export const ARRIVE_MS = 1000, LEAVE_MS = 3000, REPEAT_MS = 5000, CARE_MS = 6000
 export const timeWord = (hour = new Date().getHours()) => (hour >= 5 && hour <= 10 ? "早安" : hour >= 11 && hour <= 17 ? "午安" : "晚安");
 
 export class ShopGreeter {
-  constructor() { this.lastWelcome = -REPEAT_MS; this.lastThanks = -REPEAT_MS; this.reset(); }
-  reset() { this.stable = 0; this.changeSince = 0; this.visitStart = 0; this.cared = false; }
+  constructor() { this.lastWelcome = -REPEAT_MS; this.lastThanks = -REPEAT_MS; this.onArrive = null; this.reset(); }
+  // pending：要歡迎、但先等一下看清楚臉（認熟客）{ at, targetId }
+  reset() { this.stable = 0; this.changeSince = 0; this.visitStart = 0; this.cared = false; this.pending = null; }
 
   /** 每一幀呼叫（座標 0..1）。回傳 { event, target }（target：最新出現的客人）或 null */
   frame(now, objects, faces) {
@@ -36,6 +37,7 @@ export class ShopGreeter {
     const held = now - this.changeSince;
     if (count > this.stable && held >= ARRIVE_MS) {
       const more = count - this.stable;
+      this.onArrive?.(more);   // 來客統計（重複歡迎被壓掉的也算）
       if (this.stable === 0) { this.visitStart = now; this.cared = false; }
       this.stable = count; this.changeSince = 0;
       if (now - this.lastWelcome < REPEAT_MS) return null;
@@ -44,7 +46,7 @@ export class ShopGreeter {
     }
     if (count < this.stable && held >= LEAVE_MS) {
       this.stable = count; this.changeSince = 0;
-      if (count === 0) this.visitStart = 0;
+      if (count === 0) { this.visitStart = 0; this.pending = null; }
       if (now - this.lastThanks < REPEAT_MS) return null;
       this.lastThanks = now;
       return "THANKS";

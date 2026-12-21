@@ -187,14 +187,76 @@ class VisionEngine(private val context: Context) : Closeable {
         }
     }
 
+    /** 熟客和來客統計（只存在手機） */
+    val customers = Customers(context)
+    /** 臉的追蹤 ID → 上次記熟客的時間、是哪位客人（同一張臉 2 秒記一次） */
+    private val custSeenAt = HashMap<Int, Long>()
+    private val custOf = HashMap<Int, Customers.Customer>()
+    private var custSweepAt = 0L
+
+    private fun faceIn(o: TrackedObject, faces: List<FaceLabel>) = faces.firstOrNull { f ->
+        val cx = (f.left + f.right) / 2; val cy = (f.top + f.bottom) / 2
+        cx >= o.left && cx <= o.right && cy >= o.top && cy <= o.bottom
+    }
+
+    /** 商店模式每一幀（分析執行緒，主鏡頭和第二鏡頭各自的 ShopGreeter） */
+    private fun shopFrame(sh: ShopGreeter, now: Long, objects: List<TrackedObject>, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int) {
+        if (sh.onArrive == null) sh.onArrive = { n -> customers.arrived(n) }
+        val regulars = voice.shopRegulars
+        if (regulars) {
+            // 記下看到的客人（陌生人的臉；家人＝店員不記）
+            for (f in faces) {
+                val e = f.embedding ?: continue
+                if (now - (custSeenAt[f.trackId] ?: 0L) < 2_000L) continue
+                custSeenAt[f.trackId] = now
+                custOf[f.trackId] = customers.see(e).first
+            }
+            if (custSeenAt.size > 300) { custSeenAt.clear(); custOf.clear() }
+            if (now - custSweepAt > 60_000L) { custSweepAt = now; customers.sweep() }
+        }
+        // 等著看清楚臉再歡迎：認出是店員就不說；看到臉就看是不是熟客；最多等 1.5 秒
+        sh.pending?.let { p ->
+            val o = objects.firstOrNull { it.id == p.targetId }
+            val f = o?.let { faceIn(it, faces) }
+            when {
+                f?.state == FaceLabel.State.KNOWN -> sh.pending = null
+                f?.embedding != null -> { sh.pending = null; welcome(o, faces, bitmap, rotation, custOf[f.trackId]) }
+                o == null || now - p.at >= 1_500L -> { sh.pending = null; welcome(o, faces, bitmap, rotation, null) }
+            }
+        }
+        sh.update(now, objects, faces)?.let { (ev, who) ->
+            if (ev == ShopGreeter.Event.WELCOME && regulars && who != null) {
+                val f = faceIn(who, faces)
+                if (f?.embedding != null) welcome(who, faces, bitmap, rotation, custOf[f.trackId])
+                else if (f?.state != FaceLabel.State.KNOWN) sh.pending = ShopGreeter.Pending(now, who.id)
+            } else shopSay(ev, who, faces, bitmap, rotation)
+        }
+    }
+
+    /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */
+    private fun welcome(target: TrackedObject?, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int, c: Customers.Customer?) {
+        val hi = ShopGreeter.timeWord()
+        val back = c != null && c.visits >= 2
+        val text = if (back && c!!.name.isNotEmpty()) {
+            "${c.name}，$hi，歡迎再次光臨"
+        } else {
+            val g = if (voice.shopGender && target != null) (c?.gender ?: genderOf(target, faces, bitmap, rotation)?.also { c?.gender = it }) else null
+            val long = back && c!!.prevSeen > 0 && System.currentTimeMillis() - c.prevSeen > 14 * 24 * 3600_000L
+            when {
+                long -> "$hi，${g ?: ""}您好，好久不見，歡迎再次光臨"
+                back -> "$hi，${g ?: ""}您好，歡迎再次光臨"
+                else -> "$hi，${g ?: ""}您好，歡迎光臨"
+            }
+        }
+        speaker.say(text, force = true)
+        listener?.onGesture("🛎️ $text" + if (back) "（${c!!.label}，第 ${c.visits} 次來）" else "")
+    }
+
     /** 商店模式要說的話（分析執行緒）：時段問候＋先生／小姐 */
     private fun shopSay(ev: ShopGreeter.Event, target: TrackedObject?, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int) {
         val hi = ShopGreeter.timeWord()
         val text = when (ev) {
-            ShopGreeter.Event.WELCOME -> {
-                val g = if (voice.shopGender && target != null) genderOf(target, faces, bitmap, rotation) else null
-                "$hi，${g ?: ""}您好，歡迎光臨"
-            }
+            ShopGreeter.Event.WELCOME -> return welcome(target, faces, bitmap, rotation, null)
             ShopGreeter.Event.WELCOME_MANY -> "$hi，各位好，歡迎光臨"
             ShopGreeter.Event.THANKS -> "謝謝光臨，歡迎再來"
             ShopGreeter.Event.CARE -> if (voice.shopCare) "請問需要幫忙嗎？有需要可以跟我說" else return
@@ -224,7 +286,8 @@ class VisionEngine(private val context: Context) : Closeable {
         return voice
     }
     val responder = Responder(sound, { location() }, { t -> speaker.parrot(t) }, { a -> voiceAction = a },
-        voiceToggles.mapValues { it.value.label }, personMemory, { familyOnCamera() })
+        voiceToggles.mapValues { it.value.label }, personMemory, { familyOnCamera() },
+        { if (voice.shopGreet) customers.summary() else "" })
     /** 說話指令（AI 回覆給的），下一幀在分析執行緒做（和手勢一樣） */
     @Volatile private var voiceAction: String? = null
     val places = HomePlaces(context)
@@ -364,9 +427,7 @@ class VisionEngine(private val context: Context) : Closeable {
                 for (f in faces.faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = t }
             }
             speaker.greet(faces.faces, petNames.values)
-            if (voice.shopGreet) shop.update(SystemClock.elapsedRealtime(), objects, faces.faces)?.let { (ev, who) ->
-                shopSay(ev, who, faces.faces, bitmap, rotation)
-            }
+            if (voice.shopGreet) shopFrame(shop, SystemClock.elapsedRealtime(), objects, faces.faces, bitmap, rotation)
 
             val now = SystemClock.elapsedRealtime()
             if (allObjects.isNotEmpty() || faces.faces.isNotEmpty()) governor.reportActivity(now)
@@ -863,7 +924,7 @@ class VisionEngine(private val context: Context) : Closeable {
             s.alerts.check(objects, faces, bitmap, rotation)
             for (f in faces) if (f.state == FaceLabel.State.KNOWN) f.name?.let { familySeen[it] = now }
             speaker.greet(faces, petNames.values)
-            if (voice.shopGreet) s.shop.update(now, objects, faces)?.let { (ev, who) -> shopSay(ev, who, faces, bitmap, rotation) }
+            if (voice.shopGreet) shopFrame(s.shop, now, objects, faces, bitmap, rotation)
             if (objects.isNotEmpty() || faces.isNotEmpty()) governor.reportActivity(now)
 
             if (s.windowStart == 0L) s.windowStart = now
@@ -1112,6 +1173,7 @@ class VisionEngine(private val context: Context) : Closeable {
     override fun close() {
         closeSecond(); closePendingSecond()
         genderClip?.close(); genderClip = null
+        customers.save()
         stopSound()
         captioner?.close(); captioner = null
         voicePrint.close()
