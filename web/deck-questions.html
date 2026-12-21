@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>簡報後台：客人的問題</title>
+<style>
+  :root { --ink:#14213d; --orange:#fca311; --bg:#f6f4ef; --mute:#6b7280; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"PingFang TC","Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  header { position:sticky; top:0; background:var(--ink); color:#fff; padding:14px 18px calc(14px) ; display:flex; flex-wrap:wrap; gap:10px; align-items:center; z-index:2; }
+  header h1 { font-size:20px; margin:0 auto 0 0; }
+  button { font:inherit; border:2px solid var(--ink); background:#fff; color:var(--ink); border-radius:10px; padding:7px 14px; cursor:pointer; box-shadow:0 3px 0 var(--ink); }
+  button:active { transform:translateY(3px); box-shadow:none; }
+  header button { border-color:#fff; box-shadow:0 3px 0 #000; }
+  button.pri { background:var(--orange); }
+  main { max-width:860px; margin:0 auto; padding:16px; }
+  .note { color:var(--mute); font-size:14px; line-height:1.6; margin:0 0 14px; }
+  .tabs { display:flex; gap:8px; margin-bottom:14px; }
+  .tabs button.on { background:var(--ink); color:#fff; }
+  .q { background:#fff; border:3px solid var(--ink); border-radius:14px; box-shadow:0 6px 0 var(--ink); padding:14px 16px; margin-bottom:18px; }
+  .q.done { opacity:.8; box-shadow:0 6px 0 #16a34a; border-color:#16a34a; }
+  .meta { font-size:13px; color:var(--mute); display:flex; flex-wrap:wrap; gap:4px 14px; }
+  .text { font-size:19px; font-weight:700; margin:6px 0; }
+  .said { font-size:14px; color:var(--mute); margin:0 0 8px; }
+  textarea { width:100%; min-height:70px; font:inherit; font-size:16px; border:2px solid #cbd5e1; border-radius:10px; padding:8px 10px; resize:vertical; }
+  .row { display:flex; gap:8px; justify-content:flex-end; margin-top:8px; }
+  .empty { text-align:center; color:var(--mute); padding:60px 0; font-size:18px; }
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--ink); color:#fff; padding:10px 18px; border-radius:10px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.on { opacity:1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📋 簡報後台：客人的問題</h1>
+  <button id="csv">匯出 CSV</button>
+  <button id="clear">清除已回答</button>
+  <button onclick="location.href='shop-deck.html'">回簡報</button>
+</header>
+<main>
+  <p class="note">介紹簡報的鸚鵡答不出來（或連不上 AI）的問題會記在這裡，並跟客人說「等一下請店員為您說明」。<br>
+  在下面補上答案按「儲存」：之後有人再問類似的問題，鸚鵡就會照你的答案說明。<br>
+  問題只存在<b>這台播放簡報的裝置</b>（這個瀏覽器）；主程式設定裡有打開推播的話，有新問題也會推播通知。</p>
+  <div class="tabs"><button data-f="todo" class="on">待回答</button><button data-f="done">已回答</button><button data-f="all">全部</button></div>
+  <div id="list"></div>
+</main>
+<div id="toast"></div>
+<script>
+  const KEY = "shopDeckQuestions";
+  const load = () => { try { const a = JSON.parse(localStorage.getItem(KEY) || "[]"); return Array.isArray(a) ? a : []; } catch { return []; } };
+  const save = (a) => localStorage.setItem(KEY, JSON.stringify(a));
+  let filter = "todo";
+  const toast = (t) => { const el = document.getElementById("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 1800); };
+  const fmt = (ms) => new Date(ms).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  function draw() {
+    const all = load().slice().reverse();
+    const list = all.filter((x) => filter === "all" || (filter === "done") === !!(x.answer && x.answer.trim()));
+    const box = document.getElementById("list");
+    box.replaceChildren();
+    const todo = all.filter((x) => !(x.answer && x.answer.trim())).length;
+    document.querySelector('[data-f="todo"]').textContent = `待回答（${todo}）`;
+    if (!list.length) { box.append(el("div", { className: "empty", textContent: filter === "todo" ? "目前沒有待回答的問題 🎉" : "沒有資料" })); return; }
+    for (const x of list) {
+      const ta = el("textarea", { value: x.answer || "", placeholder: "輸入要跟客人說明的答案（鸚鵡下次會照這個說）" });
+      const done = !!(x.answer && x.answer.trim());
+      box.append(el("div", { className: "q" + (done ? " done" : "") },
+        el("div", { className: "meta" },
+          el("span", { textContent: "🕒 " + fmt(x.at) }),
+          el("span", { textContent: "📄 第 " + (x.page || "?") + " 頁" }),
+          el("span", { textContent: (x.count || 1) > 1 ? `🔁 問了 ${x.count} 次` : "" }),
+          el("span", { textContent: x.why ? "原因：" + x.why : "" })),
+        el("div", { className: "text", textContent: "「" + x.q + "」" }),
+        x.said ? el("p", { className: "said", textContent: "鸚鵡當時說：" + x.said }) : "",
+        ta,
+        el("div", { className: "row" },
+          el("button", { textContent: "刪除", onclick: () => { if (!confirm("刪除這個問題？")) return; save(load().filter((y) => y.id !== x.id)); draw(); } }),
+          el("button", { className: "pri", textContent: "儲存", onclick: () => { const a = load(); const y = a.find((z) => z.id === x.id); if (y) { y.answer = ta.value.trim(); y.answeredAt = Date.now(); save(a); } toast(ta.value.trim() ? "已儲存，鸚鵡會照這個回答" : "已清掉答案"); draw(); } }))));
+    }
+  }
+  for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => { filter = b.dataset.f; for (const c of document.querySelectorAll(".tabs button")) c.classList.toggle("on", c === b); draw(); };
+  document.getElementById("clear").onclick = () => { const a = load(); const n = a.filter((x) => x.answer && x.answer.trim()).length; if (!n) { toast("沒有已回答的問題"); return; } if (!confirm(`清除 ${n} 個已回答的問題？鸚鵡就不會再用這些答案。`)) return; save(a.filter((x) => !(x.answer && x.answer.trim()))); draw(); };
+  document.getElementById("csv").onclick = () => {
+    const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+    const rows = [["時間", "頁", "次數", "問題", "鸚鵡說", "原因", "答案"], ...load().map((x) => [fmt(x.at), x.page, x.count || 1, x.q, x.said, x.why, x.answer])];
+    const blob = new Blob(["\ufeff" + rows.map((r) => r.map(q).join(",")).join("\r\n")], { type: "text/csv" });
+    const a = el("a", { href: URL.createObjectURL(blob), download: "客人的問題.csv" }); document.body.append(a); a.click(); a.remove();
+  };
+  addEventListener("storage", (e) => { if (e.key === KEY) draw(); });   // 簡報在另一個分頁記了新問題
+  draw();
+</script>
+</body>
+</html>

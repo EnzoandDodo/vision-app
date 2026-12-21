@@ -966,12 +966,36 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   // 問 AI：把整份簡報的內容給它，用台灣中文短短地回答；問到哪一類就順便跳過去
   const deckText = () => slides.map((s, i) => `【第 ${i + 1} 頁】` + s.textContent.replace(/\s+/g, " ").trim()).join("\n").slice(0, 30000);
   const AI_SYSTEM = () => `你是「商店門口接待機器人」介紹簡報裡的語音導覽員（一隻鸚鵡），用台灣正體中文、口語、親切地回答看簡報的人。
-回答會用語音念出來：很短，兩三句、80 個字以內，不要條列、表情符號、網址、Markdown。
-只根據下面的簡報內容回答；簡報裡沒有的就說「簡報裡沒有提到，可以問我們的店員或看說明」，不要編。
+回答會用語音念出來：簡短，兩到四句、120 個字以內，不要條列、表情符號、網址、Markdown。
+盡量回答：先根據下面的簡報內容和店家補充的問答；簡報沒寫但你有把握的一般知識（例如手機、App、推播、鏡頭、人臉辨識、隱私這些怎麼運作）也可以回答。
+只有真的不知道、或要靠這家店才知道的事（價格、怎麼購買、合約、保固、聯絡方式、到府安裝、客製、店家自己的規定），不要猜也不要編：known 給 false，text 先說你知道的部分（可以沒有），再說「這個問題我先記下來，等一下請店員為您說明」。答得出來 known 就給 true。
 如果問題和某一頁最有關，page 給那一頁的頁碼（1～${slides.length}），不然給 0。
-只輸出一個 JSON 物件：{"text": "要念的回答", "page": 頁碼數字}
-簡報內容：
+只輸出一個 JSON 物件：{"text": "要念的回答", "page": 頁碼數字, "known": true 或 false}
+${ownerQA()}簡報內容：
 ${deckText()}`;
+  // ---- 不明白的問題：記在這台裝置（後台 deck-questions.html 看、補答案），有開推播就通知店員 ----
+  const Q_KEY = "shopDeckQuestions";
+  const loadQ = () => { try { const a = JSON.parse(localStorage.getItem(Q_KEY) || "[]"); return Array.isArray(a) ? a : []; } catch { return []; } };
+  /** 店家在後台補的答案：下次有人問，AI 就照這個說明 */
+  function ownerQA() {
+    const done = loadQ().filter((x) => x.answer && x.answer.trim()).slice(-40);
+    return done.length ? "店家補充的問答（照這個回答）：\n" + done.map((x) => `問：${x.q}\n答：${x.answer.trim()}`).join("\n").slice(0, 8000) + "\n" : "";
+  }
+  function recordQuestion(q, said, why) {
+    const list = loadQ();
+    const same = list.find((x) => !x.answer && x.q.replace(/\s/g, "") === q.replace(/\s/g, ""));
+    if (same) { same.count = (same.count || 1) + 1; same.at = Date.now(); }
+    else list.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), q, at: Date.now(), page: cur + 1, said: said || "", why, count: 1, answer: "" });
+    try { localStorage.setItem(Q_KEY, JSON.stringify(list.slice(-300))); } catch { /* 存不下 */ }
+    try {   // 主程式設定裡有打開推播：順便通知店員
+      const st = JSON.parse(localStorage.getItem("settings") || "{}");
+      if (st.pushEnabled && st.pushTopic) {
+        const url = `${(st.pushServer || "https://ntfy.sh").replace(/\/+$/, "")}/${encodeURIComponent(st.pushTopic)}?title=${encodeURIComponent("簡報有客人的問題要回答")}&tags=question`;
+        fetch(url, { method: "POST", body: `客人問：「${q}」\n（第 ${cur + 1} 頁）到後台補答案：${location.origin}/deck-questions.html` }).catch(() => {});
+      }
+    } catch { /* 沒設定 */ }
+  }
+  const RECORDED = "這個問題我先記下來，等一下請店員為您說明。";
   let asking = false;
   async function askAI(q) {
     if (asking) return;
@@ -980,10 +1004,15 @@ ${deckText()}`;
     let ans = null;
     try { ans = await askGemini(q); } catch (e) { try { ans = await askGroq(q); } catch (e2) { console.warn("AI 失敗", e, e2); } }
     asking = false;
-    if (!ans || !ans.text) { speakAll(["抱歉，我現在連不上，可以說「請介紹第一項功能」。"]); return; }
+    if (!ans || !ans.text) { recordQuestion(q, "", "連不上 AI"); speakAll(["抱歉，我現在連不上。" + RECORDED]); return; }
     const p = Math.round(+ans.page || 0) - 1;
     if (p >= 0 && p < slides.length && p !== cur) goAbs(p);
-    speakAll(sentences(String(ans.text).slice(0, 300)));
+    let text = String(ans.text).slice(0, 400);
+    if (ans.known === false) {
+      recordQuestion(q, text, "AI 不知道");
+      if (!/記下來|記錄/.test(text)) text += (/[。！？!?]$/.test(text) ? "" : "。") + RECORDED;
+    }
+    speakAll(sentences(text));
   }
   const parseJson = (out) => { const a = out.indexOf("{"), b = out.lastIndexOf("}"); return a >= 0 && b > a ? JSON.parse(out.slice(a, b + 1)) : null; };
   async function askGemini(q) {
@@ -993,7 +1022,7 @@ ${deckText()}`;
         systemInstruction: { parts: [{ text: AI_SYSTEM() }] },
         contents: [{ role: "user", parts: [{ text: q }] }],
         generationConfig: { maxOutputTokens: 512, responseMimeType: "application/json",
-          responseSchema: { type: "OBJECT", properties: { text: { type: "STRING" }, page: { type: "INTEGER" } }, required: ["text", "page"] } },
+          responseSchema: { type: "OBJECT", properties: { text: { type: "STRING" }, page: { type: "INTEGER" }, known: { type: "BOOLEAN" } }, required: ["text", "page", "known"] } },
       }),
     });
     if (!r.ok) throw new Error("HTTP " + r.status);
