@@ -1270,8 +1270,9 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
           if (same) { if (e.results[k].isFinal) swallow = null; continue; }
           const c = enNav(t) || (lang === "zh" ? t : (foreignCmd(t) || ""));       // 外語的指令換成中文指令
           const long = /[a-z]/i.test(t) ? t.length >= 14 : [...t].length >= LONG_TALK;   // 英文字母多，門檻高一點
-          if (speaking && (topic || WHILE_TALKING.test(c) || langWanted(t) || zoomed && ZOOM_CLOSE.test(c))) bargeIn();   // 念到一半聽到「停、跳過、暫停、快一點」或換語言：停下來
+          if (speaking && (topic || backToZh(t) || WHILE_TALKING.test(c) || langWanted(t) || zoomed && ZOOM_CLOSE.test(c))) bargeIn();   // 念到一半聽到「停、跳過、暫停、快一點」或換語言：停下來
           else if (speaking && !prompting && long) { autoPause(k); continue; }   // 聽到比較長的說話聲：自動暫停，請客人重複
+          if (e.results[k].isFinal && unsureEn(e.results[k][0].confidence)) continue;
           if (e.results[k].isFinal) heard(said);
         }
       };
@@ -1432,15 +1433,28 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   function happy() { parrot.classList.remove("happy"); void parrot.offsetWidth; parrot.classList.add("happy"); setTimeout(() => parrot.classList.remove("happy"), 1100); }
 
   /** 聽到一句話：先看是不是指令，不是就問 AI */
+  // 英文（韓文）模式聽到中文：自動切回中文，並照中文指令執行
+  const backToZh = (t) => (lang === "en" || lang === "ko") && /[\u3400-\u9fff]/.test(t);
+  // 英文模式下客人說中文，英文辨識常聽成亂七八糟的英文（信心很低）：20 秒內兩次就切回中文
+  let lowConf = [];
+  function unsureEn(conf) {
+    if (lang !== "en" || !(conf > 0 && conf < 0.3)) return false;
+    const now = Date.now(); lowConf = lowConf.filter((x) => now - x < 20000); lowConf.push(now);
+    if (lowConf.length < 2) return false;
+    lowConf = []; setLang("zh"); happy(); speakAll(["好像是說中文？我換回中文了，請再說一次。"]);
+    return true;
+  }
   function heard(raw) {
     const plain = raw.replace(/\s/g, "");
+    const autoZh = backToZh(plain) && !langWanted(plain);
+    if (autoZh) setLang("zh");
     const topic = pageTopic(enNav(plain) || plain);
     if (!plain || !topic && isEcho(plain)) return;
     firstTouch(); lastActive = Date.now();
     const want = langWanted(plain);
     const nav = enNav(plain);
     const t = nav || (lang === "zh" ? plain : (foreignCmd(plain) || ""));   // 外語：常用指令換成中文指令來做，其他的交給 AI 用那個語言回答
-    if (speaking) { if (!(t && (topic || WHILE_TALKING.test(t) || zoomed && ZOOM_CLOSE.test(t))) && !prompting && !want) return; bargeIn(); }   // 念的時候只聽這幾個指令，其他的不理（避免把自己的聲音當成客人）
+    if (speaking) { if (!(t && (topic || WHILE_TALKING.test(t) || zoomed && ZOOM_CLOSE.test(t))) && !prompting && !want && !autoZh) return; bargeIn(); }   // 念的時候只聽這幾個指令，其他的不理（避免把自己的聲音當成客人）
     introRunning = false;
     clearTimeout(bargeTimer); if (!speaking) parrotQuiet();
     const was = cut && Date.now() - cut.at < 15000 ? cut : null; cut = null;   // 剛剛被打斷的那段話
