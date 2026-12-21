@@ -116,7 +116,9 @@
   body.fs #bar { opacity:0; transition:opacity .3s; } body.fs #bar:hover, body.fs.zoomed #bar { opacity:1; }
   @media (hover:none) { body.fs #bar { opacity:1; } }   /* 手機、平板沒有滑鼠：操作列一直看得到 */
   #bar #back { background:#fff; color:#14213D; border:2px solid #14213D; font-weight:800; font-size:17px; padding:8px 16px; box-shadow:0 2px 10px #0004; }
-  #bar #back[hidden] { display:none; }
+  #bar #back[hidden], #bar #mic[hidden] { display:none; }
+  #bar #mic.on { background:#1F8A4C; animation:micPulse 1.4s ease-in-out infinite; }
+  @keyframes micPulse { 50% { box-shadow:0 0 0 6px #1F8A4C55; } }
   #hint { position:fixed; left:12px; bottom:58px; background:#22325Ae6; color:#fff; font:15px system-ui, sans-serif; padding:8px 16px; border-radius:20px; z-index:5; pointer-events:none; transition:opacity .4s; }
   #hint.off { opacity:0; }
 
@@ -382,6 +384,7 @@
   <button id="zlabel" aria-label="恢復原來大小">100%</button>
   <button id="zin" aria-label="放大">＋</button>
   <button id="fs" aria-label="全螢幕">全螢幕</button>
+  <button id="mic" aria-label="用說的操作">🎙️ 用說的</button>
   <button id="back" aria-label="返回上一層">↩ 返回</button>
 </div>
 <div id="parrot" aria-hidden="true">
@@ -401,7 +404,7 @@
   </svg>
 </div>
 <nav id="path" aria-label="播放路徑"></nav>
-<div id="hint">左右滑動或點畫面換頁・會自動全螢幕</div>
+<div id="hint">點一下開始語音介紹・左右滑動換頁</div>
 <script>
   const slides = [...document.querySelectorAll("#stage > section")];
   const stage = document.getElementById("stage");
@@ -562,6 +565,10 @@
       return;
     }
     if (e.key !== "f" && e.key !== "F" && e.key !== "Escape") firstTouch();
+    if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) {
+      if (introRunning) { e.preventDefault(); skipIntro(); return; }
+      if (cur === 0 && !introDone) { e.preventDefault(); startIntro(); return; }
+    }
     if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) { e.preventDefault(); go(cur + 1); }
     else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); go(cur - 1); }
     else if (e.key === "Home") goAbs(0);
@@ -644,7 +651,9 @@
     if (e.type === "pointercancel" || wasPinch) { if (dragging) { dragging.dx = 0; dragEnd(); } return; }
     firstTouch();
     if (zoom > 1) return;                       // 放大時只拖曳，不換頁
-    if (dragEnd()) return;
+    if (dragEnd()) { if (introRunning) { introRunning = false; stopSpeak(); } return; }
+    if (!moved && introRunning) { skipIntro(); return; }
+    if (!moved && cur === 0 && !introDone && !e.target.closest("[data-go]")) { startIntro(); return; }
     if (!moved) {
       const card = e.target.closest && e.target.closest("[data-go]");
       if (card) { pressed = null; setTimeout(() => { card.classList.remove("press"); openCard(+card.dataset.go); }, 130); }   // 先看到按下去，再放大進去
@@ -668,6 +677,7 @@
   const HELLO = ["歡迎光臨！", "Welcome!", "いらっしゃいませ！", "어서 오세요!", "點小卡看說明喔", "左右滑動換頁"];
   let sayTimer = 0, helloAt = 0, helloI = 0;
   function say(text, ms = 2600) {
+    if (speaking) return;   // 正在念介紹或回答：不插話
     bubble.textContent = text;
     parrot.classList.add("say", "talk");
     clearTimeout(sayTimer);
@@ -708,6 +718,175 @@
   }
   const savedLast = (() => { try { return JSON.parse(localStorage.getItem(PATH_KEY) || "{}").last; } catch { return null; } })();
   if (!location.hash && Number.isInteger(savedLast) && savedLast > 0 && savedLast < slides.length) history.replaceState(null, "", "#" + (savedLast + 1));   // 從上次那頁繼續
+
+  // ---- 語音：一開始念介紹、用說的換頁（「請介紹第一項功能」「回上頁」）、問問題 AI 用說的回答 ----
+  const synth = window.speechSynthesis || null;
+  let zhVoice = null;
+  const pickVoice = () => { const v = synth?.getVoices() || []; zhVoice = v.find((x) => /zh[-_]TW/i.test(x.lang)) || v.find((x) => /^zh/i.test(x.lang)) || null; };
+  if (synth) { pickVoice(); synth.addEventListener?.("voiceschanged", pickVoice); }
+  let speakId = 0, speaking = false;
+  /** 鸚鵡一直講話（直到 quiet） */
+  function parrotLive(t) { clearTimeout(sayTimer); bubble.textContent = t; parrot.classList.add("say", "talk"); helloAt = Date.now() + 1e9; }
+  function parrotQuiet() { parrot.classList.remove("talk"); clearTimeout(sayTimer); sayTimer = setTimeout(() => parrot.classList.remove("say"), 1800); helloAt = Date.now(); }
+  /** 一句一句念（泡泡顯示正在念的那句），念完呼叫 done */
+  function speakAll(lines, done) {
+    const id = ++speakId;
+    speaking = true; stopListen();
+    synth?.cancel();
+    let i = 0;
+    const next = () => {
+      if (id !== speakId) return;
+      if (i >= lines.length) { speaking = false; parrotQuiet(); resumeListen(); done?.(); return; }
+      const t = lines[i++];
+      parrotLive(t);
+      let ended = false;
+      const end = () => { if (!ended) { ended = true; clearTimeout(guard); setTimeout(next, 150); } };
+      const guard = setTimeout(end, 1500 + t.length * 330);   // iPhone 有時不會通知念完
+      if (!synth) return;
+      const u = new SpeechSynthesisUtterance(t);
+      u.lang = "zh-TW"; if (zhVoice) u.voice = zhVoice; u.rate = 1.05;
+      u.onend = end; u.onerror = end;
+      synth.speak(u);
+    };
+    next();
+  }
+  function stopSpeak() { speakId++; speaking = false; synth?.cancel(); parrotQuiet(); resumeListen(); }
+  const sentences = (t) => t.split(/(?<=[。！？!?])/).map((x) => x.trim()).filter(Boolean);
+
+  // 一開始的介紹：在封面點第一下（瀏覽器規定要先點）開始念，念完自動跳到下一頁（總覽）
+  const INTRO = [
+    "歡迎！這是商店門口接待機器人。",
+    "一支手機或平板，放在店門口，就是你的接待員。",
+    "它有八大類功能：迎賓與送客、熟客經營、現場服務、店員與安全、遠端觀看與對講、數據報表、迎賓看板，還有訂位和節日問候這些更多接待功能。",
+    "想聽哪一項，就說「請介紹第一項功能」；有問題也可以直接問我。",
+  ];
+  let introDone = false, introRunning = false;
+  function startIntro() {
+    introDone = true; introRunning = true;
+    hint.classList.add("off");
+    wantListen();                     // 在點擊裡先要麥克風權限
+    speakAll(INTRO, () => { introRunning = false; goAbs(OVERVIEW); });
+  }
+  function skipIntro() { introRunning = false; stopSpeak(); goAbs(OVERVIEW); }
+
+  /** 念這一頁：標題＋卡片名稱 */
+  function narrate(i) {
+    const sec = slides[i];
+    const eb = sec.querySelector(".eyebrow")?.textContent.trim() || titleOf(i);
+    const h2 = sec.querySelector("h2")?.childNodes[0]?.textContent.trim() || "";
+    const items = [...sec.querySelectorAll(".card h3, .sign-list li, .step h3")].map((x) => x.childNodes[0].textContent.trim()).slice(0, 8);
+    speakAll([`${eb.replace(/^0?(\d+) /, "第 $1 項，")}。`, h2 ? h2 + "。" : "", items.length ? "包括：" + items.join("、") + "。" : ""].filter(Boolean));
+  }
+  /** 打開第 k 類（1～8）的說明並念出來 */
+  function openCategory(k) {
+    const idx = k + 1;
+    if (cur === OVERVIEW) openCard(idx); else goAbs(idx);
+    setTimeout(() => narrate(idx), 650);
+  }
+  /** 回上頁：回到上一個看過的頁（從小卡進來的就縮回小卡） */
+  function backPrev() {
+    const prev = path.length > 1 ? path[path.length - 2] : null;
+    if (cardOf(cur) && (prev === OVERVIEW || prev === null)) goBack();
+    else if (prev !== null) goAbs(prev);
+    else go(cur - 1);
+  }
+
+  // 聽指令（瀏覽器的語音辨識：Chrome、Edge、iPhone／Mac 的 Safari；Firefox 沒有）
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const micBtn = document.getElementById("mic");
+  let rec = null, listenOn = false, listening = false;
+  function updMic() {
+    if (!SR) { micBtn.hidden = true; return; }
+    micBtn.classList.toggle("on", listening);
+    micBtn.textContent = listening ? "🎙️ 聽指令中" : "🎙️ 用說的";
+  }
+  function wantListen() { if (!SR) return; listenOn = true; if (!speaking) resumeListen(); else tryStart(); }
+  function tryStart() {
+    if (!listenOn || listening) return;
+    try {
+      rec = new SR();
+      rec.lang = "zh-TW"; rec.continuous = true; rec.interimResults = false;
+      rec.onresult = (e) => { for (let k = e.resultIndex; k < e.results.length; k++) if (e.results[k].isFinal) heard(e.results[k][0].transcript); };
+      rec.onend = () => { listening = false; updMic(); if (listenOn && !speaking) setTimeout(resumeListen, 400); };
+      rec.onerror = (e) => {
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") { listenOn = false; say("沒有麥克風權限，不能用說的", 3500); }
+      };
+      rec.start(); listening = true; updMic();
+    } catch { listening = false; updMic(); }
+  }
+  function resumeListen() { if (!speaking) tryStart(); }
+  function stopListen() { if (listening) { try { rec?.abort(); } catch { /* 已經停了 */ } } listening = false; updMic(); }
+  micBtn.onclick = () => { firstTouch(); if (listenOn) { listenOn = false; stopListen(); say("不聽了，要用說的再按一次", 2500); } else { wantListen(); say("請說：請介紹第一項功能", 3000); } };
+  updMic();
+
+  const NUM = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8 };
+  const NAMES = [[/迎賓|送客|招呼/, 1], [/熟客|回頭客|集點|生日/, 2], [/現場|問答|叫號|滿意/, 3], [/店員|安全|保全|打卡/, 4],
+    [/遠端|對講|觀看/, 5], [/報表|統計|數據|週報|熱區/, 6], [/看板/, 7], [/訂位|節日|評論|員工區|更多/, 8]];
+  /** 聽到一句話：先看是不是指令，不是就問 AI */
+  function heard(raw) {
+    const t = raw.replace(/\s/g, "");
+    if (!t || speaking) return;
+    firstTouch();
+    if (introRunning) { skipIntro(); }
+    if (/^(停|停止|安靜|別說了|不要說了)/.test(t)) { stopSpeak(); return; }
+    if (/回上頁|回上一頁|上一頁|返回|回去|上一層/.test(t)) { backPrev(); return; }
+    if (/下一頁|下頁|繼續/.test(t)) { go(cur + 1); return; }
+    if (/總覽|目錄|八大|功能列表/.test(t)) { goAbs(OVERVIEW); say("八大類功能，想聽哪一項？", 3000); return; }
+    if (/封面|回到開頭|從頭/.test(t)) { goAbs(0); return; }
+    const m = t.match(/第([一二兩三四五六七八1-8])(項|個|類|號|樣|部分)?/) || t.match(/([一二兩三四五六七八1-8])(項|類)/);
+    let k = m ? NUM[m[1]] || +m[1] : null;
+    if (!k && /介紹|說明|講|看/.test(t)) for (const [re, n] of NAMES) if (re.test(t)) { k = n; break; }
+    if (k) { openCategory(k); return; }
+    askAI(raw.trim());
+  }
+
+  // 問 AI：把整份簡報的內容給它，用台灣中文短短地回答；問到哪一類就順便跳過去
+  const deckText = () => slides.map((s, i) => `【第 ${i + 1} 頁】` + s.textContent.replace(/\s+/g, " ").trim()).join("\n").slice(0, 30000);
+  const AI_SYSTEM = () => `你是「商店門口接待機器人」介紹簡報裡的語音導覽員（一隻鸚鵡），用台灣正體中文、口語、親切地回答看簡報的人。
+回答會用語音念出來：很短，兩三句、80 個字以內，不要條列、表情符號、網址、Markdown。
+只根據下面的簡報內容回答；簡報裡沒有的就說「簡報裡沒有提到，可以問我們的店員或看說明」，不要編。
+如果問題和某一頁最有關，page 給那一頁的頁碼（1～${slides.length}），不然給 0。
+只輸出一個 JSON 物件：{"text": "要念的回答", "page": 頁碼數字}
+簡報內容：
+${deckText()}`;
+  let asking = false;
+  async function askAI(q) {
+    if (asking) return;
+    asking = true;
+    parrotLive(`🤔「${q.slice(0, 20)}」…`);
+    let ans = null;
+    try { ans = await askGemini(q); } catch (e) { try { ans = await askGroq(q); } catch (e2) { console.warn("AI 失敗", e, e2); } }
+    asking = false;
+    if (!ans || !ans.text) { speakAll(["抱歉，我現在連不上，可以說「請介紹第一項功能」。"]); return; }
+    const p = Math.round(+ans.page || 0) - 1;
+    if (p >= 0 && p < slides.length && p !== cur) goAbs(p);
+    speakAll(sentences(String(ans.text).slice(0, 300)));
+  }
+  const parseJson = (out) => { const a = out.indexOf("{"), b = out.lastIndexOf("}"); return a >= 0 && b > a ? JSON.parse(out.slice(a, b + 1)) : null; };
+  async function askGemini(q) {
+    const r = await fetch("/api/ai/gemini/gemini-flash-lite-latest", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: AI_SYSTEM() }] },
+        contents: [{ role: "user", parts: [{ text: q }] }],
+        generationConfig: { maxOutputTokens: 512, responseMimeType: "application/json",
+          responseSchema: { type: "OBJECT", properties: { text: { type: "STRING" }, page: { type: "INTEGER" } }, required: ["text", "page"] } },
+      }),
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const res = await r.json();
+    return parseJson((res.candidates?.[0]?.content?.parts || []).filter((x) => !x.thought).map((x) => x.text || "").join(""));
+  }
+  async function askGroq(q) {
+    const r = await fetch("/api/ai/groq", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "openai/gpt-oss-120b", max_tokens: 1024, reasoning_effort: "low", response_format: { type: "json_object" },
+        messages: [{ role: "system", content: AI_SYSTEM() }, { role: "user", content: q }] }),
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const res = await r.json();
+    return parseJson(res.choices?.[0]?.message?.content || "");
+  }
 
   const fromHash = () => (parseInt(location.hash.slice(1), 10) || 1) - 1;
   const onNav = () => {
