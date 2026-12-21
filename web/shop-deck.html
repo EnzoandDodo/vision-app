@@ -153,6 +153,18 @@
     transition:transform .45s cubic-bezier(.55,0,.8,.3), opacity .35s .1s, visibility 0s .45s; }
   #parrot .heard.on { transform:none; opacity:1; visibility:visible; transition:transform .42s cubic-bezier(.2,.9,.3,1.25), opacity .15s, visibility 0s; }
   #parrot .heard.live { border-color:#4ade80; }
+  #helpCard { position:fixed; left:50%; top:50%; z-index:9; width:min(92vw, 620px); background:#fff; color:#14213D; border:3px solid #14213D; border-radius:18px; box-shadow:0 10px 0 #14213D, 0 24px 48px #0006;
+    padding:18px 22px 12px; font:500 17px/1.5 "PingFang TC", "Noto Sans TC", system-ui, sans-serif; transform:translate(-50%,-50%) scale(.2); opacity:0; visibility:hidden;
+    transform-origin:100% -40%; transition:transform .4s cubic-bezier(.55,0,.8,.3), opacity .3s, visibility 0s .4s; }
+  #helpCard.on { transform:translate(-50%,-50%); opacity:1; visibility:visible; transition:transform .45s cubic-bezier(.2,.9,.3,1.2), opacity .2s, visibility 0s; }
+  #helpCard h3 { margin:0 0 8px; font-size:22px; }
+  #helpCard p { margin:5px 0; } #helpCard b { display:inline-block; min-width:5.5em; color:#d97706; }
+  #helpCard small { display:block; text-align:right; color:#6b7280; margin-top:6px; }
+  @media (max-width:600px) { #helpCard { font-size:14px; padding:14px 16px 10px; } #helpCard b { display:block; min-width:0; } }
+  /* 「第八項的第三個小功能」：那張卡亮起來，其他變淡 */
+  section .card { transition:transform .35s cubic-bezier(.2,.9,.3,1.2), opacity .3s, box-shadow .3s; }
+  section.spotting .card:not(.spot) { opacity:.3; }
+  section.spotting .card.spot { transform:scale(1.06); box-shadow:0 8px 0 var(--ink), 0 0 0 6px #fca311, 0 20px 40px #0004; position:relative; z-index:2; }
   #parrot.gulp svg { animation:gulp .4s ease-out; }   /* 文字框縮回來：鸚鵡把它「吞」回去 */
   @keyframes gulp { 0% { transform:scale(1); } 45% { transform:scale(1.18) rotate(-6deg); } 100% { transform:scale(1); } }
   #parrot .heard .who { color:#fca311; margin-right:4px; }
@@ -539,6 +551,7 @@
   function go(i, slide = true, fly = true) {
     if (anim && anim.to !== null) i += anim.to - cur;   // 上一個動畫還沒滑完就又按：從要去的那頁算
     finishAnim();
+    clearSpot();
     const n = Math.max(0, Math.min(slides.length - 1, i));
     if (slide && n !== cur && n !== OVERVIEW && !noMotion()) {   // 進總覽不滑，改成小卡飛進來
       const c = slides[cur], o = slides[n], dir = n > cur ? 1 : -1;
@@ -752,8 +765,16 @@
   function parrotLive(t) { clearTimeout(sayTimer); bubble.textContent = t; parrot.classList.add("say", "talk"); helloAt = Date.now() + 1e9; }
   function parrotQuiet() { parrot.classList.remove("talk"); clearTimeout(sayTimer); sayTimer = setTimeout(() => parrot.classList.remove("say"), 1800); helloAt = Date.now(); }
   /** 一句一句念（泡泡顯示正在念的那句），念完呼叫 done */
+  // 語速：客人說「講快一點／講慢一點」就調整，記在這台裝置
+  const RATE_KEY = "shopDeckRate", RATE0 = 1.05;
+  let rate = Math.min(2, Math.max(0.7, +localStorage.getItem(RATE_KEY) || RATE0));
+  function setRate(v) { rate = Math.round(Math.min(2, Math.max(0.7, v)) * 100) / 100; try { localStorage.setItem(RATE_KEY, String(rate)); } catch { /* 存不下 */ } }
+  const VOL_KEY = "shopDeckVol";
+  let vol = Math.min(1, Math.max(0.2, +localStorage.getItem(VOL_KEY) || 1));
+  let speakDone = null, cut = null, paused = null, lastLines = null;   // paused：說「暫停」時念到哪裡，說「繼續」接著念   // cut：被客人打斷時念到哪裡（講快一點之後從那句接著念）
   function speakAll(lines, done) {
     const id = ++speakId;
+    speakDone = done || null; cut = null; paused = null; lastLines = lines;
     speaking = true; spokeAt = Date.now();   // 念的時候照樣聽：客人一開口就停下來聽他說
     synth?.cancel(); tryStart();
     speakLines = lines;
@@ -767,27 +788,30 @@
       parrotLive(t);
       let ended = false;
       const end = () => { if (!ended) { ended = true; clearTimeout(guard); setTimeout(next, 150); } };
-      const guard = setTimeout(end, 1500 + t.length * 330);   // iPhone 有時不會通知念完
+      const guard = setTimeout(end, 1500 + t.length * 330 / rate);   // iPhone 有時不會通知念完
       if (!synth) return;
       const u = new SpeechSynthesisUtterance(t);
-      u.lang = "zh-TW"; if (zhVoice) u.voice = zhVoice; u.rate = 1.05;
+      u.lang = "zh-TW"; if (zhVoice) u.voice = zhVoice; u.rate = rate; u.volume = vol;
       u.onend = end; u.onerror = end;
       synth.speak(u);
     };
     next();
   }
-  function stopSpeak() { speakId++; speaking = false; spokeAt = Date.now(); synth?.cancel(); parrotQuiet(); resumeListen(); }
+  function stopSpeak() { clearTimeout(narrateTimer); speakId++; speaking = false; spokeAt = Date.now(); synth?.cancel(); parrotQuiet(); resumeListen(); }
   let spokeAt = 0;
   /** 麥克風聽到的是不是鸚鵡自己念的話（喇叭的回音）：字大多出現在正在念／剛念完的句子裡就當回音 */
   function isEcho(t) {
     if (!speakLines || !speaking && Date.now() - spokeAt > 1000) return false;   // 念完 1 秒後就不算回音（客人常照著剛聽到的話說）
     const near = speakLines.slice(Math.max(0, speakPos - 2), speakPos + 1).join("");
-    const chars = [...t.replace(/[\s，。！？、,.!?]/g, "")];
+    const clean = t.replace(/[\s，。！？、,.!?「」]/g, ""), chars = [...clean];
     if (!chars.length) return true;
-    return chars.filter((c) => near.includes(c)).length / chars.length >= 0.6;
+    // 整句都在鸚鵡念的話裡，或九成的字一樣，才當回音（「再快一點」和剛念的「好，我講快一點」不一樣，要聽）
+    if (near.replace(/[\s，。！？、,.!?「」]/g, "").includes(clean)) return true;
+    return chars.length >= 4 && chars.filter((c) => near.includes(c)).length / chars.length >= 0.9;
   }
   /** 說話說到一半被打斷：馬上停嘴，聽客人說 */
   function bargeIn() {
+    if (speaking && speakLines) cut = { lines: speakLines, pos: speakPos, done: speakDone, intro: introRunning, at: Date.now() };
     if (introRunning) introRunning = false;
     speakId++; speaking = false; spokeAt = 0; synth?.cancel();
     parrotLive("👂 請說，我在聽…");
@@ -804,7 +828,7 @@
     "歡迎！這是商店門口接待機器人。",
     "一支手機或平板，放在店門口，就是你的接待員。",
     "它有八大類功能：迎賓與送客、熟客經營、現場服務、店員與安全、遠端觀看與對講、數據報表、迎賓看板，還有訂位和節日問候這些更多接待功能。",
-    "想聽哪一項，就說「請介紹第一項功能」；有問題也可以直接問我。",
+    "想聽哪一項，就說「請介紹第一項功能」；有問題也可以直接問我，說「有哪些指令」我會告訴你怎麼用。",
   ];
   let introDone = false, introRunning = false;
   function startIntro() {
@@ -895,6 +919,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   function skipIntro() { introRunning = false; stopSpeak(); goAbs(OVERVIEW); }
 
   /** 念這一頁：標題＋卡片名稱 */
+  let narrateTimer = 0;
   function narrate(i) {
     const sec = slides[i];
     const eb = sec.querySelector(".eyebrow")?.textContent.trim() || titleOf(i);
@@ -902,11 +927,36 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     const items = [...sec.querySelectorAll(".card h3, .sign-list li, .step h3")].map((x) => x.childNodes[0].textContent.trim()).slice(0, 8);
     speakAll([`${eb.replace(/^0?(\d+) /, "第 $1 項，")}。`, h2 ? h2 + "。" : "", items.length ? "包括：" + items.join("、") + "。" : ""].filter(Boolean));
   }
+  /** 第 k 類的第 n 個小功能：跳過去、那張卡亮起來（其他變淡），念標題和說明 */
+  const cardsOf = (k) => [...slides[k + 1].querySelectorAll(".card")];
+  const cardTitle = (c) => c.querySelector("h3")?.childNodes[0]?.textContent.trim() || "";
+  function cardByName(t) {
+    if (!/介紹|說明|是什麼|什麼是|怎麼|講|看/.test(t)) return null;
+    for (let k = 1; k <= 8; k++) { const cs = cardsOf(k); for (let n = 0; n < cs.length; n++) { const name = cardTitle(cs[n]).replace(/[、／/（）()]/g, ""); if (name.length >= 2 && t.includes(name)) return [k, n + 1]; } }
+    return null;
+  }
+  let spotTimer = 0;
+  function clearSpot() { for (const e of document.querySelectorAll(".spotting")) e.classList.remove("spotting"); for (const e of document.querySelectorAll(".card.spot")) e.classList.remove("spot"); }
+  function spotlight(k, n) {
+    if (!(k >= 1 && k <= 8)) { say("只有八大類喔", 2500); return; }
+    const idx = k + 1, cs = cardsOf(k);
+    if (!(n >= 1 && n <= cs.length)) { clearSpot(); if (cur !== idx) openCategory(k); clearTimeout(narrateTimer); speakAll([`第 ${k} 項只有 ${cs.length} 個小功能喔。`]); return; }
+    clearSpot();
+    const wait = cur === idx ? 0 : 650;
+    if (cur !== idx) { if (cur === OVERVIEW) openCard(idx); else goAbs(idx); }
+    clearTimeout(narrateTimer); clearTimeout(spotTimer);
+    spotTimer = setTimeout(() => {
+      const c = cs[n - 1];
+      slides[idx].classList.add("spotting"); c.classList.add("spot");
+      const desc = c.querySelector(".d")?.textContent.trim() || "";
+      speakAll([`第 ${k} 項的第 ${n} 個：${cardTitle(c)}。`, ...sentences(desc.replace(/([^。！？])$/, "$1。"))], () => setTimeout(clearSpot, 2500));
+    }, wait);
+  }
   /** 打開第 k 類（1～8）的說明並念出來 */
   function openCategory(k) {
     const idx = k + 1;
     if (cur === OVERVIEW) openCard(idx); else goAbs(idx);
-    setTimeout(() => narrate(idx), 650);
+    clearTimeout(narrateTimer); narrateTimer = setTimeout(() => narrate(idx), 650);
   }
   /** 回上頁：回到上一個看過的頁（從小卡進來的就縮回小卡） */
   function backPrev() {
@@ -971,6 +1021,38 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
   micBtn.onclick = (e) => { e.stopPropagation(); firstTouch(); if (listenOn) { userOff = true; listenOn = false; stopListen(); say("不聽了，要用說的再按一次", 2500); } else { userOff = false; wantListen(); say("請說：請介紹第一項功能", 3000); } };
   updMic();
 
+  /** 「十二」「5」→ 數字 */
+  function cnNum(x) {
+    if (/^\d+$/.test(x)) return +x;
+    const d = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    if (x === "十") return 10;
+    const m = x.match(/^([一二兩三四五六七八九])?十([一二三四五六七八九])?$/);
+    if (m) return (m[1] ? d[m[1]] : 1) * 10 + (m[2] ? d[m[2]] : 0);
+    return d[x] || 0;
+  }
+  // 「有哪些指令」：列出常用的說法（畫面上一張卡片，鸚鵡也念重點）
+  const HELP = [
+    ["換頁", "下一頁、上一頁、回上頁（剛剛那頁）、第 5 頁、最後一頁、總覽、封面"],
+    ["聽功能", "請介紹第一項功能、介紹熟客經營、第八項的第三個小功能、介紹節日問候、說明這一頁"],
+    ["念的時候", "跳過、暫停、繼續、再說一次、停"],
+    ["聲音", "講快一點、講慢一點、正常速度、大聲一點、小聲一點"],
+    ["畫面", "放大、縮小、恢復大小、全螢幕、離開全螢幕"],
+    ["其他", "重新介紹、不要聽了、有哪些指令；其他問題直接問我"],
+  ];
+  function showHelp() {
+    let box = document.getElementById("helpCard");
+    if (!box) {
+      box = document.createElement("div"); box.id = "helpCard";
+      box.append(Object.assign(document.createElement("h3"), { textContent: "🎙️ 可以這樣跟我說" }));
+      for (const [k, v] of HELP) { const row = document.createElement("p"); row.append(Object.assign(document.createElement("b"), { textContent: k }), v); box.append(row); }
+      box.append(Object.assign(document.createElement("small"), { textContent: "點一下關閉" }));
+      box.onclick = (e) => { e.stopPropagation(); box.classList.remove("on"); };
+      document.body.append(box);
+    }
+    box.classList.add("on");
+    clearTimeout(showHelp.t); showHelp.t = setTimeout(() => box.classList.remove("on"), 20000);
+    speakAll(["可以這樣跟我說：下一頁、上一頁、第幾頁。", "請介紹第一項功能，或說明這一頁。", "念的時候可以說跳過、暫停、繼續、再說一次。", "也可以說講快一點、大聲一點、放大。其他問題直接問我。"]);
+  }
   const NUM = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8 };
   const NAMES = [[/迎賓|送客|招呼/, 1], [/熟客|回頭客|集點|生日/, 2], [/現場|問答|叫號|滿意/, 3], [/店員|安全|保全|打卡/, 4],
     [/遠端|對講|觀看/, 5], [/報表|統計|數據|週報|熱區/, 6], [/看板/, 7], [/訂位|節日|評論|員工區|更多/, 8]];
@@ -982,11 +1064,67 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     if (speaking) bargeIn();
     introRunning = false;
     clearTimeout(bargeTimer); if (!speaking) parrotQuiet();
+    const was = cut && Date.now() - cut.at < 15000 ? cut : null; cut = null;   // 剛剛被打斷的那段話
     if (/^(停|停止|安靜|別說了|不要說了)/.test(t)) { stopSpeak(); return; }
-    if (/回上頁|回上一頁|上一頁|返回|回去|上一層/.test(t)) { backPrev(); return; }
-    if (/下一頁|下頁|繼續/.test(t)) { go(cur + 1); return; }
+    // 跳過這段語音說明：開場介紹就直接到總覽，其他的就不念了
+    if (/跳過|略過|跳掉|不用(介紹|說明|念|講)了?|不用聽|下一段/.test(t)) {
+      stopSpeak();
+      if (was?.intro || cur === 0) { goAbs(OVERVIEW); say("好，跳過！想聽哪一項就跟我說", 3000); } else say("好，跳過", 1800);
+      return;
+    }
+    // 語速：講快一點／講慢一點／正常速度，然後從剛剛那句接著念
+    const faster = /(講|說|唸|念|速度|語速)?(快一點|快點|快一些|快些|再快|加快|太慢)/.test(t), slower = /(講|說|唸|念|速度|語速)?(慢一點|慢點|慢一些|慢些|再慢|放慢|太快)/.test(t);
+    if (faster || slower || /正常速度|原來的速度|恢復速度/.test(t)) {
+      setRate(faster ? rate + 0.25 : slower ? rate - 0.2 : RATE0);
+      const msg = rate >= 2 && faster ? "這是最快了。" : rate <= 0.7 && slower ? "這是最慢了。" : faster ? "好，我講快一點。" : slower ? "好，我講慢一點。" : "好，恢復正常速度。";
+      if (was) { introRunning = was.intro; speakAll([msg, ...was.lines.slice(was.pos)], was.done); }
+      else speakAll([msg]);
+      return;
+    }
+    const resume = (pre, from) => { introRunning = from.intro; speakAll([...pre, ...from.lines.slice(from.pos)], from.done); };
+    // ---- 簡報進行中常用的指令 ----
+    if (/有哪些指令|有什麼指令|什麼指令|語音指令|怎麼用|怎麼操作|可以說什麼|要說什麼|幫助|教我怎麼/.test(t) && !/介紹第/.test(t)) { showHelp(); return; }
+    if (/^(暫停|等一下|等等|先停|等我一下|稍等)/.test(t)) { paused = was || paused; stopSpeak(); say(paused ? "暫停了，說「繼續」我就接著講" : "好，我等你", 3500); return; }
+    if (/^(繼續|接著|然後呢|再來|請繼續|繼續說|繼續講)/.test(t)) { const from = was || paused; paused = null; if (from) resume([], from); else go(cur + 1); return; }
+    if (/再說一次|再講一次|再念一次|再唸一次|重複|重講|沒聽清楚|聽不清楚|沒聽到|剛剛說什麼|你說什麼/.test(t)) {
+      if (was) resume([], { ...was, pos: Math.max(0, was.pos) });
+      else if (lastLines) speakAll(lastLines);
+      else narrate(cur);
+      return;
+    }
+    if (/大聲|聲音大|太小聲|聽不到|音量大/.test(t) || /小聲|聲音小|太大聲|太吵|音量小/.test(t)) {
+      const up = /大聲|聲音大|太小聲|聽不到|音量大/.test(t) && !/太大聲/.test(t);
+      vol = Math.round(Math.min(1, Math.max(0.2, vol + (up ? 0.2 : -0.2))) * 10) / 10; try { localStorage.setItem(VOL_KEY, String(vol)); } catch { /* 存不下 */ }
+      const msg = up ? (vol >= 1 ? "這是最大聲了，也可以把手機音量調大。" : "好，我大聲一點。") : (vol <= 0.2 ? "這是最小聲了。" : "好，我小聲一點。");
+      if (was) resume([msg], was); else speakAll([msg]);
+      return;
+    }
+    if (/離開全螢幕|關掉全螢幕|退出全螢幕|不要全螢幕/.test(t)) { if (fsEl()) toggleFs(); return; }
+    if (/全螢幕|滿版/.test(t)) { if (!fsEl()) enterFs(); return; }
+    if (/放大|看不清楚|字太小/.test(t)) { setZoom(zoom * 1.4); say("放大了，說「恢復大小」回來", 2500); return; }
+    if (/縮小/.test(t)) { setZoom(zoom / 1.4); return; }
+    if (/恢復大小|原來大小|正常大小|還原/.test(t)) { setZoom(1); return; }
+    if (/(這一?頁|這邊|這裡).*(介紹|說明|講|念|唸|在說什麼)|(介紹|說明|講解|念|唸)(一下)?(這一?頁|這邊|這裡)/.test(t)) { narrate(cur); return; }
+    const pg = t.match(/(?:第|到|跳到|翻到|去)\s*([0-9]{1,2}|[一二兩三四五六七八九十]{1,3})\s*頁/);
+    if (pg) { const n = cnNum(pg[1]); if (n >= 1 && n <= slides.length) { goAbs(n - 1); say(`第 ${n} 頁`, 1800); } else say(`總共 ${slides.length} 頁喔`, 2500); return; }
+    if (/最後一頁|最後面|最後那頁/.test(t)) { goAbs(slides.length - 1); return; }
+    if (/重新介紹|重新開始|再介紹一次|重頭介紹|開場/.test(t)) { goAbs(0); setTimeout(startIntro, 500); return; }
+    if (/不要聽|別聽了|關掉麥克風|關麥克風/.test(t)) { userOff = true; listenOn = false; stopListen(); say("麥克風關了，要用說的就按「🎙️ 用說的」", 3500); return; }
+    if (/^(謝謝|感謝|多謝|讚|好棒|太棒了|很好|不錯)/.test(t) && t.length <= 6) { speakAll(["不客氣！還有想聽的，隨時跟我說。"]); return; }
+    if (/^(再見|拜拜|掰掰|bye)/i.test(t)) { speakAll(["謝謝您看完介紹，祝您有美好的一天，再見！"]); return; }
+    if (/回上頁|回上一頁|返回|回去|上一層|剛剛那頁/.test(t)) { backPrev(); return; }   // 回到剛剛看的那頁
+    if (/上一頁|前一頁|往前/.test(t)) { go(cur - 1); return; }
+    if (/下一頁|下頁|後一頁|往下|翻頁/.test(t)) { go(cur + 1); return; }
     if (/總覽|目錄|八大|功能列表/.test(t)) { goAbs(OVERVIEW); say("八大類功能，想聽哪一項？", 3000); return; }
     if (/封面|回到開頭|從頭/.test(t)) { goAbs(0); return; }
+    // 第八項的第三個小功能／在某一項的頁面說「第三個」／說小功能的名字
+    const isCat = (i) => i >= 2 && i <= 9;
+    const sub2 = t.match(/第?([一二兩三四五六七八1-8])(?:項|類|大項)的?第([一二兩三四五六七八九十0-9]{1,2})(?:個|項|張|樣)?/);
+    if (sub2) { spotlight(NUM[sub2[1]] || +sub2[1], cnNum(sub2[2])); return; }
+    const sub1 = t.match(/第([一二兩三四五六七八九十0-9]{1,2})(?:個|張|樣)(?:小)?(?:功能|卡)?/);
+    if (sub1 && isCat(cur) && !/項|類/.test(t)) { spotlight(cur - 1, cnNum(sub1[1])); return; }
+    const byName = cardByName(t);
+    if (byName) { spotlight(byName[0], byName[1]); return; }
     const m = t.match(/第([一二兩三四五六七八1-8])(項|個|類|號|樣|部分)?/) || t.match(/([一二兩三四五六七八1-8])(項|類)/);
     let k = m ? NUM[m[1]] || +m[1] : null;
     if (!k && /介紹|說明|講|看/.test(t)) for (const [re, n] of NAMES) if (re.test(t)) { k = n; break; }
