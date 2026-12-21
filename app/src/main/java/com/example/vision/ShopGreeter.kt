@@ -37,7 +37,7 @@ class ShopGreeter {
         }
 
         /** 客人要找店員的說法（沒開 AI 回覆時用） */
-        val STAFF_WORDS = Regex("店員|服務生|服務人員|有人在嗎|結帳|買單|老闆在")
+        val STAFF_WORDS = Regex("店員|服務生|服務人員|有人在嗎|結帳|買單|老闆在|(?i)\\b(staff|excuse me|check,? please|the bill|anyone here)\\b|すみません|店員さん|お会計|저기요|직원|계산")
 
         /** 現在該說早安、午安還是晚安（5～10 點早安，11～17 點午安，其他晚安） */
         fun timeWord(hour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) = when (hour) {
@@ -62,6 +62,9 @@ class ShopGreeter {
     /** 要歡迎、但先等一下看清楚臉（認熟客）：開始等的時間、對象的追蹤 ID */
     class Pending(val at: Long, val targetId: Int)
     var pending: Pending? = null
+
+    /** 現在畫面上有幾個客人（穩定後的） */
+    val count: Int get() = stable
 
     fun reset() { stable = 0; changeSince = 0L; visitStart = 0L; cared = false; pending = null }
 

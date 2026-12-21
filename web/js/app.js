@@ -12,6 +12,8 @@ import { idb } from "./storage.js";
 import { personMemory } from "./memory.js";
 import { labelOf, dayTotal, KEEP_DAYS } from "./customers.js";
 import { playChime } from "./chime.js";
+import { cloudVoice, VOICES as CLOUD_VOICES } from "./cloudvoice.js";
+import { timeWord } from "./shop.js";
 import { ShareSender, newCode, viewUrl } from "./share.js";
 import { voicePrints, SPEAKER_MB, MIN_SAMPLES, MAX_SAMPLES } from "./voiceprint.js";
 import { h, sheet, listSheet, confirmSheet, toggleRow, initSheet, closeSheet, toast } from "./ui.js";
@@ -981,6 +983,8 @@ function showSettings() {
       if (!settings.pushEnabled || !settings.pushTopic) { toast("請先在下面「推播到家人手機」打開推播"); return; }
       try { toast("已送出（" + await push("⭐ 熟客到店", "王先生 到店（第 5 次來，上次 12/3，平均待 15 分鐘）（測試）", "star") + "）"); } catch (e) { toast("失敗：" + e.message); }
     } }, "測試熟客推播")),
+    tg("voiceShopForeign", "　🌏 外語接待（英語、日語、韓語）", "聽到客人說英語、日語、韓語，就用同樣的語言說謝謝光臨、主動關心、叫店員；AI 助理也用那個語言回答；熟客下次來直接用他的語言歡迎。要打開字幕。外語用 Gemini 雲端聲音最自然；沒開就用瀏覽器那個語言的聲音"),
+    tg("voiceShopWelcomeEn", "　歡迎時加說英文「Welcome!」", "中文歡迎之後再說一句英文（外國客人多的店）"),
     tg("voiceShopCallStaff", "　🙋 客人可以叫店員", "客人說「找店員」「結帳」「有人在嗎」→ 門口叮咚＋推播給店員。要打開字幕；開了 AI 回覆由 AI 判斷，沒開就聽這些詞"),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: shopInfoSheet }, "🏪 店家資料（客人問答）"), h("button", { class: "btn", onclick: shopHoursSheet }, "🕘 營業時間")),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: regularsSheet }, "🛎️ 熟客名單"), h("button", { class: "btn", onclick: shopStatsSheet }, "📊 來客統計")),
@@ -989,6 +993,15 @@ function showSettings() {
     voiceRows(),
     h("p", { class: "note" }, "語音引擎：" + speaker.status),
     h("div", { class: "buttons" }, h("button", { class: "btn", onclick: () => speaker.say("你好，我是台灣的聲音，今天天氣很好", true, true) }, "試聽")),
+    tg("voiceCloud", "☁️ Gemini 雲端聲音（比較自然）", "用 Google Gemini 念，語氣像真人；英日韓也能念。要網路，第一次念一句約 1～2 秒（常說的句子會存在這台裝置，第二次馬上念）。⚠️ 念的文字（包括家人、熟客的名字）會送到 Google。連不上或額度用完時自動改用瀏覽器的聲音；警報一律用瀏覽器的聲音",
+      (v) => { cloudVoice.resetError(); if (v) cloudVoice.unlock(); }),
+    h("div", { class: "row" }, h("div", { class: "label" }, "　雲端聲音"),
+      pick(Object.entries(CLOUD_VOICES), settings.voiceCloudName || "Kore", (v) => { settings.voiceCloudName = v; })),
+    cloudVoice.lastError ? h("p", { class: "note" }, `　上次雲端聲音失敗：${cloudVoice.lastError}（10 分鐘內先用瀏覽器的聲音）`) : null,
+    h("div", { class: "buttons" }, h("button", { class: "btn", onclick: () => {
+      if (!settings.voiceCloud) { toast("請先打開 Gemini 雲端聲音"); return; }
+      cloudVoice.unlock(); cloudVoice.resetError(); speaker.say(`${timeWord()}，歡迎光臨，今天想找點什麼呢？`, false, true);
+    } }, "試聽雲端聲音")),
 
     h("h3", {}, "手勢控制"),
     tg("gestureFamilyOnly", "只接受登記的家人比手勢"),

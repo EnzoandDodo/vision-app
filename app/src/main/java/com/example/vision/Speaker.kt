@@ -18,12 +18,29 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
     private val appContext = context.applicationContext
     /** 台灣腔女聲（選了、模型也下載好才用；沒有就用手機內建的聲音） */
     private var breezeVoice: BreezeVoice? = null
+    /** Gemini 雲端聲音（選了才用；失敗就用手機上的聲音） */
+    val cloud = CloudVoice(context)
+    /** 念外語（英日韓）用的手機語音引擎（另一個，才不會改到中文的設定） */
+    private var foreign: TextToSpeech? = null
+    @Volatile private var foreignReady = false
 
     companion object {
         private const val TAG = "Speaker"
         private const val GREET_COOLDOWN_MS = 10 * 60_000L
         private const val ECHO_TAIL_MS = 800L
         private val EMOJI = Regex("[\\p{So}\\p{Cn}\\uFE0F\\u200D]")
+        private val HANGUL = Regex("[\\uAC00-\\uD7AF\\u1100-\\u11FF]")
+        private val KANA = Regex("[\\u3040-\\u30FF]")
+        private val CJK = Regex("[\\u4E00-\\u9FFF]")
+        private val LATIN = Regex("[A-Za-z]")
+
+        /** 這句是什麼語言：有韓文字母 → ko，有假名 → ja，沒有漢字但有英文字母 → en，其他 → zh */
+        fun langOf(text: String) = when {
+            HANGUL.containsMatchIn(text) -> "ko"
+            KANA.containsMatchIn(text) -> "ja"
+            !CJK.containsMatchIn(text) && LATIN.findAll(text).count() >= 3 -> "en"
+            else -> "zh"
+        }
     }
 
     @Volatile private var ready = false
@@ -99,10 +116,24 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
 
     /** @param urgent 警報：插隊，打斷正在唸的 */
     /** @param force 試聽：語音播報關著也念 */
-    fun say(text: String, urgent: Boolean = false, force: Boolean = false) {
+    /** @param lang 這句的語言（zh、en、ja、ko）；警報（urgent）一律用手機上的聲音，比較快 */
+    fun say(text: String, urgent: Boolean = false, force: Boolean = false, lang: String? = null) {
         if (!voice.enabled && !force) return
         val clean = text.replace(EMOJI, "").trim()
         if (clean.isEmpty()) return
+        val lang = lang ?: langOf(clean)
+        if (urgent) cloud.stop()
+        if (!urgent && voice.cloudVoice && cloud.available) {
+            lastActive = SystemClock.elapsedRealtime()
+            cloud.speak(clean, lang, voice.cloudVoiceName) { t -> local(t, false, lang) }
+            return
+        }
+        local(clean, urgent, lang)
+    }
+
+    /** 手機上的聲音：中文用 Breeze 或內建中文；英日韓用內建的那個語言 */
+    private fun local(clean: String, urgent: Boolean, lang: String) {
+        if (lang != "zh") { foreignSay(clean, lang, urgent); return }
         val b = breeze(clean)
         if (b == null && !ready) return
         lastActive = SystemClock.elapsedRealtime()
@@ -117,9 +148,20 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
     }
 
     /** 鸚鵡模式：念出聽到的話（不看「語音播報」開關，只看鸚鵡模式自己的開關） */
-    fun parrot(text: String) {
+    fun parrot(text: String, lang: String? = null) {
         val clean = text.replace(EMOJI, "").trim()
         if (clean.isEmpty()) return
+        val lang = lang ?: langOf(clean)
+        if (voice.cloudVoice && cloud.available) {
+            lastActive = SystemClock.elapsedRealtime()
+            cloud.speak(clean, lang, voice.cloudVoiceName) { t -> parrotLocal(t, lang) }
+            return
+        }
+        parrotLocal(clean, lang)
+    }
+
+    private fun parrotLocal(clean: String, lang: String) {
+        if (lang != "zh") { foreignSay(clean, lang, false); return }
         val b = breeze(clean)
         if (b == null && !ready) return
         lastActive = SystemClock.elapsedRealtime()
@@ -132,12 +174,33 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
      */
     fun busy(): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (breezeVoice?.busy() == true) lastActive = now
+        if (breezeVoice?.busy() == true || cloud.busy() || (foreignReady && foreign?.isSpeaking == true)) lastActive = now
         if (ready && tts.isSpeaking) lastActive = now
         return now - lastActive < ECHO_TAIL_MS
     }
 
+    /** 英日韓：用手機內建的那個語言念（第一次會建立另一個語音引擎） */
+    private fun foreignSay(text: String, lang: String, urgent: Boolean) {
+        val loc = when (lang) { "en" -> Locale.US; "ja" -> Locale.JAPAN; "ko" -> Locale.KOREA; else -> Locale.TAIWAN }
+        lastActive = SystemClock.elapsedRealtime()
+        val speakNow = { t: TextToSpeech ->
+            t.language = loc
+            t.speak(text, if (urgent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "f${utterance++}")
+        }
+        val f = foreign
+        if (f != null && foreignReady) { speakNow(f); return }
+        if (f == null) {
+            var created: TextToSpeech? = null
+            created = TextToSpeech(appContext) { code ->
+                if (code == TextToSpeech.SUCCESS) { foreignReady = true; created?.let(speakNow) }
+            }
+            foreign = created
+        }
+    }
+
     fun stop() {
+        cloud.stop()
+        if (foreignReady) foreign?.stop()
         breezeVoice?.stop()
         if (ready) tts.stop()
     }
@@ -166,6 +229,7 @@ class Speaker(context: Context, private val voice: VoiceSettings) {
     fun close() {
         try {
             breezeVoice?.close(); breezeVoice = null
+            cloud.close(); foreign?.shutdown(); foreign = null
             tts.stop(); tts.shutdown()
         } catch (e: Exception) {
             Log.w(TAG, "關閉語音失敗", e)

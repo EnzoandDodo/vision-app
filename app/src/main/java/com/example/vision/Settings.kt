@@ -183,6 +183,15 @@ class VoiceSettings(context: Context) {
         get() = prefs.getString("voice_shop_hours_state", "") ?: ""
         set(v) = prefs.edit().putString("voice_shop_hours_state", v).apply()
 
+    /** 外語接待：聽到客人說英語、日語、韓語，就用同樣的語言接待（要打開字幕） */
+    var shopForeign: Boolean
+        get() = prefs.getBoolean("voice_shop_foreign", true)
+        set(v) = prefs.edit().putBoolean("voice_shop_foreign", v).apply()
+    /** 歡迎時加說英文「Welcome!」 */
+    var shopWelcomeEn: Boolean
+        get() = prefs.getBoolean("voice_shop_welcome_en", false)
+        set(v) = prefs.edit().putBoolean("voice_shop_welcome_en", v).apply()
+
     /** 商店模式：客人待了 1 分鐘主動問「需要幫忙嗎」 */
     var shopCare: Boolean
         get() = prefs.getBoolean("voice_shop_care", true)
@@ -204,6 +213,14 @@ class VoiceSettings(context: Context) {
         set(v) = prefs.edit().putString("voice_name", v).apply()
 
     /** 用台灣腔女聲 Breeze2（聯發科，手機上合成；要先下載模型） */
+    /** Gemini 雲端聲音（比較自然；要網路，念的文字會送到 Google） */
+    var cloudVoice: Boolean
+        get() = prefs.getBoolean("voice_cloud", false)
+        set(v) = prefs.edit().putBoolean("voice_cloud", v).apply()
+    var cloudVoiceName: String
+        get() = prefs.getString("voice_cloud_name", "Kore") ?: "Kore"
+        set(v) = prefs.edit().putString("voice_cloud_name", v).apply()
+
     var breeze: Boolean
         get() = prefs.getBoolean("voice_breeze", false)
         set(v) = prefs.edit().putBoolean("voice_breeze", v).apply()

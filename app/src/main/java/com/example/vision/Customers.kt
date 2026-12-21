@@ -51,6 +51,8 @@ class Customers(context: Context) {
         var open: Boolean = false,
         var totalMs: Long = 0L,
         var gender: String? = null,
+        /** 說的語言（en、ja、ko；中文或不知道是 null）：下次用這個語言歡迎 */
+        var lang: String? = null,
     ) {
         /** 這次來店之前，上一次看到的時間（「好久不見」用；第一次來是 0） */
         var prevSeen: Long = 0L
@@ -180,7 +182,7 @@ class Customers(context: Context) {
             val cs = JSONArray()
             for (c in customers) cs.put(JSONObject().put("id", c.id).put("name", c.name).put("visits", c.visits)
                 .put("first", c.firstSeen).put("last", c.lastSeen).put("start", c.visitStart).put("open", c.open)
-                .put("total", c.totalMs).put("gender", c.gender ?: "")
+                .put("total", c.totalMs).put("gender", c.gender ?: "").put("lang", c.lang ?: "")
                 .put("embs", JSONArray().apply { c.embs.forEach { put(b64(it)) } }))
             val ds = JSONObject()
             for ((k, d) in days) ds.put(k, JSONObject().put("h", JSONArray().apply { d.hours.forEach { put(it) } })
@@ -217,7 +219,7 @@ class Customers(context: Context) {
                 customers += Customer(o.getInt("id"), o.optString("name"),
                     MutableList(embs.length()) { unb64(embs.getString(it)) }, o.optInt("visits"),
                     o.optLong("first"), o.optLong("last"), o.optLong("start"), o.optBoolean("open"), o.optLong("total"),
-                    o.optString("gender").ifEmpty { null })
+                    o.optString("gender").ifEmpty { null }, o.optString("lang").ifEmpty { null })
             }
             val ds = j.optJSONObject("days") ?: JSONObject()
             for (k in ds.keys()) {

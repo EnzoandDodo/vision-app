@@ -8,7 +8,7 @@ import { FacePipeline, MATCH_THRESHOLD } from "./face.js";
 import { PetPipeline, PET_THRESHOLD } from "./pet.js";
 import { GestureControl, GestureMap, GESTURE_LABELS, PINCH_LABEL, handLabel } from "./gesture.js";
 import { EmbeddingDB } from "./storage.js";
-import { AlertManager, ObjectMemory, speaker, push, ago, FINDABLE } from "./alerts.js";
+import { AlertManager, ObjectMemory, speaker, push, ago, FINDABLE, langOf } from "./alerts.js";
 
 /** 可以用說的打開／關掉的設定：名稱 → [設定 key, 中文說明, 關掉會少了保護] */
 const VOICE_TOGGLES = {
@@ -50,7 +50,7 @@ import { ClapMonitor, SHOW_PROB, SHOW_SIM } from "./clap.js";
 import { CaptionMonitor, captionsOn } from "./caption.js";
 import { Responder } from "./responder.js";
 import { personMemory } from "./memory.js";
-import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS } from "./shop.js";
+import { ShopGreeter, timeWord, parseHm, isOpen, STAFF_WORDS, PHRASES, LANGS } from "./shop.js";
 import { Customers, browserStore, labelOf, REGULAR_VISITS } from "./customers.js";
 import { playChime } from "./chime.js";
 import { voicePrints } from "./voiceprint.js";
@@ -129,9 +129,10 @@ export class Engine {
     this.caption.onFinal = (t, voice, emb) => {
       const who = this.voiceOf(voice, emb);
       const ai = settings.parrot && settings.parrotAi;
+      const lang = this.heardLang(t, who);
       // 沒開 AI 回覆時，商店模式自己聽「店員」「結帳」這些詞（開了交給 AI 判斷）
       if (!ai && settings.voiceShop && settings.voiceShopCallStaff !== false && !who && STAFF_WORDS.test(t)) {
-        const r = this.callStaff(); speaker.say(r, false, true); this.ui.onGesture?.("🗣️ " + r); return;
+        const r = this.callStaff(lang); speaker.say(r, false, true, lang); this.ui.onGesture?.("🗣️ " + r); return;
       }
       if (!settings.parrot) return;
       if (settings.parrotAi) this.responder.heard(t, who); else speaker.parrot(t);
@@ -689,6 +690,12 @@ export class Engine {
         this.custOf.set(f.trackId, c);
         if (newVisit) this.regularArrived(c);
       }
+      // 剛聽到外語、畫面上只有一位客人：記住他說這個語言（下次來直接用這個語言歡迎）
+      if (this.heardLangAt && now - this.heardLangAt < 5000) {
+        const seen = faces.filter((f) => f.embedding);
+        const c = seen.length === 1 && this.custOf.get(seen[0].trackId);
+        if (c) { c.lang = this.guestLangNow; this.heardLangAt = 0; }
+      } else this.heardLangAt = 0;
       if (this.custSeenAt.size > 300) { this.custSeenAt.clear(); this.custOf.clear(); }
       if (now - this.custSweepAt > 60000) { this.custSweepAt = now; this.customers.sweep(); }
     }
@@ -700,13 +707,29 @@ export class Engine {
       else if (f?.embedding) { sh.pending = null; this.welcome(o, faces, frame, this.custOf.get(f.trackId)); }
       else if (!o || now - p.at >= 1500) { sh.pending = null; this.welcome(o, faces, frame, null); }
     }
+    const before = sh.stable;
     const ev = sh.frame(now, objects, faces);
-    if (!ev) return;
-    if (ev.event === "WELCOME" && regulars && ev.target) {
-      const f = faceIn(ev.target);
-      if (f?.embedding) this.welcome(ev.target, faces, frame, this.custOf.get(f.trackId));
-      else if (f?.state !== "KNOWN") sh.pending = { at: now, targetId: ev.target.id };
-    } else this.shopSay(ev.event, ev.target, faces, frame);
+    if (ev) {
+      if (ev.event === "WELCOME" && regulars && ev.target) {
+        const f = faceIn(ev.target);
+        if (f?.embedding) this.welcome(ev.target, faces, frame, this.custOf.get(f.trackId));
+        else if (f?.state !== "KNOWN") sh.pending = { at: now, targetId: ev.target.id };
+      } else this.shopSay(ev.event, ev.target, faces, frame);
+    }
+    if (before > 0 && sh.stable === 0) this.guestLangAt = 0;   // 客人都走了（謝謝光臨說完）：換回中文
+  }
+
+  // ---- 外語接待：聽到客人說英日韓就換那個語言（10 分鐘沒再聽到、或客人都走了就換回中文） ----
+  guestLang() {
+    return settings.voiceShopForeign !== false && performance.now() - (this.guestLangAt || -1e9) < 600000 ? this.guestLangNow : "zh";
+  }
+  /** 字幕聽到一句：認不出是家人說的外語 → 換成那個語言 */
+  heardLang(text, who) {
+    const l = langOf(text);
+    if (!who && l !== "zh" && settings.voiceShop && settings.voiceShopForeign !== false) {
+      this.guestLangNow = l; this.guestLangAt = performance.now(); this.heardLangAt = this.guestLangAt;
+    }
+    return l;
   }
 
   // ---- 營業時間：打烊報告、打烊後變保全（和 Android 版相同） ----
@@ -746,16 +769,16 @@ export class Engine {
   }
 
   /** 叫店員：門口叮咚＋推播；30 秒內只叫一次。回傳要對客人說的話 */
-  callStaff() {
+  callStaff(lang = this.guestLang()) {
     const now = Date.now();
-    if (now - (this.lastStaffCall || 0) < 30000) return "已經通知店員了，請稍等一下";
+    if (now - (this.lastStaffCall || 0) < 30000) return PHRASES.staffCalled(lang, true);
     this.lastStaffCall = now;
     playChime();
     if (settings.pushEnabled && settings.pushTopic) {
       const t = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
-      push("🙋 客人找店員", `門口客人需要幫忙（${t}）`, "raising_hand").catch(() => {});
+      push("🙋 客人找店員", `門口客人需要幫忙（${t}${lang !== "zh" ? "，說" + LANGS[lang] : ""}）`, "raising_hand").catch(() => {});
     }
-    return "好的，已經幫您通知店員，請稍等一下";
+    return PHRASES.staffCalled(lang, false);
   }
 
   /** 商店模式給助理的說明、店家資料、今天來客（沒開商店模式就空字串） */
@@ -763,7 +786,8 @@ export class Engine {
     if (!settings.voiceShop) return "";
     let s = "【商店模式】這台裝置現在放在店門口當接待，" + (this.shopClosed() ? "現在已經打烊。" : "現在營業中。") +
       "客人可能直接問問題、不會叫你的名字：客人問店家的事（營業時間、價格、商品、怎麼走、廁所、Wi-Fi…）也要回，用「您」、有禮貌；" +
-      "照下面的店家資料回答，資料裡沒有的就說不確定、請客人問店員，不要編。客人要找店員、要結帳、需要幫忙 → action 給 CALL_STAFF。\n" +
+      "照下面的店家資料回答，資料裡沒有的就說不確定、請客人問店員，不要編。客人要找店員、要結帳、需要幫忙 → action 給 CALL_STAFF。" +
+      "外國客人用英語、日語、韓語問，就用同樣的語言回答（店家資料是中文也要翻成客人的語言）。\n" +
       this.customers.summary() + "\n";
     const info = (settings.voiceShopInfo || "").trim();
     if (info) s += "店家資料：\n" + info;
@@ -783,32 +807,32 @@ export class Engine {
 
   /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */
   async welcome(target, faces, frame, c) {
-    const hi = timeWord(), back = !!c && c.visits >= 2;
-    let text;
-    if (back && c.name) text = `${c.name}，${hi}，歡迎再次光臨`;
-    else {
-      let g = null;
-      if (settings.voiceShopGender !== false && target) {
-        g = c?.gender || await this.genderOf(target, faces, frame);
-        if (c && g) c.gender = g;
-      }
-      const long = back && c.prevSeen > 0 && Date.now() - c.prevSeen > 14 * 24 * 3600000;
-      text = `${hi}，${g || ""}您好，${long ? "好久不見，" : ""}${back ? "歡迎再次光臨" : "歡迎光臨"}`;
+    const back = !!c && c.visits >= 2;
+    // 熟客上次說外語：這次直接用那個語言歡迎
+    const lang = settings.voiceShopForeign !== false ? c?.lang || "zh" : "zh";
+    let g = null;
+    if (!(back && c.name) && settings.voiceShopGender !== false && target) {
+      g = c?.gender || await this.genderOf(target, faces, frame);
+      if (c && g) c.gender = g;
     }
-    speaker.say(text, false, true);
+    const long = back && c.prevSeen > 0 && Date.now() - c.prevSeen > 14 * 24 * 3600000;
+    const text = PHRASES.welcome(lang, g, back, long, c?.name || "");
+    speaker.say(text, false, true, lang);
+    if (lang === "zh" && settings.voiceShopWelcomeEn) speaker.say("Welcome!", false, true, "en");
     this.ui.onGesture?.("🛎️ " + text + (back ? `（${labelOf(c)}，第 ${c.visits} 次來）` : ""));
   }
 
   /** 商店模式要說的話：時段問候＋先生／小姐（先生／小姐在背景執行緒算，算完才說） */
   async shopSay(event, target, faces, frame) {
-    const hi = timeWord();
+    const lang = this.guestLang();
     let text;
     if (event === "WELCOME") return this.welcome(target, faces, frame, null);
-    else if (event === "WELCOME_MANY") text = `${hi}，各位好，歡迎光臨`;
-    else if (event === "THANKS") text = "謝謝光臨，歡迎再來";
-    else if (event === "CARE") { if (settings.voiceShopCare === false) return; text = "請問需要幫忙嗎？有需要可以跟我說"; }
+    else if (event === "WELCOME_MANY") text = PHRASES.welcomeMany(lang);
+    else if (event === "THANKS") text = PHRASES.thanks(lang);
+    else if (event === "CARE") { if (settings.voiceShopCare === false) return; text = PHRASES.care(lang); }
     if (!text) return;
-    speaker.say(text, false, true);
+    speaker.say(text, false, true, lang);
+    if (lang === "zh" && event === "WELCOME_MANY" && settings.voiceShopWelcomeEn) speaker.say("Welcome, everyone!", false, true, "en");
     this.ui.onGesture?.("🛎️ " + text);
   }
 

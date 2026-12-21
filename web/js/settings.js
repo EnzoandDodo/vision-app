@@ -7,7 +7,7 @@ const DEFAULTS = {
   // 推播（預設關閉，只傳文字）
   pushEnabled: false, pushServer: "https://ntfy.sh", pushTopic: "", location: "", shareOn: false, shareCode: "",
   // 語音
-  voice: true, voiceFamily: true, voiceShop: false, voiceShopGender: true, voiceShopCare: true, voiceShopRegulars: true, voiceShopNotify: true, voiceShopNotifyVisits: 3, voiceShopNotifyName: true, voiceShopChime: true, voiceShopInfo: "", voiceShopCallStaff: true, voiceShopHours: false, voiceShopOpen: "09:00", voiceShopClose: "21:00", voiceShopReport: true, voiceShopGuard: true, voiceShopHoursState: "", voicePets: true, voiceAlerts: true,
+  voice: true, voiceFamily: true, voiceShop: false, voiceShopGender: true, voiceShopCare: true, voiceShopRegulars: true, voiceShopNotify: true, voiceShopNotifyVisits: 3, voiceShopNotifyName: true, voiceShopChime: true, voiceShopForeign: true, voiceShopWelcomeEn: false, voiceCloud: false, voiceCloudName: "Kore", voiceShopInfo: "", voiceShopCallStaff: true, voiceShopHours: false, voiceShopOpen: "09:00", voiceShopClose: "21:00", voiceShopReport: true, voiceShopGuard: true, voiceShopHoursState: "", voicePets: true, voiceAlerts: true,
   // 功能開關（跑不動可以關掉）
   objects: true, faces: true, pets: true, customItems: true, gestures: false, memory: true,
   // 手勢

@@ -5,6 +5,16 @@ import { idb } from "./storage.js";
 import { breeze } from "./breeze.js";
 import { hasLatin } from "./speechtext.js";
 import { timeWord } from "./shop.js";
+import { cloudVoice } from "./cloudvoice.js";
+
+/** 這句是什麼語言：有韓文字母 → ko，有假名 → ja，沒有漢字但有英文字母 → en，其他 → zh（和 Android 版 Speaker.langOf 相同） */
+export function langOf(text) {
+  if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(text)) return "ko";
+  if (/[\u3040-\u30FF]/.test(text)) return "ja";
+  if (!/[\u4E00-\u9FFF]/.test(text) && (text.match(/[A-Za-z]/g) || []).length >= 3) return "en";
+  return "zh";
+}
+const LOCALE = { en: "en-US", ja: "ja-JP", ko: "ko-KR" };
 
 // ---- 語音 ----
 const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
@@ -55,6 +65,7 @@ export const speaker = {
   /** iOS 要在使用者點擊時先講一次，之後才能自動播報 */
   unlock() {
     if (settings.voiceBreeze) breeze.unlock();
+    if (settings.voiceCloud) cloudVoice.unlock();
     if (this.unlocked || !("speechSynthesis" in window)) return;
     this.unlocked = true;
     const u = new SpeechSynthesisUtterance(" ");
@@ -62,10 +73,34 @@ export const speaker = {
     speechSynthesis.speak(u);
   },
   /** force：試聽、鸚鵡模式（語音播報關著也念） */
-  say(text, urgent = false, force = false) {
+  /** lang：zh、en、ja、ko（沒給就看文字判斷）；警報（urgent）一律用瀏覽器的聲音，比較快 */
+  say(text, urgent = false, force = false, lang = null) {
     if (!settings.voice && !force) return;
     const clean = text.replace(EMOJI, "").trim();
     if (!clean) return;
+    lang ||= langOf(clean);
+    if (urgent) cloudVoice.stop();
+    if (!urgent && settings.voiceCloud && cloudVoice.available) {
+      this.lastActive = performance.now();
+      cloudVoice.speak(clean, lang, settings.voiceCloudName || "Kore", (t) => this.local(t, false, lang));
+      return;
+    }
+    this.local(clean, urgent, lang);
+  },
+  /** 瀏覽器（或 Breeze）的聲音：中文用選的聲音，英日韓用瀏覽器那個語言的聲音 */
+  local(clean, urgent, lang) {
+    if (lang !== "zh") {
+      if (!("speechSynthesis" in window)) return;
+      if (urgent) speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = LOCALE[lang];
+      const v = speechSynthesis.getVoices().find((x) => x.lang.replace("_", "-").startsWith(LOCALE[lang].slice(0, 2)));
+      if (v) u.voice = v;
+      u.onend = u.onerror = () => { this.lastActive = performance.now(); };
+      this.lastActive = performance.now();
+      speechSynthesis.speak(u);
+      return;
+    }
     // 台灣腔女聲：選了、載入好、句子裡沒有英文才用
     if (settings.voiceBreeze && breeze.ready && !hasLatin(clean)) {
       if (urgent && "speechSynthesis" in window) speechSynthesis.cancel();
@@ -84,15 +119,15 @@ export const speaker = {
     speechSynthesis.speak(u);
   },
   /** 鸚鵡模式：念出聽到的話 */
-  parrot(text) { this.say(text, false, true); },
+  parrot(text, lang = null) { this.say(text, false, true, lang); },
   /** 正在念或剛念完 0.8 秒內：麥克風聽到的是自己，字幕不辨識 */
   busy() {
     const now = performance.now();
-    if (breeze.busy()) this.lastActive = now;
+    if (breeze.busy() || cloudVoice.busy()) this.lastActive = now;
     if ("speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending)) this.lastActive = now;
     return now - this.lastActive < 800;
   },
-  stop() { if (breeze.ready) breeze.stop(); if ("speechSynthesis" in window) speechSynthesis.cancel(); },
+  stop() { cloudVoice.stop(); if (breeze.ready) breeze.stop(); if ("speechSynthesis" in window) speechSynthesis.cancel(); },
   greet(faces, petNames) {
     if (!settings.voice) return;
     const now = performance.now();

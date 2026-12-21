@@ -222,6 +222,11 @@ class VisionEngine(private val context: Context) : Closeable {
                 custOf[f.trackId] = c
                 if (newVisit) regularArrived(c)
             }
+            // 剛聽到外語、畫面上只有一位客人：記住他說這個語言（下次來直接用這個語言歡迎）
+            if (heardLangAt > 0 && now - heardLangAt < 5_000L) {
+                val seen = faces.filter { it.embedding != null }
+                if (seen.size == 1) custOf[seen[0].trackId]?.let { it.lang = guestLang; heardLangAt = 0L }
+            } else heardLangAt = 0L
             if (custSeenAt.size > 300) { custSeenAt.clear(); custOf.clear() }
             if (now - custSweepAt > 60_000L) { custSweepAt = now; customers.sweep() }
         }
@@ -235,6 +240,7 @@ class VisionEngine(private val context: Context) : Closeable {
                 o == null || now - p.at >= 1_500L -> { sh.pending = null; welcome(o, faces, bitmap, rotation, null) }
             }
         }
+        val before = sh.count
         sh.update(now, objects, faces)?.let { (ev, who) ->
             if (ev == ShopGreeter.Event.WELCOME && regulars && who != null) {
                 val f = faceIn(who, faces)
@@ -242,6 +248,7 @@ class VisionEngine(private val context: Context) : Closeable {
                 else if (f?.state != FaceLabel.State.KNOWN) sh.pending = ShopGreeter.Pending(now, who.id)
             } else shopSay(ev, who, faces, bitmap, rotation)
         }
+        if (before > 0 && sh.count == 0) guestLangAt = 0L      // 客人都走了（謝謝光臨說完）：換回中文
     }
 
     // ---- 營業時間：打烊報告、打烊後變保全 ----
@@ -288,16 +295,17 @@ class VisionEngine(private val context: Context) : Closeable {
     }
 
     /** 叫店員：門口叮咚＋推播；30 秒內只叫一次。回傳要對客人說的話 */
-    fun callStaff(): String {
+    fun callStaff(lang: String = guestLang()): String {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastStaffCall < 30_000L) return "已經通知店員了，請稍等一下"
+        if (now - lastStaffCall < 30_000L) return ShopPhrases.staffCalled(lang, already = true)
         lastStaffCall = now
         Chime.play()
         if (more.pushEnabled && more.pushTopic.isNotBlank()) {
             val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
-            notifier.push("🙋 客人找店員", "門口客人需要幫忙（$t）", "raising_hand")
+            val l = if (lang != "zh") "，說${ShopPhrases.LANGS[lang]}" else ""
+            notifier.push("🙋 客人找店員", "門口客人需要幫忙（$t$l）", "raising_hand")
         }
-        return "好的，已經幫您通知店員，請稍等一下"
+        return ShopPhrases.staffCalled(lang, already = false)
     }
 
     /** 商店模式給助理的說明、店家資料、今天來客（沒開商店模式就空字串） */
@@ -307,7 +315,8 @@ class VisionEngine(private val context: Context) : Closeable {
         sb.append("【商店模式】這台裝置現在放在店門口當接待，")
         sb.append(if (shopClosed()) "現在已經打烊。" else "現在營業中。")
         sb.append("客人可能直接問問題、不會叫你的名字：客人問店家的事（營業時間、價格、商品、怎麼走、廁所、Wi-Fi…）也要回，用「您」、有禮貌；" +
-            "照下面的店家資料回答，資料裡沒有的就說不確定、請客人問店員，不要編。客人要找店員、要結帳、需要幫忙 → action 給 CALL_STAFF。\n")
+            "照下面的店家資料回答，資料裡沒有的就說不確定、請客人問店員，不要編。客人要找店員、要結帳、需要幫忙 → action 給 CALL_STAFF。" +
+            "外國客人用英語、日語、韓語問，就用同樣的語言回答（店家資料是中文也要翻成客人的語言）。\n")
         sb.append(customers.summary()).append('\n')
         voice.shopInfo.trim().takeIf { it.isNotEmpty() }?.let { sb.append("店家資料：\n").append(it) }
         return sb.toString().trimEnd()
@@ -335,33 +344,47 @@ class VisionEngine(private val context: Context) : Closeable {
 
     /** 歡迎一位客人：熟客說「歡迎再次光臨」（有取名字就叫名字），好久沒來加「好久不見」 */
     private fun welcome(target: TrackedObject?, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int, c: Customers.Customer?) {
-        val hi = ShopGreeter.timeWord()
         val back = c != null && c.visits >= 2
-        val text = if (back && c!!.name.isNotEmpty()) {
-            "${c.name}，$hi，歡迎再次光臨"
-        } else {
-            val g = if (voice.shopGender && target != null) (c?.gender ?: genderOf(target, faces, bitmap, rotation)?.also { c?.gender = it }) else null
-            val long = back && c!!.prevSeen > 0 && System.currentTimeMillis() - c.prevSeen > 14 * 24 * 3600_000L
-            when {
-                long -> "$hi，${g ?: ""}您好，好久不見，歡迎再次光臨"
-                back -> "$hi，${g ?: ""}您好，歡迎再次光臨"
-                else -> "$hi，${g ?: ""}您好，歡迎光臨"
-            }
-        }
-        speaker.say(text, force = true)
+        // 熟客上次說外語：這次直接用那個語言歡迎
+        val lang = if (voice.shopForeign) c?.lang ?: "zh" else "zh"
+        val named = back && c!!.name.isNotEmpty()
+        val g = if (!named && voice.shopGender && target != null) (c?.gender ?: genderOf(target, faces, bitmap, rotation)?.also { c?.gender = it }) else null
+        val long = back && c!!.prevSeen > 0 && System.currentTimeMillis() - c.prevSeen > 14 * 24 * 3600_000L
+        val text = ShopPhrases.welcome(lang, g, back, long, c?.name ?: "")
+        speaker.say(text, force = true, lang = lang)
+        if (lang == "zh" && voice.shopWelcomeEn) speaker.say("Welcome!", force = true, lang = "en")
         listener?.onGesture("🛎️ $text" + if (back) "（${c!!.label}，第 ${c.visits} 次來）" else "")
+    }
+
+    // ---- 外語接待：聽到客人說英日韓就換那個語言（10 分鐘沒再聽到、或客人都走了就換回中文） ----
+    @Volatile private var guestLang = "zh"
+    @Volatile private var guestLangAt = 0L
+    @Volatile private var heardLangAt = 0L
+
+    /** 現在接待用的語言 */
+    fun guestLang(): String =
+        if (voice.shopForeign && SystemClock.elapsedRealtime() - guestLangAt < 10 * 60_000L) guestLang else "zh"
+
+    /** 字幕聽到一句（字幕執行緒）：認不出是家人說的外語 → 換成那個語言 */
+    private fun heardLang(text: String, who: String?): String {
+        val l = Speaker.langOf(text)
+        if (who == null && l != "zh" && voice.shopGreet && voice.shopForeign) {
+            guestLang = l; guestLangAt = SystemClock.elapsedRealtime(); heardLangAt = guestLangAt
+        }
+        return l
     }
 
     /** 商店模式要說的話（分析執行緒）：時段問候＋先生／小姐 */
     private fun shopSay(ev: ShopGreeter.Event, target: TrackedObject?, faces: List<FaceLabel>, bitmap: Bitmap, rotation: Int) {
-        val hi = ShopGreeter.timeWord()
+        val lang = guestLang()
         val text = when (ev) {
             ShopGreeter.Event.WELCOME -> return welcome(target, faces, bitmap, rotation, null)
-            ShopGreeter.Event.WELCOME_MANY -> "$hi，各位好，歡迎光臨"
-            ShopGreeter.Event.THANKS -> "謝謝光臨，歡迎再來"
-            ShopGreeter.Event.CARE -> if (voice.shopCare) "請問需要幫忙嗎？有需要可以跟我說" else return
+            ShopGreeter.Event.WELCOME_MANY -> ShopPhrases.welcomeMany(lang)
+            ShopGreeter.Event.THANKS -> ShopPhrases.thanks(lang)
+            ShopGreeter.Event.CARE -> if (voice.shopCare) ShopPhrases.care(lang) else return
         }
-        speaker.say(text, force = true)
+        speaker.say(text, force = true, lang = lang)
+        if (lang == "zh" && ev == ShopGreeter.Event.WELCOME_MANY && voice.shopWelcomeEn) speaker.say("Welcome, everyone!", force = true, lang = "en")
         listener?.onGesture("🛎️ $text")
     }
 
@@ -1080,9 +1103,10 @@ class VisionEngine(private val context: Context) : Closeable {
             captioner = Captioner(context, { t -> listener?.onCaption(t) }, { listener != null },
                 onFinal = { t, who ->
                     val ai = sound.parrot && sound.parrotAi
+                    val lang = heardLang(t, who)
                     // 沒開 AI 回覆時，商店模式自己聽「店員」「結帳」這些詞（開了交給 AI 判斷）
                     if (!ai && voice.shopGreet && voice.shopCallStaff && who == null && ShopGreeter.STAFF_WORDS.containsMatchIn(t)) {
-                        val r = callStaff(); speaker.say(r, force = true); listener?.onGesture("🗣️ $r")
+                        val r = callStaff(lang); speaker.say(r, force = true, lang = lang); listener?.onGesture("🗣️ $r")
                     } else if (sound.parrot) { if (ai) responder.heard(t, who) else speaker.parrot(t) }
                 },
                 who = { a -> speakerOf(a) })
