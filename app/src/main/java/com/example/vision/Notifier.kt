@@ -80,7 +80,7 @@ class Notifier(private val context: Context, private val more: MoreSettings) {
     }
 
     /** 送到 ntfy。@param done 結果回報（測試按鈕用），在背景執行緒呼叫 */
-    fun push(title: String, message: String, done: ((Boolean, String) -> Unit)? = null, tags: String = "warning") {
+    fun push(title: String, message: String, tags: String = "warning", done: ((Boolean, String) -> Unit)? = null) {
         val server = more.pushServer
         val topic = more.pushTopic
         net.execute {

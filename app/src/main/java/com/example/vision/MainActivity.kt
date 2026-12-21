@@ -963,9 +963,9 @@ class MainActivity : AppCompatActivity() {
         ui.toggle("　🔔 熟客來店時門口「叮咚」", "這支手機發出門鈴聲提醒附近的店員（不說是誰）", { voice.shopChime }) { voice.shopChime = it }
         ui.buttons(ui.button("試聽叮咚") { Chime.play() }, ui.button("測試熟客推播") {
             if (!more.pushEnabled || more.pushTopic.isBlank()) toast("請先在下面「推播到家人手機」打開推播、填好頻道")
-            else e.notifier.push("⭐ 熟客到店", "王先生 到店（第 5 次來，上次 12/3，平均待 15 分鐘）（測試）", { ok, info ->
+            else e.notifier.push("⭐ 熟客到店", "王先生 到店（第 5 次來，上次 12/3，平均待 15 分鐘）（測試）", "star") { ok, info ->
                 runOnUiThread { toast(if (ok) "已送出（$info）" else "失敗：$info") }
-            }, tags = "star")
+            }
         })
         ui.buttons(ui.button("🛎️ 熟客名單") { ui.dismiss(); showRegulars() }, ui.button("📊 來客統計") { ui.dismiss(); showShopStats() })
         ui.toggle("登記的寵物出現時唸名字", null, { voice.greetPets }) { voice.greetPets = it }
