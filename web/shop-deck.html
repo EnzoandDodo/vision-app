@@ -65,6 +65,13 @@
   @keyframes fly { from { transform:translate(var(--fx), var(--fy)) scale(.12); opacity:.2; } 55% { opacity:1; } to { transform:none; opacity:1; } }
   .ovgrid.fly .ovc { animation:fly .7s cubic-bezier(.18,.9,.25,1.12) both; animation-delay:var(--d); }
   .ovc:focus-visible { outline:4px solid var(--ink); outline-offset:4px; }
+  /* 看過的類別：總覽的小卡外面一圈流動光圈（最近看的那張流得比較快） */
+  .ovc { position:relative; }
+  .ovc.been::before { content:""; position:absolute; inset:-11px -11px -21px; border-radius:33px; padding:7px; pointer-events:none;
+    background:linear-gradient(90deg, #fff, #4FD1C5, #3B82F6, #A78BFA, #FFD60A, #fff) 0 0 / 300% 100%; animation:flow 3s linear infinite;
+    -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask-composite:exclude;
+    filter:drop-shadow(0 0 8px #ffffffaa); }
+  .ovc.last::before { animation-duration:1.4s; }
   .ovc .n { font-size:28px; font-weight:900; color:var(--accent-ink); }
   .ovc .ic { font-size:52px; line-height:1; margin:8px 0 12px; }
   .ovc .t { font-size:36px; font-weight:900; line-height:1.25; }
@@ -131,7 +138,7 @@
     #view { position:static; overflow:visible; }
     #stage { position:static; transform:none !important; width:auto; height:auto; }
     section { display:flex !important; position:relative; width:1920px; height:1080px; break-after:page; }
-    #bar, #hint, #parrot, #path { display:none !important; }
+    #bar, #hint, #parrot { display:none !important; }
   }
 
   /* 右上角說話的鸚鵡：換頁時說這一頁是什麼，閒著時打招呼 */
@@ -198,14 +205,6 @@
   @keyframes blink { 0%, 92%, 100% { transform:scaleY(0); } 95% { transform:scaleY(1); } }
 
   /* 播放路徑：看過的頁依順序排成小卡（記在這個瀏覽器），外框一直流動；點一下跳回去 */
-  #path { position:fixed; left:10px; bottom:12px; z-index:5; display:flex; gap:8px; align-items:center; max-width:calc(100vw - 560px); overflow:hidden;
-    font:700 13px "PingFang TC", "Noto Sans TC", system-ui, sans-serif; }
-  #path:empty { display:none; }
-  #path .pc { all:unset; flex:none; cursor:pointer; padding:2px; border-radius:11px; background:linear-gradient(90deg, #E8833A, #FFD60A, #4FD1C5, #7F9CF5, #E8833A) 0 0 / 300% 100%;
-    animation:flow 3s linear infinite; box-shadow:0 2px 6px #0004; }
-  #path .pc span { display:block; background:#14213Df0; color:#fff; border-radius:9px; padding:5px 10px; white-space:nowrap; }
-  #path .pc.now { animation-duration:1.2s; } #path .pc.now span { background:#fff; color:#14213D; }
-  #path .arrow { color:#ffffffaa; flex:none; }
   @keyframes flow { to { background-position:300% 0; } }
   /* 手機：按鈕、鸚鵡、路徑都縮小；路徑移到左上角；手機用兩指縮放，不放 ＋／－ 按鈕 */
   @media (max-width:900px), (max-height:500px) {
@@ -214,12 +213,10 @@
     #bar #back { font-size:13px; padding:5px 10px; }
     #parrot { top:4px; right:4px; } #parrot svg { width:44px; height:44px; }
     #parrot .bubble { font-size:12px; padding:5px 8px; margin-top:4px; max-width:40vw; box-shadow:0 2px 0 #14213D; }
-    #path { top:6px; bottom:auto; left:6px; gap:4px; font-size:11px; max-width:calc(100vw - 230px); }
-    #path .pc span { padding:3px 7px; }
     #hint { bottom:44px; font-size:12px; padding:5px 10px; }
   }
   @media (hover:none) and ((max-width:900px) or (max-height:500px)) { #zout, #zlabel, #zin { display:none; } }
-  @media (prefers-reduced-motion: reduce) { #parrot svg, #path .pc, #parrot.talk .jaw, #parrot .lid { animation:none; } }
+  @media (prefers-reduced-motion: reduce) { #parrot svg, .ovc.been::before, #parrot.talk .jaw, #parrot .lid { animation:none; } }
 </style>
 </head>
 <body>
@@ -456,7 +453,6 @@
     <path class="jaw" d="M31 36 C26 36 23 39 24 43 C27 43 31 42 33 39 Z" fill="#E9D3A6" stroke="#14213D" stroke-width="1.2"/>
   </svg>
 </div>
-<nav id="path" aria-label="播放路徑"></nav>
 <div id="hint">點一下開始語音介紹・左右滑動換頁</div>
 <script>
   // 不觸發選取：長按、雙擊、拖曳都不選字、不跳出選單
@@ -646,7 +642,7 @@
   let downX = 0, downY = 0, moved = false, pinch = null, pressed = null;
   const unpress = () => { pressed?.classList.remove("press"); pressed = null; };
   addEventListener("pointerdown", (e) => {
-    if (e.target.closest("a, #bar, #path")) return;
+    if (e.target.closest("a, #bar")) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size === 1) {
       downX = e.clientX; downY = e.clientY; moved = false;
@@ -854,24 +850,19 @@
   let path = [];
   try { path = JSON.parse(localStorage.getItem(PATH_KEY) || "{}").path || []; } catch { path = []; }
   path = path.filter((i) => Number.isInteger(i) && i >= 0 && i < slides.length);
-  const shortOf = (i) => i === 0 ? "封面" : i === OVERVIEW ? "總覽" : (slides[i].querySelector(".eyebrow")?.textContent.trim() || titleOf(i)).replace(/^(\d\d) /, "$1 ");
   function remember(i) {
     path = path.filter((x) => x !== i); path.push(i); path = path.slice(-12);
     try { localStorage.setItem(PATH_KEY, JSON.stringify({ path, last: i })); } catch { /* 存不下 */ }
     drawPath();
   }
+  /** 走過的路徑：總覽上看過的類別小卡加流動光圈（左上角的路徑列已拿掉） */
   function drawPath() {
-    const el = document.getElementById("path"), show = path.slice(-6);
-    el.replaceChildren();
-    show.forEach((i, k) => {
-      if (k) el.append(Object.assign(document.createElement("span"), { className: "arrow", textContent: "›" }));
-      const b = document.createElement("button");
-      b.className = "pc" + (i === cur ? " now" : "");
-      b.title = titleOf(i);
-      b.append(Object.assign(document.createElement("span"), { textContent: shortOf(i) }));
-      b.onclick = (e) => { e.stopPropagation(); firstTouch(); goAbs(i); };
-      el.append(b);
-    });
+    const seen = path.filter((i) => i >= 2 && i <= 9), last = seen[seen.length - 1];
+    for (const c of document.querySelectorAll(".ovc[data-go]")) {
+      const n = +c.dataset.go;
+      c.classList.toggle("been", seen.includes(n));
+      c.classList.toggle("last", n === last);
+    }
   }
   const savedLast = (() => { try { return JSON.parse(localStorage.getItem(PATH_KEY) || "{}").last; } catch { return null; } })();
   if (!location.hash && Number.isInteger(savedLast) && savedLast > 0 && savedLast < slides.length) history.replaceState(null, "", "#" + (savedLast + 1));   // 從上次那頁繼續
