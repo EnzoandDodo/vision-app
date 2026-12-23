@@ -177,6 +177,27 @@
   section.spotting .card:not(.spot) { opacity:.3; }
   section .card.tapped { transform:scale(.97); transition-duration:.1s; }
   /* 說明卡片點下去：飛到畫面中間放大兩倍，背景模糊；點卡片外任何地方飛回去 */
+  /* 說明檔（.md）閱讀器：一節一頁，可捲動 */
+  #mdView { position:fixed; inset:0; z-index:9; display:flex; align-items:flex-end; justify-content:center; padding:0 0 12px; box-sizing:border-box; background:#0b0f1acc; -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }
+  #mdView[hidden] { display:none; }
+  #mdView .box { width:min(94vw, 980px); height:min(calc(100vh - 100px), 900px);   /* 上面留給鸚鵡和對話框 */ display:flex; flex-direction:column; background:#fffdf8; color:#14213D; border:3px solid #14213D; border-radius:18px; box-shadow:0 10px 0 #14213D, 0 30px 60px #0008; overflow:hidden; }
+  #mdView header, #mdView footer { display:flex; align-items:center; gap:10px; padding:10px 16px; background:#14213D; color:#fff; font:600 16px system-ui, sans-serif; }
+  #mdView header .t { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #mdView footer { justify-content:space-between; background:#eef1f7; color:#14213D; }
+  #mdView button { background:#22325A; color:#fff; border:0; border-radius:8px; padding:8px 14px; font-size:15px; cursor:pointer; }
+  #mdView button:disabled { opacity:.35; cursor:default; }
+  #mdView article { flex:1; overflow:auto; padding:18px 26px 28px; font:18px/1.65 system-ui, "Noto Sans TC", sans-serif; touch-action:pan-x pan-y; overscroll-behavior:contain; }
+  #mdView article h1 { font-size:30px; margin:.2em 0 .5em; } #mdView article h2 { font-size:26px; margin:.2em 0 .5em; border-bottom:3px solid #fca311; padding-bottom:4px; }
+  #mdView article h3 { font-size:21px; margin:1.1em 0 .4em; } #mdView article h4 { font-size:18px; margin:1em 0 .3em; }
+  #mdView article table { border-collapse:collapse; margin:.6em 0; font-size:15px; display:block; overflow-x:auto; max-width:100%; }
+  #mdView article th, #mdView article td { border:1px solid #c9cfdb; padding:5px 9px; vertical-align:top; line-height:1.45; font-size:15px; }
+  #mdView article th { background:#eef1f7; color:#14213D; font-weight:700; white-space:nowrap; }
+  #mdView article code { background:#eef1f7; border-radius:5px; padding:1px 5px; font-size:.9em; } #mdView article pre { background:#14213D; color:#e8edf7; padding:12px; border-radius:10px; overflow:auto; } #mdView article pre code { background:none; color:inherit; }
+  #mdView article blockquote { margin:.6em 0; padding:4px 14px; border-left:5px solid #fca311; background:#fff6e5; }
+  #mdView article a { color:#1d4ed8; }
+  #mdView .toc { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; } #mdView .toc button { background:#fff; color:#14213D; border:2px solid #14213D; }
+  #mdDrop { position:fixed; inset:0; z-index:11; display:none; align-items:center; justify-content:center; background:#4FD1C5cc; color:#14213D; font:800 40px system-ui, sans-serif; pointer-events:none; }
+  body.dropping #mdDrop { display:flex; }
   #cardZoom { position:fixed; inset:0; z-index:8; display:none; }
   #cardZoom.show { display:block; }
   #cardZoom .veil { position:absolute; inset:0; background:#0b0f1a40; opacity:0; -webkit-backdrop-filter:blur(0); backdrop-filter:blur(0);
@@ -436,8 +457,16 @@
   <button id="zlabel" aria-label="恢復原來大小">100%</button>
   <button id="zin" aria-label="放大">＋</button>
   <button id="mic" aria-label="用說的操作">🎙️ 用說的</button>
+  <button id="mdBtn" aria-label="載入說明檔（Markdown）">📄 說明檔</button>
   <button id="back" aria-label="返回上一層">↩ 返回</button>
+  <input id="mdFile" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden>
 </div>
+<div id="mdView" hidden role="dialog" aria-label="說明檔"><div class="box">
+  <header><span class="t"></span><span class="pg"></span><button class="load" aria-label="換一個說明檔">📂 換檔</button><button class="x" aria-label="關閉">✕</button></header>
+  <article></article>
+  <footer><button class="prev">◀ 上一節</button><button class="next">下一節 ▶</button></footer>
+</div></div>
+<div id="mdDrop">📄 放開就載入說明檔</div>
 <div id="cardZoom" aria-hidden="true"><div class="veil"></div></div>
 <div id="parrot" aria-hidden="true">
   <div class="bubble"></div>
@@ -656,16 +685,190 @@
   });
   // Ctrl＋滾輪（觸控板兩指捏合也是）縮放；放大時一般滾輪移動畫面
   addEventListener("wheel", (e) => {
+    if (mdOpen()) return;                        // 說明檔打開時：滾輪捲說明檔
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); setZoom(zoom * Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY); }
     else if (zoom > 1) { e.preventDefault(); px -= e.deltaX; py -= e.deltaY; fit(); }
   }, { passive: false });
+
+  // ---- 說明檔（Markdown）：載入 .md 檔，一節（##）一頁顯示；鸚鵡可以念、AI 回答時也參考 ----
+  const MD_KEY = "shopDeckMd";
+  const mdView = document.getElementById("mdView"), mdArt = mdView.querySelector("article"), mdFile = document.getElementById("mdFile");
+  let mdDoc = (() => { try { return JSON.parse(localStorage.getItem(MD_KEY) || "null"); } catch { return null; } })();   // {name, text}
+  let mdSecs = [], mdPos = 0, mdIntro = true;   // mdIntro：第一節是標題和前言（目錄），## 從第 1 節算
+  const mdOpen = () => !mdView.hidden;
+  const MD_CMD = /下一頁|下頁|後一頁|往下|翻頁|下一節|上一頁|前一頁|往前|上一節|退出|關閉|關掉|返回|回去|好了|收起來|離開|念|讀|目錄|第.{1,3}節/;
+  const escHtml = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  /** 一行裡的格式：`程式`、**粗體**、*斜體*、[連結](網址)（只接受 http(s) 和相對網址） */
+  function mdInline(x) {
+    const codes = [];
+    x = escHtml(x).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+    x = x.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|[^*])\*([^*\s][^*]*?)\*/g, "$1<i>$2</i>").replace(/~~(.+?)~~/g, "<s>$1</s>");
+    x = x.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (m, txt, url) => /^(https?:\/\/|\.?\/|#|[\w-]+(\.\w+)?($|[/?#]))/i.test(url) && !/^\s*(javascript|data|vbscript):/i.test(url) ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${txt}</a>` : txt);
+    return x.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+  }
+  /** Markdown → HTML（標題、段落、清單、表格、引用、程式碼、分隔線）；內容先跳脫，不會執行檔案裡的 HTML／程式 */
+  function mdToHtml(src) {
+    const L = src.replace(/\r\n?/g, "\n").split("\n"), out = [];
+    let i = 0;
+    const isTable = (k) => /^\s*\|.*\|\s*$/.test(L[k] || "") && /^\s*\|?\s*:?-{2,}/.test(L[k + 1] || "");
+    const cells = (row) => row.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => mdInline(c.trim().replace(/\\\|/g, "|")));
+    while (i < L.length) {
+      const line = L[i];
+      if (/^\s*```/.test(line)) { const buf = []; i++; while (i < L.length && !/^\s*```/.test(L[i])) buf.push(L[i++]); i++; out.push(`<pre><code>${escHtml(buf.join("\n"))}</code></pre>`); continue; }
+      const h = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if (h) { const n = Math.min(h[1].length, 4); out.push(`<h${n}>${mdInline(h[2])}</h${n}>`); i++; continue; }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push("<hr>"); i++; continue; }
+      if (isTable(i)) {
+        const head = cells(L[i]); i += 2; const rows = [];
+        while (i < L.length && /^\s*\|/.test(L[i])) rows.push(cells(L[i++]));
+        out.push(`<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`); continue;
+      }
+      if (/^\s*>/.test(line)) { const buf = []; while (i < L.length && /^\s*>/.test(L[i])) buf.push(L[i++].replace(/^\s*>\s?/, "")); out.push(`<blockquote>${mdToHtml(buf.join("\n"))}</blockquote>`); continue; }
+      const li = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+      if (li) {
+        const ordered = /\d/.test(li[2]), base = li[1].length, items = [];
+        while (i < L.length) {
+          const m = L[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+          if (m && m[1].length <= base + 1) { items.push([m[3]]); i++; }
+          else if (m || /^\s{2,}\S/.test(L[i]) && items.length) { items[items.length - 1].push(L[i].replace(/^\s{2}/, "")); i++; }   // 縮排的子清單、續行
+          else break;
+        }
+        out.push(`<${ordered ? "ol" : "ul"}>${items.map(([first, ...rest]) => `<li>${mdInline(first)}${rest.length ? mdToHtml(rest.join("\n")) : ""}</li>`).join("")}</${ordered ? "ol" : "ul"}>`); continue;
+      }
+      if (!line.trim()) { i++; continue; }
+      const buf = [];
+      while (i < L.length && L[i].trim() && !/^(#{1,6}\s|\s*```|\s*>|\s*([-*+]|\d+[.)])\s)/.test(L[i]) && !isTable(i)) buf.push(L[i++].trim());
+      out.push(`<p>${buf.map(mdInline).join("<br>")}</p>`);
+    }
+    return out.join("\n");
+  }
+  /** 依 ## 分節：第一節是 # 標題和前言（沒有就略過） */
+  function mdSplit(text) {
+    const secs = []; let curSec = [];
+    let fence = false;
+    for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+      if (/^\s*```/.test(line)) fence = !fence;
+      if (!fence && /^##\s/.test(line) && curSec.some((x) => x.trim())) { secs.push(curSec.join("\n")); curSec = []; }
+      curSec.push(line);
+    }
+    if (curSec.some((x) => x.trim())) secs.push(curSec.join("\n"));
+    return secs.length ? secs : [text];
+  }
+  const mdTitle = () => (mdDoc.text.match(/^#\s+(.+)$/m)?.[1] || mdDoc.name.replace(/\.(md|markdown|txt)$/i, "")).trim();
+  const secTitle = (k) => (mdSecs[k].match(/^#{1,2}\s+(.+)$/m)?.[1] || `第 ${k + 1} 節`).replace(/[*`_]/g, "").trim();
+  function mdShow(k) {
+    mdPos = Math.max(0, Math.min(mdSecs.length - 1, k));
+    mdArt.innerHTML = mdToHtml(mdSecs[mdPos]);
+    if (mdPos === 0 && mdIntro && mdSecs.length > 2) {     // 第一節加上目錄，點了就跳過去
+      const toc = document.createElement("div"); toc.className = "toc";
+      mdSecs.forEach((_, j) => { if (j) { const b = document.createElement("button"); b.textContent = `第 ${j} 節 ${secTitle(j)}`; b.onclick = () => mdShow(j); toc.append(b); } });
+      mdArt.append(toc);
+    }
+    mdArt.scrollTop = 0;
+    mdView.querySelector(".t").textContent = mdTitle();
+    const nSec = mdSecs.length - (mdIntro ? 1 : 0), no = mdPos + (mdIntro ? 0 : 1);
+    mdView.querySelector(".pg").textContent = no === 0 ? `目錄（共 ${nSec} 節）` : `第 ${no} 節／共 ${nSec} 節`;
+    mdView.querySelector(".prev").disabled = mdPos === 0;
+    mdView.querySelector(".next").disabled = mdPos === mdSecs.length - 1;
+  }
+  function openMd(k = 0) {
+    if (!mdDoc) { mdFile.click(); return false; }
+    stopSpeak(); closeZoom(true);
+    mdSecs = mdSplit(mdDoc.text);
+    mdIntro = !/^\s*##\s/.test(mdSecs[0].replace(/^\s+/, ""));
+    mdView.hidden = false; mdShow(k);
+    return true;
+  }
+  function closeMd() { if (!mdOpen()) return; stopSpeak(); spokeAt = 0; mdView.hidden = true; }
+  /** 翻節：第一節再往前、最後一節再往後就關閉（回到簡報） */
+  function mdStep(d) {
+    const k = mdPos + d;
+    if (k < 0 || k >= mdSecs.length) { closeMd(); return; }
+    stopSpeak(); spokeAt = 0; mdShow(k);   // 自己翻的：剛剛念的話不算回音
+  }
+  /** 念這一節：表格一列念成一句 */
+  function readMd() {
+    const lines = [];
+    for (const el of mdArt.children) {
+      if (el.classList.contains("toc")) continue;
+      if (el.tagName === "TABLE") for (const tr of el.querySelectorAll("tbody tr")) lines.push([...tr.children].map((td) => td.textContent.trim()).filter((x) => x && x !== "—" && x !== "✓").join("，") + "。");
+      else if (/^(UL|OL)$/.test(el.tagName)) for (const li of el.querySelectorAll("li")) lines.push(li.childNodes[0]?.textContent.trim().replace(/([^。！？：])$/, "$1。") || "");
+      else if (el.tagName !== "PRE" && el.tagName !== "HR") lines.push(...sentences(el.textContent.trim().replace(/([^。！？：])$/, "$1。")));
+    }
+    speakAll(lines.filter((x) => x && x !== "。").slice(0, 40));
+  }
+  function loadMd(name, text) {
+    text = String(text || "").slice(0, 400000);
+    if (!text.trim()) { say("這個檔案是空的", 2500); return; }
+    mdDoc = { name, text };
+    try { localStorage.setItem(MD_KEY, JSON.stringify(mdDoc)); } catch { /* 太大存不下：這次還是可以看 */ }
+    openMd(0); happy();
+    speakAll([`說明檔「${mdTitle()}」載入好了，共 ${mdSecs.length - (mdIntro ? 1 : 0)} 節。說「下一頁」翻下一節，「念這一頁」我念給你聽。`]);
+  }
+  async function readFile(f) {
+    if (!f) return;
+    if (f.size > 2e6) { say("檔案太大了（最多 2 MB）", 3000); return; }
+    loadMd(f.name, await f.text());
+  }
+  /** 說明檔要給 AI 參考的內容 */
+  const mdKnowledge = () => mdDoc ? `店家載入的說明檔「${mdTitle()}」（客人問到相關的事，照這個回答）：\n${mdDoc.text.replace(/\n{3,}/g, "\n\n").slice(0, 12000)}\n` : "";
+  /** 說明檔的語音指令；處理了回傳 true */
+  function mdVoice(t) {
+    if (!mdOpen()) {
+      if (/(打開|開啟|看|顯示|叫出|載入|讀取?)(一下)?(那份|這份)?(說明檔|說明文件|文件|md檔?)/i.test(t)) {
+        if (!openMd(0)) speakAll(["還沒有說明檔喔，請按右下角的「說明檔」選一個 .md 檔，或把檔案拖進畫面。"]);
+        else speakAll([`這是「${mdTitle()}」，共 ${mdSecs.length - (mdIntro ? 1 : 0)} 節。`]);
+        return true;
+      }
+      return false;
+    }
+    if (/下一頁|下頁|後一頁|往下|翻頁|下一節/.test(t)) { mdStep(1); return true; }
+    if (/上一頁|前一頁|往前|上一節/.test(t)) { mdStep(-1); return true; }
+    if (/退出|關閉|關掉|返回|回去|好了|收起來|離開/.test(t)) { closeMd(); return true; }
+    if (/目錄/.test(t)) { stopSpeak(); mdShow(0); return true; }
+    const sec = t.match(/第([一二兩三四五六七八九十0-9]{1,3})節/);
+    if (sec) { const n = cnNum(sec[1]), k = mdIntro ? n : n - 1, nSec = mdSecs.length - (mdIntro ? 1 : 0); if (n >= 1 && k < mdSecs.length) { stopSpeak(); mdShow(k); readMd(); } else speakAll([`只有 ${nSec} 節喔。`]); return true; }
+    if (/念|讀|說明這一頁|這一頁/.test(t)) { readMd(); return true; }
+    return false;
+  }
+  document.getElementById("mdBtn").onclick = () => { firstTouch(); if (!openMd(0)) return; };
+  mdView.querySelector(".load").onclick = () => mdFile.click();
+  mdView.querySelector(".x").onclick = closeMd;
+  mdView.querySelector(".prev").onclick = () => mdStep(-1);
+  mdView.querySelector(".next").onclick = () => mdStep(1);
+  mdView.addEventListener("click", (e) => { if (e.target === mdView) closeMd(); });   // 點框外關閉
+  mdFile.onchange = () => { readFile(mdFile.files[0]); mdFile.value = ""; };
+  addEventListener("keydown", (e) => {
+    if (!mdOpen()) return;
+    e.stopImmediatePropagation();
+    if (e.key === "Escape") closeMd();
+    else if (["ArrowRight", "PageDown"].includes(e.key)) { e.preventDefault(); mdStep(1); }
+    else if (["ArrowLeft", "PageUp"].includes(e.key)) { e.preventDefault(); mdStep(-1); }
+  }, true);
+  // 把 .md 檔拖進畫面就載入
+  let dragDepth = 0;
+  addEventListener("dragenter", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); dragDepth++; document.body.classList.add("dropping"); } });
+  addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
+  addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dropping"); } });
+  addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; document.body.classList.remove("dropping"); readFile(e.dataTransfer?.files?.[0]); });
+  // 網址加 ?md=檔案路徑（同一個網站）就自動載入
+  setTimeout(async () => {
+    const q = new URLSearchParams(location.search).get("md");
+    if (!q) return;
+    try {
+      const u = new URL(q, location.href);
+      if (u.origin !== location.origin) return;
+      const r = await fetch(u, { signal: timeoutSig(15000) });
+      if (r.ok) { const text = await r.text(); mdDoc = { name: decodeURIComponent(u.pathname.split("/").pop() || "說明檔.md"), text }; try { localStorage.setItem(MD_KEY, JSON.stringify(mdDoc)); } catch { /* 存不下 */ } }
+    } catch { /* 載入失敗：維持原本的 */ }
+  }, 0);
 
   // 滑鼠／手指：點一下換頁（右邊下一張、左邊上一張）；放大時拖曳移動；兩指縮放；沒放大時左右滑換頁
   const pts = new Map();
   let downX = 0, downY = 0, moved = false, pinch = null, pressed = null;
   const unpress = () => { pressed?.classList.remove("press"); pressed = null; };
   addEventListener("pointerdown", (e) => {
-    if (e.target.closest("a, #bar")) return;
+    if (e.target.closest("a, #bar, #mdView")) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size === 1) {
       downX = e.clientX; downY = e.clientY; moved = false;
@@ -1270,7 +1473,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
           if (same) { if (e.results[k].isFinal) swallow = null; continue; }
           const c = enNav(t) || (lang === "zh" ? t : (foreignCmd(t) || ""));       // 外語的指令換成中文指令
           const long = /[a-z]/i.test(t) ? t.length >= 14 : [...t].length >= LONG_TALK;   // 英文字母多，門檻高一點
-          if (speaking && (topic || backToZh(t) || WHILE_TALKING.test(c) || langWanted(t) || zoomed && ZOOM_CLOSE.test(c))) bargeIn();   // 念到一半聽到「停、跳過、暫停、快一點」或換語言：停下來
+          if (speaking && (topic || mdOpen() && MD_CMD.test(c) || backToZh(t) || WHILE_TALKING.test(c) || langWanted(t) || zoomed && ZOOM_CLOSE.test(c))) bargeIn();   // 念到一半聽到「停、跳過、暫停、快一點」或換語言：停下來
           else if (speaking && !prompting && long) { autoPause(k); continue; }   // 聽到比較長的說話聲：自動暫停，請客人重複
           if (e.results[k].isFinal && unsureEn(e.results[k][0].confidence)) continue;
           if (e.results[k].isFinal) heard(said);
@@ -1312,6 +1515,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     ["換頁", "下一頁（next）、上一頁（back）（在某一項的說明頁是返回總覽）、回上頁、第 5 頁、最後一頁、總覽、封面"],
     ["聽功能", "請介紹第一項功能、介紹熟客經營、第八項的第三個小功能、排隊叫號（卡片放大）、說明這一頁"],
     ["關卡片", "上一頁、下一頁、退出、返回、好了（卡片是最底層，回上一層）"],
+    ["說明檔", "按「📄 說明檔」或把 .md 檔拖進畫面；說「打開說明檔」、下一頁、上一頁、念這一頁、關閉"],
     ["念的時候", "只聽：停、跳過、暫停、講快一點（慢一點），還有這一頁的卡片主題和號碼（例如「排隊叫號」「3 號」）；其他的等我念完再說"],
     ["暫停之後", "我念的時候有人說比較長的話，我會先停下來說「請重複」，再說一次指令我就照做；說「繼續」接著講"],
     ["聲音", "講快一點、講慢一點、正常速度、大聲一點、小聲一點"],
@@ -1454,7 +1658,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     const want = langWanted(plain);
     const nav = enNav(plain);
     const t = nav || (lang === "zh" ? plain : (foreignCmd(plain) || ""));   // 外語：常用指令換成中文指令來做，其他的交給 AI 用那個語言回答
-    if (speaking) { if (!(t && (topic || WHILE_TALKING.test(t) || zoomed && ZOOM_CLOSE.test(t))) && !prompting && !want && !autoZh) return; bargeIn(); }   // 念的時候只聽這幾個指令，其他的不理（避免把自己的聲音當成客人）
+    if (speaking) { if (!(t && (mdOpen() && MD_CMD.test(t) ||topic || WHILE_TALKING.test(t) || zoomed && ZOOM_CLOSE.test(t))) && !prompting && !want && !autoZh) return; bargeIn(); }   // 念的時候只聽這幾個指令，其他的不理（避免把自己的聲音當成客人）
     introRunning = false;
     clearTimeout(bargeTimer); if (!speaking) parrotQuiet();
     const was = cut && Date.now() - cut.at < 15000 ? cut : null; cut = null;   // 剛剛被打斷的那段話
@@ -1462,7 +1666,8 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
     if (want && want !== lang) { setLang(want); happy(); speakAll([tr("hello")]); return; }
     if (lang === "zh" && !nav && looksEnglish(plain)) { setLang("en"); askAI(raw.trim()); return; }
     if (!t) { askAI(raw.trim()); return; }
-    if (zoomed && ZOOM_CLOSE.test(t)) { stopSpeak(); spokeAt = 0; closeZoom(); return; }   // 放大的卡片收回去（說「上一頁」也是關卡片，不換頁）
+    if (zoomed && ZOOM_CLOSE.test(t)) { stopSpeak(); spokeAt = 0; closeZoom(); return; }
+    if (mdVoice(t)) return;                      // 說明檔：打開、翻節、念、關閉   // 放大的卡片收回去（說「上一頁」也是關卡片，不換頁）
     if (/^(停|停止|安靜|別說了|不要說了)/.test(t)) { stopSpeak(); return; }
     // 跳過這段語音說明：開場介紹就直接到總覽，其他的就不念了
     if (/跳過|略過|跳掉|不用(介紹|說明|念|講)了?|不用聽|下一段/.test(t)) {
@@ -1550,7 +1755,7 @@ text：用台灣正體中文、口語、親切地說一到兩句（40 個字以�
 只有真的不知道、或要靠這家店才知道的事（價格、怎麼購買、合約、保固、聯絡方式、到府安裝、客製、店家自己的規定），不要猜也不要編：known 給 false，text 先說你知道的部分（可以沒有），再說「${tr("recorded")}」。答得出來 known 就給 true。
 如果問題和某一頁最有關，page 給那一頁的頁碼（1～${slides.length}），不然給 0。
 只輸出一個 JSON 物件：{"text": "要念的回答", "page": 頁碼數字, "known": true 或 false}
-${ownerQA()}簡報內容：
+${ownerQA()}${mdKnowledge()}簡報內容：
 ${deckText()}`;
   // ---- 不明白的問題：存到雲端（後台 deck-questions.html 換台裝置也看得到、補答案），有開推播就通知店員 ----
   DeckCloud.refresh(); setInterval(() => { if (!document.hidden) DeckCloud.refresh(); }, 5 * 60000);   // 拿店家補的答案
